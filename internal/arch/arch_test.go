@@ -1,0 +1,130 @@
+package arch
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// moduleRoot returns the repo root (the dir containing go.mod).
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	dir := filepath.Dir(file)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("go.mod not found above test file")
+		}
+		dir = parent
+	}
+}
+
+// TestCoreImportBoundary enforces AGENTS §4.1: agent/core imports only the four
+// seam interfaces and stubs — never a real provider or IO. Checks the full
+// transitive dependency set.
+func TestCoreImportBoundary(t *testing.T) {
+	forbidden := []string{"netbird", "cloudflare", "libvirt", "drbd"}
+	cmd := exec.Command("go", "list", "-deps", "briard.io/agent/core")
+	cmd.Dir = moduleRoot(t)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list -deps: %v\n%s", err, out)
+	}
+	for _, dep := range strings.Fields(string(out)) {
+		for _, bad := range forbidden {
+			if strings.Contains(dep, bad) {
+				t.Errorf("agent/core must not depend on %q (matched %q)", dep, bad)
+			}
+		}
+	}
+}
+
+// TestFailoverHasNoLifecycleAPI enforces AGENTS §4.2: failover observes and
+// reports; it never exposes an API that drives the failover lifecycle.
+func TestFailoverHasNoLifecycleAPI(t *testing.T) {
+	driving := []string{"promote", "demote", "claimvip", "releasevip", "fence", "stonith"}
+	dir := filepath.Join(moduleRoot(t), "agent", "failover")
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || !fn.Name.IsExported() {
+				continue
+			}
+			low := strings.ToLower(fn.Name.Name)
+			for _, v := range driving {
+				if strings.Contains(low, v) {
+					t.Errorf("failover must not expose lifecycle API %q (matched %q)", fn.Name.Name, v)
+				}
+			}
+		}
+	}
+}
+
+// TestNoForcePromote enforces AGENTS §4.3: DRBD is the sole write-authority, so
+// the codebase never force-promotes. Scans source files (docs excluded).
+func TestNoForcePromote(t *testing.T) {
+	patterns := []string{"primary --force", "--overwrite-data-of-peer", "--force-primary"}
+	root := moduleRoot(t)
+	skipDir := map[string]bool{".git": true, "docs": true, "result": true}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if skipDir[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// Scan code, not prose; skip the guard file itself (it names the patterns).
+		switch filepath.Ext(path) {
+		case ".md", ".txt":
+			return nil
+		}
+		if strings.Contains(path, filepath.Join("internal", "arch")) {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		content := string(b)
+		for _, p := range patterns {
+			if strings.Contains(content, p) {
+				rel, _ := filepath.Rel(root, path)
+				t.Errorf("force-promotion is forbidden; found %q in %s", p, rel)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
