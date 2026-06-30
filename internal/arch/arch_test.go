@@ -92,7 +92,7 @@ func TestFailoverHasNoLifecycleAPI(t *testing.T) {
 func TestNoForcePromote(t *testing.T) {
 	patterns := []string{"primary --force", "--overwrite-data-of-peer", "--force-primary"}
 	root := moduleRoot(t)
-	skipDir := map[string]bool{".git": true, "docs": true, "result": true}
+	skipDir := map[string]bool{".git": true, ".direnv": true, "docs": true, "result": true}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -101,6 +101,11 @@ func TestNoForcePromote(t *testing.T) {
 			if skipDir[d.Name()] {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		// Only scan regular files: symlinks like `result` (nix build output) or
+		// `.direnv`'s store links point at directories and aren't source.
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		// Scan code, not prose; skip the guard file itself (it names the patterns).
