@@ -13,6 +13,19 @@
       # In-repo packages not in nixpkgs (DESIGN §8.2), surfaced as an overlay so
       # the unit image can reference them as pkgs.<name>.
       overlays.default = final: prev: {
+        # nixpkgs builds drbd-utils but installs none of its systemd units
+        # (systemd isn't a real build input, so configure can't detect the unit
+        # dir). Enable them so drbd-reactor's promoter drives the *stock*
+        # drbd-promote@ / drbd-services@ + bring-up (drbd@.target) units (DESIGN
+        # §2). The units bake an absolute /lib/drbd/scripts shim path (so does
+        # drbd-reactor), which the unit image provides via a tmpfiles symlink.
+        drbd = prev.drbd.overrideAttrs (old: {
+          configureFlags = (old.configureFlags or [ ]) ++ [ "--with-initscripttype=systemd" ];
+          installFlags = (old.installFlags or [ ]) ++ [
+            "systemdunitdir=/lib/systemd/system"
+            "systemdpresetdir=/lib/systemd/system-preset"
+          ];
+        });
         drbd-reactor = final.callPackage ./unit-image/pkgs/drbd-reactor { };
         dummy-service = final.callPackage ./dummy-service/package.nix { };
       };
