@@ -88,7 +88,9 @@ the default **6.18 LTS** kernel, plus drbd-reactor.
 ### nixosTest — boot the unit, assert DRBD 9.x loads
 
 ```sh
-nix build .#checks.x86_64-linux.unit-drbd9
+nix build .#checks.x86_64-linux.unit-drbd9  # --rebuild to avoid cache
+
+nix log .#checks.x86_64-linux.unit-drbd9
 ```
 
 Boots 2 VMs from the unit config and asserts each one loads the **9.x** DRBD module at runtime,
