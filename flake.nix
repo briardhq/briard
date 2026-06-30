@@ -34,16 +34,17 @@
       # nixosTests (S0.6+). Linux-only; run on the x86_64 host. The test's pkgs
       # carries the overlay so the nodes get drbd-reactor (their nixpkgs.pkgs is
       # read-only under runNixOSTest).
-      checks.x86_64-linux.unit-drbd9 =
+      checks.x86_64-linux =
         let
           pkgs = import nixpkgs {
             system = "x86_64-linux";
             overlays = [ self.overlays.default ];
           };
-        in
-        import ./test-harness/unit-drbd9.nix {
-          inherit pkgs;
           unitModule = ./unit-image/configuration.nix;
+        in
+        {
+          unit-drbd9 = import ./test-harness/unit-drbd9.nix { inherit pkgs unitModule; };
+          drbd-replicate = import ./test-harness/drbd-replicate.nix { inherit pkgs unitModule; };
         };
 
       devShells = forAllSystems (pkgs: {
