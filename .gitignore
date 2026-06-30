@@ -1,0 +1,12 @@
+# Go
+/bin/
+*.test
+*.out
+
+# Nix
+/result
+/result-*
+
+# editor / OS
+*.swp
+.DS_Store
