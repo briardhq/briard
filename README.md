@@ -83,5 +83,14 @@ nix build .#nixosConfigurations.unit.config.system.build.toplevel
 ```
 
 Builds the unit's system closure, including the out-of-tree **DRBD 9.2.16** module compiled against
-the default **6.18 LTS** kernel, plus drbd-reactor. (Booting it and asserting the module loads at
-runtime is the next step — TODO S0.6.)
+the default **6.18 LTS** kernel, plus drbd-reactor.
+
+### nixosTest — boot the unit, assert DRBD 9.x loads
+
+```sh
+nix build .#checks.x86_64-linux.unit-drbd9
+```
+
+Boots 2 VMs from the unit config and asserts each one loads the **9.x** DRBD module at runtime,
+has drbd-reactor on PATH, and brings up the payload. This is the harness skeleton the failover
+topologies (M0) build on.

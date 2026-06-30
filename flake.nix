@@ -29,6 +29,21 @@
         ];
       };
 
+      # nixosTests (S0.6+). Linux-only; run on the x86_64 host. The test's pkgs
+      # carries the overlay so the nodes get drbd-reactor (their nixpkgs.pkgs is
+      # read-only under runNixOSTest).
+      checks.x86_64-linux.unit-drbd9 =
+        let
+          pkgs = import nixpkgs {
+            system = "x86_64-linux";
+            overlays = [ self.overlays.default ];
+          };
+        in
+        import ./test-harness/unit-drbd9.nix {
+          inherit pkgs;
+          unitModule = ./unit-image/configuration.nix;
+        };
+
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
         # drbd-utils, nixosTest plumbing) get added with S0.5/S0.6.
