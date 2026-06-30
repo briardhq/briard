@@ -10,6 +10,11 @@
         nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      # In-repo packages (things not in nixpkgs). See DESIGN §8.2.
+      packages = forAllSystems (pkgs: {
+        drbd-reactor = pkgs.callPackage ./unit-image/pkgs/drbd-reactor { };
+      });
+
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
         # drbd-utils, nixosTest plumbing) get added with S0.5/S0.6.
