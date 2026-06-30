@@ -10,10 +10,24 @@
         nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      # In-repo packages (things not in nixpkgs). See DESIGN §8.2.
+      # In-repo packages not in nixpkgs (DESIGN §8.2), surfaced as an overlay so
+      # the unit image can reference them as pkgs.<name>.
+      overlays.default = final: prev: {
+        drbd-reactor = final.callPackage ./unit-image/pkgs/drbd-reactor { };
+      };
+
       packages = forAllSystems (pkgs: {
         drbd-reactor = pkgs.callPackage ./unit-image/pkgs/drbd-reactor { };
       });
+
+      # The VM unit image (S0.5): NixOS + DRBD 9 + drbd-reactor + payload slot.
+      nixosConfigurations.unit = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          { nixpkgs.overlays = [ self.overlays.default ]; }
+          ./unit-image/configuration.nix
+        ];
+      };
 
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
