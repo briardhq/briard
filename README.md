@@ -1,0 +1,87 @@
+# Briard
+
+Managed, highly-available home automation. You install **one agent** on hardware you own; it runs
+Home Assistant (later, other services) inside a controlled VM and handles the sysadmin —
+**failover** if a machine dies, **safe updates** with auto-rollback, **reach-by-name** with TLS — so
+the home keeps working with no internet and no dependency on our cloud. See
+[docs/OVERVIEW](docs/OVERVIEW.md) for the why/what.
+
+> **Status: early prototype (v0).** We're building the failover nucleus. Most of what's here is
+> scaffolding + enforced contracts — there's no runtime behavior yet. Track progress in
+> [TODO.md](TODO.md); the build plan is in [docs/PROTOTYPE.md](docs/PROTOTYPE.md).
+
+## Docs
+
+| | |
+|---|---|
+| [docs/OVERVIEW.md](docs/OVERVIEW.md) | why / what / who (read first) |
+| [docs/PROTOTYPE.md](docs/PROTOTYPE.md) | the v0 build plan |
+| [docs/DESIGN.md](docs/DESIGN.md) | deep per-subsystem reference |
+| [AGENTS.md](AGENTS.md) | contract for contributors & AI agents |
+| [TODO.md](TODO.md) | live progress |
+
+## Layout
+
+```
+agent/        host-side daemon (Go): core + the four seam interfaces + per-OS backends
+shared/       types shared by agent & cloud (api = wire, model = domain)
+cloud/        cloud control plane (stubbed in v0)
+internal/arch executable architecture guards (go test)
+unit-image/   the NixOS VM image (DRBD 9 + drbd-reactor + payload) and in-repo packages
+dummy-service test fixture · test-harness nixosTest topologies · deploy real-hw configs
+```
+
+## Build & develop
+
+### Prerequisites
+
+- **Nix** with flakes enabled (`experimental-features = nix-command flakes`).
+- Optional: **direnv** + **nix-direnv** to auto-load the dev shell (`direnv allow`).
+- The Go toolchain comes *from the dev shell* — nothing to install globally.
+- Building the unit image wants **KVM**; the DRBD module is normally in the binary cache.
+
+### Dev shell (Go toolchain)
+
+```sh
+nix develop          # or, with direnv: direnv allow
+```
+
+Provides `go`, `gopls`, `gotools` (goimports), `go-tools` (staticcheck).
+
+### The Go agent skeleton
+
+Inside the dev shell:
+
+```sh
+go build ./...
+go vet ./...
+gofmt -l .           # prints nothing when clean
+go test ./...
+go run ./agent/cmd/agent   # the agent binary (a no-op stub in v0)
+```
+
+### Architecture guards (enforced invariants)
+
+```sh
+go test ./internal/arch/
+```
+
+Fails the build if `agent/core` imports a real provider, if `agent/failover` exposes a
+lifecycle-driving API, or if force-promotion appears anywhere in the code (AGENTS.md §4).
+
+### drbd-reactor (in-repo package — not in nixpkgs)
+
+```sh
+nix build .#drbd-reactor
+./result/bin/drbd-reactor --version    # -> drbd-reactor 1.11.0
+```
+
+### The NixOS unit image
+
+```sh
+nix build .#nixosConfigurations.unit.config.system.build.toplevel
+```
+
+Builds the unit's system closure, including the out-of-tree **DRBD 9.2.16** module compiled against
+the default **6.18 LTS** kernel, plus drbd-reactor. (Booting it and asserting the module loads at
+runtime is the next step — TODO S0.6.)
