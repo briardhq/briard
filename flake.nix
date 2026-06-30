@@ -14,10 +14,12 @@
       # the unit image can reference them as pkgs.<name>.
       overlays.default = final: prev: {
         drbd-reactor = final.callPackage ./unit-image/pkgs/drbd-reactor { };
+        dummy-service = final.callPackage ./dummy-service/package.nix { };
       };
 
       packages = forAllSystems (pkgs: {
         drbd-reactor = pkgs.callPackage ./unit-image/pkgs/drbd-reactor { };
+        dummy-service = pkgs.callPackage ./dummy-service/package.nix { };
       });
 
       # The VM unit image (S0.5): NixOS + DRBD 9 + drbd-reactor + payload slot.
