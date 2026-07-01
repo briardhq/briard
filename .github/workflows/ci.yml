@@ -1,10 +1,10 @@
-# M0.4 — the permanent regression gate. Runs on every push/PR:
-#   - Go decision-logic + architecture invariants (AGENTS §4/§10)
-#   - the failover chaos net (six nixosTests: replicate, promote, kill-primary,
-#     self-fence, diskless witness) via `nix flake check`.
+# Per-commit gate: fast. Go decision-logic + architecture invariants (AGENTS §4/§10),
+# plus a no-build flake eval that catches a broken flake / bad *.nix without building
+# a single VM. The failover chaos net (the six DRBD nixosTests) is heavy (QEMU VMs),
+# so it runs in the nightly workflow, not on every push -- run `nix flake check`
+# locally before merging anything that touches *.nix.
 #
-# GitHub is assumed (the common default); the two run steps are platform-agnostic,
-# so porting to GitLab/Forgejo/etc. is just re-wrapping them.
+# GitHub is assumed (the common default); the run steps are platform-agnostic.
 name: ci
 
 on:
@@ -12,31 +12,22 @@ on:
   pull_request:
 
 jobs:
-  regression:
+  fast:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      # nixosTests boot QEMU VMs, which need KVM. GitHub's Linux runners provide
-      # /dev/kvm; this grants the Nix build sandbox access to it.
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
 
       - uses: cachix/install-nix-action@v27
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-            system-features = kvm nixos-test benchmark big-parallel
 
       # Decision logic tested exhaustively + the enforced invariants: core purity,
       # failover observe-only, no force-promotion (AGENTS §4).
       - name: Go checks (fmt, vet, unit + architecture guards)
         run: nix develop --command bash -c 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'
 
-      # The mechanisms, against the real DRBD + drbd-reactor stack.
-      - name: nixosTest chaos net + flake eval
-        run: nix flake check --print-build-logs
+      # Evaluate the whole flake (checks, packages, guest image, integration) to
+      # catch eval errors -- no VM builds, so this stays fast.
+      - name: Flake eval (no build)
+        run: nix flake check --no-build
