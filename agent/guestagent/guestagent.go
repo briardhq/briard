@@ -30,6 +30,7 @@ type ProvisionRequest struct {
 	Resource      string `json:"resource"`
 	ResConfig     string `json:"res_config"`
 	ReactorConfig string `json:"reactor_config,omitempty"`
+	Diskless      bool   `json:"diskless,omitempty"` // witness: no metadata, so no create-md
 }
 
 // resourceRequest names the resource for up/reactor/status.
@@ -60,6 +61,9 @@ func dispatch(x Executor) dispatchFunc {
 				if err := x.WriteFile(reactorPath, []byte(req.ReactorConfig)); err != nil {
 					return nil, err
 				}
+			}
+			if req.Diskless {
+				return nil, nil // a diskless witness has no metadata to create
 			}
 			_, err := x.Run(ctx, "drbdadm", "create-md", "--force", req.Resource)
 			return nil, err
@@ -135,6 +139,43 @@ func (g *Client) Status(ctx context.Context, resource string) (model.QuorumState
 	var qs model.QuorumState
 	err := g.c.call(ctx, verbStatus, resourceRequest{Resource: resource}, &qs)
 	return qs, err
+}
+
+// BringUpSpec is one DRBD resource to bring up on this node.
+type BringUpSpec struct {
+	Resource drbd.Resource
+	Diskless bool     // this node is a diskless witness (no create-md, no promoter)
+	Promoter []string // drbd-reactor promoter units in start order; nil on a witness
+}
+
+// BringUp performs the agent-owned bring-up (DESIGN §8.2): render + drop the DRBD
+// config and (on a data node) create-md, start drbd@<res>.target, then -- on a data
+// node -- start drbd-reactor. Promotion is drbd-reactor's, done asynchronously once
+// quorum forms; the caller observes convergence via Status. A witness (Diskless,
+// no Promoter) provisions the config and comes up, but creates no metadata and
+// runs no promoter.
+func (g *Client) BringUp(ctx context.Context, spec BringUpSpec) error {
+	res := spec.Resource
+	var reactorCfg string
+	if len(spec.Promoter) > 0 {
+		reactorCfg = drbd.ReactorConfig(res.Name, spec.Promoter)
+	}
+	req := ProvisionRequest{
+		Resource:      res.Name,
+		ResConfig:     res.Config(),
+		ReactorConfig: reactorCfg,
+		Diskless:      spec.Diskless,
+	}
+	if err := g.Provision(ctx, req); err != nil {
+		return err
+	}
+	if err := g.Up(ctx, res.Name); err != nil {
+		return err
+	}
+	if len(spec.Promoter) > 0 {
+		return g.ReactorStart(ctx, res.Name)
+	}
+	return nil
 }
 
 // Close closes the underlying channel.

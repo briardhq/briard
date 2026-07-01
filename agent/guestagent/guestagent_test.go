@@ -6,6 +6,8 @@ import (
 	"net"
 	"reflect"
 	"testing"
+
+	"briard.io/agent/drbd"
 )
 
 // fakeExec records writes/runs and returns canned output; stands in for the guest.
@@ -57,15 +59,20 @@ func TestProvisionWritesConfigsAndCreatesMD(t *testing.T) {
 	}
 }
 
-// A witness has no promoter, so an empty ReactorConfig writes no reactor file.
-func TestProvisionWitnessSkipsReactorConfig(t *testing.T) {
+// A diskless witness provisions the config but writes no reactor file and, having
+// no metadata, runs no create-md.
+func TestProvisionWitnessSkipsReactorAndCreateMD(t *testing.T) {
 	f := &fakeExec{}
 	g := dial(t, f)
-	if err := g.Provision(context.Background(), ProvisionRequest{Resource: "r0", ResConfig: "RES"}); err != nil {
+	req := ProvisionRequest{Resource: "r0", ResConfig: "RES", Diskless: true}
+	if err := g.Provision(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := f.files["/etc/drbd-reactor.d/briard.toml"]; ok {
 		t.Error("witness should not write a reactor config")
+	}
+	if len(f.runs) != 0 {
+		t.Errorf("witness should run no create-md, got %v", f.runs)
 	}
 }
 
@@ -107,5 +114,60 @@ func TestExecErrorPropagatesToHost(t *testing.T) {
 	err := g.Up(context.Background(), "r0")
 	if err == nil || err.Error() != "systemctl boom" {
 		t.Errorf("err = %v, want systemctl boom", err)
+	}
+}
+
+// demoResource is the 2-disk + diskless-witness resource (the product topology).
+func demoResource() drbd.Resource {
+	return drbd.Resource{
+		Name: "r0", Device: "/dev/drbd0",
+		Peers: []drbd.Peer{
+			{Name: "node1", NodeID: 0, Address: "10.0.0.1:7789", Disk: "/dev/vdb"},
+			{Name: "node2", NodeID: 1, Address: "10.0.0.2:7789", Disk: "/dev/vdb"},
+			{Name: "witness", NodeID: 2, Address: "10.0.0.3:7789"},
+		},
+	}
+}
+
+// A data node's bring-up: config + reactor written, then create-md -> target -> reactor.
+func TestBringUpDataNode(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	spec := BringUpSpec{
+		Resource: demoResource(),
+		Promoter: []string{"briard-data.service", "podman-briard-payload.service", "briard-vip.service"},
+	}
+	if err := g.BringUp(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if f.files["/etc/drbd.d/r0.res"] == "" {
+		t.Error("BringUp wrote no .res")
+	}
+	if f.files["/etc/drbd-reactor.d/briard.toml"] == "" {
+		t.Error("data node got no reactor config")
+	}
+	want := [][]string{
+		{"drbdadm", "create-md", "--force", "r0"},
+		{"systemctl", "start", "drbd@r0.target"},
+		{"systemctl", "start", "drbd-reactor.service"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("bring-up sequence = %v, want %v", f.runs, want)
+	}
+}
+
+// A witness's bring-up: config written, comes up, but no create-md and no reactor.
+func TestBringUpWitness(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.BringUp(context.Background(), BringUpSpec{Resource: demoResource(), Diskless: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.files["/etc/drbd-reactor.d/briard.toml"]; ok {
+		t.Error("witness should not get a reactor config")
+	}
+	want := [][]string{{"systemctl", "start", "drbd@r0.target"}}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("witness bring-up = %v, want %v (no create-md, no reactor)", f.runs, want)
 	}
 }
