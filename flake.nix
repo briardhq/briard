@@ -60,6 +60,7 @@
           drbd-replicate = import ./test-harness/drbd-replicate.nix { inherit pkgs unitModule; };
           drbd-promote = import ./test-harness/drbd-promote.nix { inherit pkgs unitModule; };
           drbd-failover = import ./test-harness/drbd-failover.nix { inherit pkgs unitModule; };
+          drbd-fence = import ./test-harness/drbd-fence.nix { inherit pkgs unitModule; };
         };
 
       devShells = forAllSystems (pkgs: {
