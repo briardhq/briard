@@ -11,3 +11,10 @@
 # editor / OS
 *.swp
 .DS_Store
+
+# secrets — never commit (loaded via direnv dotenv; see .envrc)
+.env
+.env.*
+!.env.example
+/.secrets/
+/token
