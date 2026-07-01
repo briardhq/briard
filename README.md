@@ -27,7 +27,7 @@ agent/        host-side daemon (Go): core + the four seam interfaces + per-OS ba
 shared/       types shared by agent & cloud (api = wire, model = domain)
 cloud/        cloud control plane (stubbed in v0)
 internal/arch executable architecture guards (go test)
-unit-image/   the NixOS VM image (DRBD 9 + drbd-reactor + payload) and in-repo packages
+guest-image/   the NixOS VM image (DRBD 9 + drbd-reactor + payload) and in-repo packages
 dummy-service test fixture · test-harness nixosTest topologies · deploy real-hw configs
 ```
 
@@ -38,7 +38,7 @@ dummy-service test fixture · test-harness nixosTest topologies · deploy real-h
 - **Nix** with flakes enabled (`experimental-features = nix-command flakes`).
 - Optional: **direnv** + **nix-direnv** to auto-load the dev shell (`direnv allow`).
 - The Go toolchain comes *from the dev shell* — nothing to install globally.
-- Building the unit image wants **KVM**; the DRBD module is normally in the binary cache.
+- Building the guest image wants **KVM**; the DRBD module is normally in the binary cache.
 
 ### Dev shell (Go toolchain)
 
@@ -76,13 +76,13 @@ nix build .#drbd-reactor
 ./result/bin/drbd-reactor --version    # -> drbd-reactor 1.11.0
 ```
 
-### The NixOS unit image
+### The NixOS guest image
 
 ```sh
-nix build .#nixosConfigurations.unit.config.system.build.toplevel
+nix build .#nixosConfigurations.guest.config.system.build.toplevel
 ```
 
-Builds the unit's system closure, including the out-of-tree **DRBD 9.2.16** module compiled against
+Builds the guest's system closure, including the out-of-tree **DRBD 9.2.16** module compiled against
 the default **6.18 LTS** kernel, plus drbd-reactor.
 
 ### nixosTests — the failover chaos net
@@ -92,7 +92,7 @@ the real DRBD + drbd-reactor stack:
 
 | check | proves |
 |---|---|
-| `unit-drbd9` | the 9.x DRBD module + drbd-reactor daemon boot |
+| `guest-drbd9` | the 9.x DRBD module + drbd-reactor daemon boot |
 | `drbd-replicate` | a write reaches the peer (protocol C) |
 | `drbd-promote` | the promoter runs the ordered unit on the primary |
 | `drbd-failover` | kill the primary → survivor takes over, data intact |

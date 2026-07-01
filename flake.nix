@@ -26,21 +26,21 @@
             "systemdpresetdir=/lib/systemd/system-preset"
           ];
         });
-        drbd-reactor = final.callPackage ./unit-image/pkgs/drbd-reactor { };
+        drbd-reactor = final.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = final.callPackage ./dummy-service/package.nix { };
       };
 
       packages = forAllSystems (pkgs: {
-        drbd-reactor = pkgs.callPackage ./unit-image/pkgs/drbd-reactor { };
+        drbd-reactor = pkgs.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = pkgs.callPackage ./dummy-service/package.nix { };
       });
 
-      # The VM unit image (S0.5): NixOS + DRBD 9 + drbd-reactor + payload slot.
-      nixosConfigurations.unit = nixpkgs.lib.nixosSystem {
+      # The guest VM image (S0.5): NixOS + DRBD 9 + drbd-reactor + payload slot.
+      nixosConfigurations.guest = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         modules = [
           { nixpkgs.overlays = [ self.overlays.default ]; }
-          ./unit-image/configuration.nix
+          ./guest-image/configuration.nix
         ];
       };
 
@@ -53,15 +53,15 @@
             system = "x86_64-linux";
             overlays = [ self.overlays.default ];
           };
-          unitModule = ./unit-image/configuration.nix;
+          guestModule = ./guest-image/configuration.nix;
         in
         {
-          unit-drbd9 = import ./test-harness/unit-drbd9.nix { inherit pkgs unitModule; };
-          drbd-replicate = import ./test-harness/drbd-replicate.nix { inherit pkgs unitModule; };
-          drbd-promote = import ./test-harness/drbd-promote.nix { inherit pkgs unitModule; };
-          drbd-failover = import ./test-harness/drbd-failover.nix { inherit pkgs unitModule; };
-          drbd-fence = import ./test-harness/drbd-fence.nix { inherit pkgs unitModule; };
-          drbd-witness = import ./test-harness/drbd-witness.nix { inherit pkgs unitModule; };
+          guest-drbd9 = import ./test-harness/guest-drbd9.nix { inherit pkgs guestModule; };
+          drbd-replicate = import ./test-harness/drbd-replicate.nix { inherit pkgs guestModule; };
+          drbd-promote = import ./test-harness/drbd-promote.nix { inherit pkgs guestModule; };
+          drbd-failover = import ./test-harness/drbd-failover.nix { inherit pkgs guestModule; };
+          drbd-fence = import ./test-harness/drbd-fence.nix { inherit pkgs guestModule; };
+          drbd-witness = import ./test-harness/drbd-witness.nix { inherit pkgs guestModule; };
         };
 
       devShells = forAllSystems (pkgs: {
