@@ -1,0 +1,155 @@
+package guestagent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+
+	"briard.io/agent/drbd"
+	"briard.io/shared/model"
+)
+
+// Control verbs on the channel. The host owns bring-up (DESIGN §8.2): it renders
+// the DRBD config and drives create-md / target / reactor through these; the
+// guest just executes. None of them promote/demote -- drbd-reactor does that.
+const (
+	verbProvision = "drbd.provision"     // write configs + create-md
+	verbUp        = "drbd.up"            // start drbd@<res>.target (attach+connect)
+	verbReactor   = "drbd.reactor.start" // start drbd-reactor (it then promotes)
+	verbStatus    = "drbd.status"        // drbdsetup status --json -> QuorumState
+)
+
+// ProvisionRequest carries the host-rendered configs (drbd.Resource.Config and
+// drbd.ReactorConfig) to drop in the guest, then create-md the resource.
+// ReactorConfig is empty on a witness (no promoter there).
+type ProvisionRequest struct {
+	Resource      string `json:"resource"`
+	ResConfig     string `json:"res_config"`
+	ReactorConfig string `json:"reactor_config,omitempty"`
+}
+
+// resourceRequest names the resource for up/reactor/status.
+type resourceRequest struct {
+	Resource string `json:"resource"`
+}
+
+// Executor runs commands and writes files inside the guest. The real impl shells
+// out (NewOSExecutor); tests supply a fake.
+type Executor interface {
+	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+	WriteFile(path string, data []byte) error
+}
+
+// dispatch is the guest-side verb switch: verb -> Executor calls (+ ParseStatus).
+func dispatch(x Executor) dispatchFunc {
+	return func(ctx context.Context, verb string, payload json.RawMessage) (any, error) {
+		switch verb {
+		case verbProvision:
+			var req ProvisionRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			if err := x.WriteFile(resPath(req.Resource), []byte(req.ResConfig)); err != nil {
+				return nil, err
+			}
+			if req.ReactorConfig != "" {
+				if err := x.WriteFile(reactorPath, []byte(req.ReactorConfig)); err != nil {
+					return nil, err
+				}
+			}
+			_, err := x.Run(ctx, "drbdadm", "create-md", "--force", req.Resource)
+			return nil, err
+		case verbUp:
+			req, err := resourceReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			_, err = x.Run(ctx, "systemctl", "start", "drbd@"+req.Resource+".target")
+			return nil, err
+		case verbReactor:
+			if _, err := resourceReq(payload); err != nil {
+				return nil, err
+			}
+			_, err := x.Run(ctx, "systemctl", "start", "drbd-reactor.service")
+			return nil, err
+		case verbStatus:
+			req, err := resourceReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			out, err := x.Run(ctx, "drbdsetup", "status", "--json")
+			if err != nil {
+				return nil, err
+			}
+			return drbd.ParseStatus(out, req.Resource)
+		default:
+			return nil, fmt.Errorf("guestagent: unknown verb %q", verb)
+		}
+	}
+}
+
+// Serve runs the guest dispatch loop over conn until it closes or ctx is done.
+func Serve(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
+	return serve(ctx, conn, dispatch(x))
+}
+
+const reactorPath = "/etc/drbd-reactor.d/briard.toml"
+
+func resPath(resource string) string { return filepath.Join("/etc/drbd.d", resource+".res") }
+
+func resourceReq(payload json.RawMessage) (resourceRequest, error) {
+	var req resourceRequest
+	err := json.Unmarshal(payload, &req)
+	return req, err
+}
+
+// Client is the host end: typed calls to the guest agent over the channel.
+type Client struct {
+	c *conn
+}
+
+// NewClient wraps a connection to the guest (virtio-serial in prod, net.Pipe in tests).
+func NewClient(rw io.ReadWriteCloser) *Client { return &Client{c: &conn{rw: rw}} }
+
+// Provision drops the rendered DRBD + reactor configs and create-md's the resource.
+func (g *Client) Provision(ctx context.Context, req ProvisionRequest) error {
+	return g.c.call(ctx, verbProvision, req, nil)
+}
+
+// Up starts drbd@<res>.target (attach + connect; leaves the node Secondary).
+func (g *Client) Up(ctx context.Context, resource string) error {
+	return g.c.call(ctx, verbUp, resourceRequest{Resource: resource}, nil)
+}
+
+// ReactorStart starts drbd-reactor, which then drives promotion (not us).
+func (g *Client) ReactorStart(ctx context.Context, resource string) error {
+	return g.c.call(ctx, verbReactor, resourceRequest{Resource: resource}, nil)
+}
+
+// Status reads the guest's DRBD/quorum ground truth into a QuorumState.
+func (g *Client) Status(ctx context.Context, resource string) (model.QuorumState, error) {
+	var qs model.QuorumState
+	err := g.c.call(ctx, verbStatus, resourceRequest{Resource: resource}, &qs)
+	return qs, err
+}
+
+// Close closes the underlying channel.
+func (g *Client) Close() error { return g.c.close() }
+
+// osExecutor is the real guest Executor: shell out + write files.
+type osExecutor struct{}
+
+// NewOSExecutor returns the production Executor used by `agent --guest`.
+func NewOSExecutor() Executor { return osExecutor{} }
+
+func (osExecutor) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+func (osExecutor) WriteFile(path string, data []byte) error {
+	return os.WriteFile(path, data, 0o644)
+}
