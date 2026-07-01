@@ -27,7 +27,10 @@ let
             device = "/dev/disk/by-label/nixos";
             fsType = "ext4";
           };
-          boot.kernelParams = [ "console=ttyS0" ]; # serial console for debugging
+          boot.kernelParams = [
+            "console=ttyS0" # serial console for debugging
+            "net.ifnames=0" # predictable eth0/eth1 (the tapped service NIC -> eth1, the VIP)
+          ];
 
           # drbd.conf includes the .res files the agent drops at runtime into a
           # writable /etc/drbd.d (the framework drbd-* tests bake these via lib.nix).

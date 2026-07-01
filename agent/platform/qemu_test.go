@@ -13,7 +13,7 @@ func TestQEMUArgsFullSpec(t *testing.T) {
 		DiskImage:   "/var/lib/briard/guest.qcow2",
 		DataDisk:    "/dev/vg/drbd0",
 		ControlSock: "/run/briard/ctl.sock",
-		Bridge:      "br-briard",
+		ServiceTap:  "tap0",
 	}), " ")
 	for _, want := range []string{
 		"accel=kvm:tcg",
@@ -25,7 +25,8 @@ func TestQEMUArgsFullSpec(t *testing.T) {
 		"virtserialport,chardev=briardctl,name=briard.control",
 		"file=/var/lib/briard/guest.qcow2",
 		"file=/dev/vg/drbd0",
-		"bridge,id=net0,br=br-briard",
+		"user,id=net0",
+		"tap,id=net1,ifname=tap0,script=no,downscript=no",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("qemuArgs missing %q\ngot: %s", want, got)

@@ -124,6 +124,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
+      # Bring the service NIC up first (the framework brings eth1 up for the
+      # nixosTests; a disk-image guest's NIC may still be down). Idempotent.
+      ExecStartPre = "${pkgs.iproute2}/bin/ip link set dev ${vipDev} up";
       ExecStart = "${pkgs.iproute2}/bin/ip addr add ${vip}/24 dev ${vipDev}";
       ExecStartPost = "-${pkgs.iputils}/bin/arping -A -c 1 -I ${vipDev} ${vip}";
       ExecStop = "${pkgs.iproute2}/bin/ip addr del ${vip}/24 dev ${vipDev}";

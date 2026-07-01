@@ -23,7 +23,7 @@ type QEMUSpec struct {
 	DiskImage   string // guest OS disk; empty in kernel/initrd boots
 	DataDisk    string // backing block device for the DRBD volume -> guest /dev/vdb
 	ControlSock string // host end of the virtio-serial control channel (§8.7)
-	Bridge      string // host bridge for the guest NIC; empty = no NIC
+	ServiceTap  string // host tap for the guest's service NIC (-> guest eth1, the VIP); empty = no NIC
 }
 
 // qemuArgs renders the QEMU argv (excluding the binary). Pure; unit-tested.
@@ -46,10 +46,15 @@ func qemuArgs(s QEMUSpec) []string {
 	if s.DataDisk != "" {
 		args = append(args, "-drive", "file="+s.DataDisk+",if=virtio,format=raw")
 	}
-	if s.Bridge != "" {
+	if s.ServiceTap != "" {
+		// eth0: throwaway user-net, so the tapped service NIC enumerates as eth1
+		// (the guest uses net.ifnames=0). eth1: the service NIC on the host tap,
+		// where the guest claims the VIP.
 		args = append(args,
-			"-netdev", "bridge,id=net0,br="+s.Bridge,
-			"-device", "virtio-net-pci,netdev=net0")
+			"-netdev", "user,id=net0",
+			"-device", "virtio-net-pci,netdev=net0",
+			"-netdev", "tap,id=net1,ifname="+s.ServiceTap+",script=no,downscript=no",
+			"-device", "virtio-net-pci,netdev=net1")
 	}
 	return args
 }
