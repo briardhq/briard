@@ -85,14 +85,31 @@ nix build .#nixosConfigurations.unit.config.system.build.toplevel
 Builds the unit's system closure, including the out-of-tree **DRBD 9.2.16** module compiled against
 the default **6.18 LTS** kernel, plus drbd-reactor.
 
-### nixosTest — boot the unit, assert DRBD 9.x loads
+### nixosTests — the failover chaos net
+
+Each boots real VMs on the two-subnet model (DRBD on a private subnet, VIP on the LAN) and drives
+the real DRBD + drbd-reactor stack:
+
+| check | proves |
+|---|---|
+| `unit-drbd9` | the 9.x DRBD module + drbd-reactor daemon boot |
+| `drbd-replicate` | a write reaches the peer (protocol C) |
+| `drbd-promote` | the promoter runs the ordered unit on the primary |
+| `drbd-failover` | kill the primary → survivor takes over, data intact |
+| `drbd-fence` | partition the minority → self-fence; majority takes over |
+| `drbd-witness` | diskless tiebreaker → a 2-node home survives one failure |
 
 ```sh
-nix build .#checks.x86_64-linux.unit-drbd9  # --rebuild to avoid cache
-
-nix log .#checks.x86_64-linux.unit-drbd9
+nix build .#checks.x86_64-linux.drbd-fence   # one topology
+nix log   .#checks.x86_64-linux.drbd-fence   # its output
 ```
 
-Boots 2 VMs from the unit config and asserts each one loads the **9.x** DRBD module at runtime,
-has drbd-reactor on PATH, and brings up the payload. This is the harness skeleton the failover
-topologies (M0) build on.
+### The regression gate
+
+One command runs the whole net; pair it with the Go checks (decision logic + the enforced
+architecture invariants) for the full gate that CI (`.github/workflows/ci.yml`) runs on every push:
+
+```sh
+nix flake check                                          # all six nixosTests + flake eval
+go test ./... && go vet ./... && gofmt -l .              # logic + arch guards (in `nix develop`)
+```
