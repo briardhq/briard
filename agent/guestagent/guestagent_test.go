@@ -179,6 +179,25 @@ func TestBringUpWitness(t *testing.T) {
 	}
 }
 
+// A fresh resource needs new-current-uuid (skip initial sync) between up and reactor.
+func TestBringUpFreshInit(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	spec := BringUpSpec{Resource: demoResource(), FreshInit: true, Promoter: []string{"briard-vip.service"}}
+	if err := g.BringUp(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"drbdadm", "create-md", "--force", "r0"},
+		{"systemctl", "start", "drbd@r0.target"},
+		{"drbdadm", "new-current-uuid", "--clear-bitmap", "r0/0"},
+		{"systemctl", "start", "drbd-reactor.service"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("fresh-init bring-up = %v, want %v", f.runs, want)
+	}
+}
+
 const (
 	statusSecondary = `[{"name":"r0","role":"Secondary","devices":[{"quorum":true}],"connections":[{"connection-state":"Connected"}]}]`
 	statusPrimary   = `[{"name":"r0","role":"Primary","devices":[{"quorum":true}],"connections":[{"connection-state":"Connected"}]}]`

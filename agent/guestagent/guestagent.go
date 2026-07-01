@@ -32,6 +32,7 @@ const DefaultPollInterval = 500 * time.Millisecond
 const (
 	verbProvision = "drbd.provision"     // write configs + create-md
 	verbUp        = "drbd.up"            // start drbd@<res>.target (attach+connect)
+	verbInitUUID  = "drbd.init-uptodate" // new-current-uuid: declare a fresh resource UpToDate
 	verbReactor   = "drbd.reactor.start" // start drbd-reactor (it then promotes)
 	verbStatus    = "drbd.status"        // drbdsetup status --json -> QuorumState
 )
@@ -86,6 +87,16 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			_, err = x.Run(ctx, "systemctl", "start", "drbd@"+req.Resource+".target")
+			return nil, err
+		case verbInitUUID:
+			req, err := resourceReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			// Declare a brand-new resource's local data current, skipping the initial
+			// sync (there is no peer to sync from on first init). One-time; NOT a
+			// force-promotion. The agent does this only when it first creates a resource.
+			_, err = x.Run(ctx, "drbdadm", "new-current-uuid", "--clear-bitmap", req.Resource+"/0")
 			return nil, err
 		case verbReactor:
 			if _, err := resourceReq(payload); err != nil {
@@ -142,6 +153,12 @@ func (g *Client) Up(ctx context.Context, resource string) error {
 	return g.c.call(ctx, verbUp, resourceRequest{Resource: resource}, nil)
 }
 
+// InitUpToDate declares a brand-new resource's data current (skips the initial
+// sync). One-time, first-init only -- never on an existing resource.
+func (g *Client) InitUpToDate(ctx context.Context, resource string) error {
+	return g.c.call(ctx, verbInitUUID, resourceRequest{Resource: resource}, nil)
+}
+
 // ReactorStart starts drbd-reactor, which then drives promotion (not us).
 func (g *Client) ReactorStart(ctx context.Context, resource string) error {
 	return g.c.call(ctx, verbReactor, resourceRequest{Resource: resource}, nil)
@@ -156,9 +173,10 @@ func (g *Client) Status(ctx context.Context, resource string) (model.QuorumState
 
 // BringUpSpec is one DRBD resource to bring up on this node.
 type BringUpSpec struct {
-	Resource drbd.Resource
-	Diskless bool     // this node is a diskless witness (no create-md, no promoter)
-	Promoter []string // drbd-reactor promoter units in start order; nil on a witness
+	Resource  drbd.Resource
+	Diskless  bool     // this node is a diskless witness (no create-md, no promoter)
+	FreshInit bool     // first-ever bring-up of this resource: declare it UpToDate (skip initial sync)
+	Promoter  []string // drbd-reactor promoter units in start order; nil on a witness
 }
 
 // BringUp performs the agent-owned bring-up (DESIGN §8.2): render + drop the DRBD
@@ -184,6 +202,11 @@ func (g *Client) BringUp(ctx context.Context, spec BringUpSpec) error {
 	}
 	if err := g.Up(ctx, res.Name); err != nil {
 		return err
+	}
+	if spec.FreshInit {
+		if err := g.InitUpToDate(ctx, res.Name); err != nil {
+			return err
+		}
 	}
 	if len(spec.Promoter) > 0 {
 		return g.ReactorStart(ctx, res.Name)

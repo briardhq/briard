@@ -64,6 +64,29 @@
           drbd-witness = import ./test-harness/drbd-witness.nix { inherit pkgs guestModule; };
         };
 
+      # M5.3b integration: the real agent boots the real guest disk under nested
+      # QEMU and drives bring-up. Heavy (nested VM + a multi-GB guest disk), so it is
+      # a *custom* output, NOT a `check` -- `nix flake check` (CI) never runs it.
+      #   nix build .#m5.guest-disk      (the bootable qcow2)
+      #   nix build .#m5.agent-bringup -L  (the nested integration test)
+      m5 =
+        let
+          pkgs = import nixpkgs {
+            system = "x86_64-linux";
+            overlays = [ self.overlays.default ];
+          };
+          guestDisk = import ./guest-image/disk-image.nix {
+            inherit nixpkgs pkgs;
+            overlay = self.overlays.default;
+          };
+          m5Driver = pkgs.callPackage ./test-harness/driver/package.nix { };
+        in
+        {
+          guest-disk = guestDisk;
+          driver = m5Driver;
+          agent-bringup = import ./test-harness/agent-bringup.nix { inherit pkgs guestDisk m5Driver; };
+        };
+
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
         # drbd-utils, nixosTest plumbing) get added with S0.5/S0.6.
