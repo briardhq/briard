@@ -66,7 +66,7 @@ go run ./agent/cmd/agent   # the agent binary (a no-op stub in v0)
 go test ./internal/arch/
 ```
 
-Fails the build if `agent/core` imports a real provider, if `agent/failover` exposes a
+Fails the build if `agent/core` imports a real provider, if `agent/drbd` exposes a
 lifecycle-driving API, or if force-promotion appears anywhere in the code (AGENTS.md §4).
 
 ### drbd-reactor (in-repo package — not in nixpkgs)

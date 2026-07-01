@@ -53,11 +53,11 @@ func TestCoreImportBoundary(t *testing.T) {
 	}
 }
 
-// TestFailoverHasNoLifecycleAPI enforces AGENTS §4.2: failover observes and
-// reports; it never exposes an API that drives the failover lifecycle.
-func TestFailoverHasNoLifecycleAPI(t *testing.T) {
+// TestDrbdHasNoLifecycleAPI enforces AGENTS §4.2: the agent's drbd package
+// observes and reports; it never exposes an API that drives the failover lifecycle.
+func TestDrbdHasNoLifecycleAPI(t *testing.T) {
 	driving := []string{"promote", "demote", "claimvip", "releasevip", "fence", "stonith"}
-	dir := filepath.Join(moduleRoot(t), "agent", "failover")
+	dir := filepath.Join(moduleRoot(t), "agent", "drbd")
 	fset := token.NewFileSet()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -80,7 +80,7 @@ func TestFailoverHasNoLifecycleAPI(t *testing.T) {
 			low := strings.ToLower(fn.Name.Name)
 			for _, v := range driving {
 				if strings.Contains(low, v) {
-					t.Errorf("failover must not expose lifecycle API %q (matched %q)", fn.Name.Name, v)
+					t.Errorf("drbd package must not expose lifecycle API %q (matched %q)", fn.Name.Name, v)
 				}
 			}
 		}
