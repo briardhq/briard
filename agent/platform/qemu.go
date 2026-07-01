@@ -1,0 +1,98 @@
+package platform
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"time"
+
+	"briard.io/agent/guestagent"
+)
+
+// QEMUSpec describes the guest VM to boot. The Linux v0 backend shells out to
+// qemu-system directly (libvirt is a later backend behind this same boundary,
+// DESIGN §8.1/§8.3). Accel is a QEMU accel list, e.g. "kvm:tcg" -- KVM where
+// available, TCG fallback (the Windows-Home / no-nested-virt case, §8.3).
+type QEMUSpec struct {
+	Binary      string // qemu-system-x86_64
+	Accel       string // e.g. "kvm:tcg"
+	MemoryMB    int
+	Cores       int
+	DiskImage   string // guest OS disk; empty in kernel/initrd boots
+	DataDisk    string // backing block device for the DRBD volume -> guest /dev/vdb
+	ControlSock string // host end of the virtio-serial control channel (§8.7)
+	Bridge      string // host bridge for the guest NIC; empty = no NIC
+}
+
+// qemuArgs renders the QEMU argv (excluding the binary). Pure; unit-tested.
+func qemuArgs(s QEMUSpec) []string {
+	args := []string{
+		"-machine", "accel=" + s.Accel,
+		"-m", strconv.Itoa(s.MemoryMB),
+		"-smp", strconv.Itoa(s.Cores),
+		"-no-reboot",
+		"-display", "none",
+		// The host<->guest control channel (§8.7): a virtio-serial port named
+		// guestagent.ControlPort, backed by a host unix socket QEMU serves.
+		"-device", "virtio-serial-pci",
+		"-chardev", "socket,id=briardctl,path=" + s.ControlSock + ",server=on,wait=off",
+		"-device", "virtserialport,chardev=briardctl,name=" + guestagent.ControlPort,
+	}
+	if s.DiskImage != "" {
+		args = append(args, "-drive", "file="+s.DiskImage+",if=virtio,media=disk")
+	}
+	if s.DataDisk != "" {
+		args = append(args, "-drive", "file="+s.DataDisk+",if=virtio,format=raw")
+	}
+	if s.Bridge != "" {
+		args = append(args,
+			"-netdev", "bridge,id=net0,br="+s.Bridge,
+			"-device", "virtio-net-pci,netdev=net0")
+	}
+	return args
+}
+
+// Guest is a running guest VM.
+type Guest struct {
+	ControlSock string
+	cmd         *exec.Cmd
+}
+
+// Launch boots the guest via QEMU and waits until it has created the control
+// socket (QEMU is up). Note the socket exists before the guest OS boots, so
+// readiness of the *guest agent* is established later, when a call over the
+// channel first succeeds (guestagent.BringUpGuest).
+func Launch(ctx context.Context, s QEMUSpec) (*Guest, error) {
+	cmd := exec.CommandContext(ctx, s.Binary, qemuArgs(s)...)
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("platform: launch qemu: %w", err)
+	}
+	if err := waitForSocket(ctx, s.ControlSock); err != nil {
+		_ = cmd.Process.Kill()
+		return nil, err
+	}
+	return &Guest{ControlSock: s.ControlSock, cmd: cmd}, nil
+}
+
+// Stop terminates the guest VM (abrupt; the self-fence VM-destroy backstop, §2).
+func (g *Guest) Stop() error {
+	if g.cmd == nil || g.cmd.Process == nil {
+		return nil
+	}
+	return g.cmd.Process.Kill()
+}
+
+func waitForSocket(ctx context.Context, path string) error {
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("platform: control socket %s never appeared: %w", path, ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}

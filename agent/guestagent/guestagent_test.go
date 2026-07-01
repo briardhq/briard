@@ -4,22 +4,29 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"briard.io/agent/drbd"
 )
 
 // fakeExec records writes/runs and returns canned output; stands in for the guest.
+// runFn, if set, overrides output/err (e.g. to evolve Status across polls).
 type fakeExec struct {
 	files  map[string]string
 	runs   [][]string
 	output []byte
 	err    error
+	runFn  func(name string, args []string) ([]byte, error)
 }
 
 func (f *fakeExec) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.runs = append(f.runs, append([]string{name}, args...))
+	if f.runFn != nil {
+		return f.runFn(name, args)
+	}
 	return f.output, f.err
 }
 
@@ -169,5 +176,66 @@ func TestBringUpWitness(t *testing.T) {
 	want := [][]string{{"systemctl", "start", "drbd@r0.target"}}
 	if !reflect.DeepEqual(f.runs, want) {
 		t.Errorf("witness bring-up = %v, want %v (no create-md, no reactor)", f.runs, want)
+	}
+}
+
+const (
+	statusSecondary = `[{"name":"r0","role":"Secondary","devices":[{"quorum":true}],"connections":[{"connection-state":"Connected"}]}]`
+	statusPrimary   = `[{"name":"r0","role":"Primary","devices":[{"quorum":true}],"connections":[{"connection-state":"Connected"}]}]`
+)
+
+// WaitPrimary polls until the reactor has promoted this node (Secondary -> Primary).
+func TestWaitPrimaryPollsUntilConverged(t *testing.T) {
+	polls := 0
+	f := &fakeExec{runFn: func(_ string, _ []string) ([]byte, error) {
+		polls++
+		if polls < 3 {
+			return []byte(statusSecondary), nil // not promoted yet
+		}
+		return []byte(statusPrimary), nil // reactor promoted
+	}}
+	g := dial(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := g.WaitPrimary(ctx, "r0", time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if polls < 3 {
+		t.Errorf("converged after %d polls, expected >= 3", polls)
+	}
+}
+
+// If the node never becomes primary, WaitPrimary returns when ctx expires.
+func TestWaitPrimaryTimesOut(t *testing.T) {
+	f := &fakeExec{output: []byte(statusSecondary)}
+	g := dial(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if err := g.WaitPrimary(ctx, "r0", time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want DeadlineExceeded", err)
+	}
+}
+
+// BringUpGuest end-to-end over a REAL unix socket (the prod transport shape): a
+// fake guest listens, serves, and reports Primary -> bring-up converges.
+func TestBringUpGuestOverUnixSocket(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "ctl.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	f := &fakeExec{output: []byte(statusPrimary)} // already primary -> WaitPrimary returns at once
+	go func() {
+		if conn, err := ln.Accept(); err == nil {
+			Serve(context.Background(), conn, f)
+		}
+	}()
+	spec := BringUpSpec{Resource: demoResource(), Promoter: []string{"briard-vip.service"}}
+	if err := BringUpGuest(context.Background(), sock, spec); err != nil {
+		t.Fatal(err)
+	}
+	if f.files["/etc/drbd.d/r0.res"] == "" {
+		t.Error("bring-up wrote no .res over the socket")
 	}
 }

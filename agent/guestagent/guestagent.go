@@ -5,13 +5,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"briard.io/agent/drbd"
 	"briard.io/shared/model"
 )
+
+// ControlPort is the virtio-serial port name for the host<->guest channel (§8.7);
+// the guest device is ControlPortDev. The host launches QEMU with a virtserialport
+// of this name; the guest agent opens ControlPortDev.
+const (
+	ControlPort    = "briard.control"
+	ControlPortDev = "/dev/virtio-ports/" + ControlPort
+)
+
+// DefaultPollInterval is how often BringUpGuest polls for convergence.
+const DefaultPollInterval = 500 * time.Millisecond
 
 // Control verbs on the channel. The host owns bring-up (DESIGN §8.2): it renders
 // the DRBD config and drives create-md / target / reactor through these; the
@@ -178,8 +191,41 @@ func (g *Client) BringUp(ctx context.Context, spec BringUpSpec) error {
 	return nil
 }
 
+// WaitPrimary polls Status until this node is the quorate primary -- i.e. bring-up
+// has converged: drbd-reactor promoted once quorum formed. interval is the poll
+// cadence; the caller bounds the total wait via ctx. Transient Status errors
+// (guest still coming up) are ignored until ctx expires.
+func (g *Client) WaitPrimary(ctx context.Context, resource string, interval time.Duration) error {
+	for {
+		if qs, err := g.Status(ctx, resource); err == nil && qs.Primary && qs.Quorate {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
 // Close closes the underlying channel.
 func (g *Client) Close() error { return g.c.close() }
+
+// BringUpGuest is the host-side entry point once the guest VM is running: dial its
+// control socket (the virtio-serial chardev's host end), bring the resource up, and
+// wait for the node to converge to quorate primary.
+func BringUpGuest(ctx context.Context, sock string, spec BringUpSpec) error {
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		return fmt.Errorf("guestagent: dial %s: %w", sock, err)
+	}
+	g := NewClient(conn)
+	defer g.Close()
+	if err := g.BringUp(ctx, spec); err != nil {
+		return err
+	}
+	return g.WaitPrimary(ctx, spec.Resource.Name, DefaultPollInterval)
+}
 
 // osExecutor is the real guest Executor: shell out + write files.
 type osExecutor struct{}
