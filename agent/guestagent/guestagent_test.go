@@ -198,6 +198,104 @@ func TestBringUpFreshInit(t *testing.T) {
 	}
 }
 
+func TestPayloadStartStopCommands(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.PayloadStart(context.Background(), "podman-briard-payload.service"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.PayloadStop(context.Background(), "podman-briard-payload.service"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"systemctl", "start", "podman-briard-payload.service"},
+		{"systemctl", "stop", "podman-briard-payload.service"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
+// is-active prints the state word and exits non-zero when inactive; PayloadActive
+// trusts the word, not the exit code.
+func TestPayloadActiveReadsState(t *testing.T) {
+	for _, tc := range []struct {
+		out  string
+		err  error
+		want bool
+	}{
+		{"active\n", nil, true},
+		{"inactive\n", errors.New("exit status 3"), false},
+		{"failed\n", errors.New("exit status 3"), false},
+	} {
+		f := &fakeExec{output: []byte(tc.out), err: tc.err}
+		g := dial(t, f)
+		active, err := g.PayloadActive(context.Background(), "podman-briard-payload.service")
+		if err != nil {
+			t.Fatalf("PayloadActive(%q): %v", tc.out, err)
+		}
+		if active != tc.want {
+			t.Errorf("PayloadActive(%q) = %v, want %v", tc.out, active, tc.want)
+		}
+	}
+}
+
+func TestDataSnapshotCommand(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.Snapshot(context.Background(), "/data/ha", "/data/ha/.snapshots/ha-1"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"btrfs", "subvolume", "snapshot", "-r", "/data/ha", "/data/ha/.snapshots/ha-1"}}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
+// Restore swaps the live subvolume for a fresh rw snapshot of the restore point.
+func TestDataRestoreCommands(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.Restore(context.Background(), "/data/ha", "/data/ha/.snapshots/ha-1"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"btrfs", "subvolume", "delete", "/data/ha"},
+		{"btrfs", "subvolume", "snapshot", "/data/ha/.snapshots/ha-1", "/data/ha"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
+// A failed delete aborts restore before the (destructive) re-snapshot.
+func TestDataRestoreStopsOnDeleteError(t *testing.T) {
+	f := &fakeExec{err: errors.New("delete boom")}
+	g := dial(t, f)
+	if err := g.Restore(context.Background(), "/data/ha", "/snap"); err == nil {
+		t.Fatal("expected error")
+	}
+	if len(f.runs) != 1 {
+		t.Errorf("restore should stop after a failed delete, ran %v", f.runs)
+	}
+}
+
+func TestGenerationParsesProfileLink(t *testing.T) {
+	f := &fakeExec{output: []byte("/nix/var/nix/profiles/system-42-link\n")}
+	g := dial(t, f)
+	gen, err := g.Generation(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen != 42 {
+		t.Errorf("Generation = %d, want 42", gen)
+	}
+	want := [][]string{{"readlink", "/nix/var/nix/profiles/system"}}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
 const (
 	statusSecondary = `[{"name":"r0","role":"Secondary","devices":[{"quorum":true}],"connections":[{"connection-state":"Connected"}]}]`
 	statusPrimary   = `[{"name":"r0","role":"Primary","devices":[{"quorum":true}],"connections":[{"connection-state":"Connected"}]}]`

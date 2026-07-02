@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"briard.io/agent/drbd"
@@ -37,6 +39,22 @@ const (
 	verbStatus    = "drbd.status"        // drbdsetup status --json -> QuorumState
 )
 
+// Upgrade/rollback verbs (DESIGN §7.4), driven by the host's guest.Manager. Data
+// snapshot/restore cut at the payload's btrfs subvolume (per-service scope, not the
+// whole volume); os.generation is read-only -- the pin that ties a data snapshot to
+// its NixOS generation. The generation *switch* (code half) is a later verb (M3.2).
+const (
+	verbPayloadStart  = "payload.start"  // systemctl start <unit>
+	verbPayloadStop   = "payload.stop"   // systemctl stop <unit> (quiesce before snapshot)
+	verbPayloadActive = "payload.active" // systemctl is-active <unit> -> bool
+	verbDataSnapshot  = "data.snapshot"  // btrfs subvolume snapshot -r <DataDir> <dest>
+	verbDataRestore   = "data.restore"   // replace the live subvolume with a snapshot
+	verbOSGeneration  = "os.generation"  // readlink the system profile -> generation number
+)
+
+// systemProfile is the NixOS current-system symlink; its target is system-<N>-link.
+const systemProfile = "/nix/var/nix/profiles/system"
+
 // ProvisionRequest carries the host-rendered configs (drbd.Resource.Config and
 // drbd.ReactorConfig) to drop in the guest, then create-md the resource.
 // ReactorConfig is empty on a witness (no promoter there).
@@ -50,6 +68,18 @@ type ProvisionRequest struct {
 // resourceRequest names the resource for up/reactor/status.
 type resourceRequest struct {
 	Resource string `json:"resource"`
+}
+
+// unitRequest names a systemd unit (payload start/stop/is-active).
+type unitRequest struct {
+	Unit string `json:"unit"`
+}
+
+// snapshotRequest is a btrfs subvolume op: DataDir is the live rw subvolume, Path is
+// the RO snapshot subvolume (the dest on snapshot, the source on restore).
+type snapshotRequest struct {
+	DataDir string `json:"data_dir"`
+	Path    string `json:"path"`
 }
 
 // Executor runs commands and writes files inside the guest. The real impl shells
@@ -114,6 +144,54 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			return drbd.ParseStatus(out, req.Resource)
+		case verbPayloadStart:
+			req, err := unitReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			_, err = x.Run(ctx, "systemctl", "start", req.Unit)
+			return nil, err
+		case verbPayloadStop:
+			req, err := unitReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			_, err = x.Run(ctx, "systemctl", "stop", req.Unit)
+			return nil, err
+		case verbPayloadActive:
+			req, err := unitReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			// is-active exits non-zero when the unit is not active, printing the state
+			// word regardless -- so trust the word, not the exit code.
+			out, _ := x.Run(ctx, "systemctl", "is-active", req.Unit)
+			return strings.TrimSpace(string(out)) == "active", nil
+		case verbDataSnapshot:
+			req, err := snapshotReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			_, err = x.Run(ctx, "btrfs", "subvolume", "snapshot", "-r", req.DataDir, req.Path)
+			return nil, err
+		case verbDataRestore:
+			req, err := snapshotReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			// Precondition: the host has stopped the payload (bind released). Swap the
+			// live rw subvolume for a fresh rw snapshot of the RO restore point (§7.4).
+			if _, err := x.Run(ctx, "btrfs", "subvolume", "delete", req.DataDir); err != nil {
+				return nil, err
+			}
+			_, err = x.Run(ctx, "btrfs", "subvolume", "snapshot", req.Path, req.DataDir)
+			return nil, err
+		case verbOSGeneration:
+			out, err := x.Run(ctx, "readlink", systemProfile)
+			if err != nil {
+				return nil, err
+			}
+			return parseGeneration(string(out))
 		default:
 			return nil, fmt.Errorf("guestagent: unknown verb %q", verb)
 		}
@@ -133,6 +211,29 @@ func resourceReq(payload json.RawMessage) (resourceRequest, error) {
 	var req resourceRequest
 	err := json.Unmarshal(payload, &req)
 	return req, err
+}
+
+func unitReq(payload json.RawMessage) (unitRequest, error) {
+	var req unitRequest
+	err := json.Unmarshal(payload, &req)
+	return req, err
+}
+
+func snapshotReq(payload json.RawMessage) (snapshotRequest, error) {
+	var req snapshotRequest
+	err := json.Unmarshal(payload, &req)
+	return req, err
+}
+
+// parseGeneration extracts N from a system-profile symlink target ("system-<N>-link").
+func parseGeneration(link string) (int, error) {
+	base := filepath.Base(strings.TrimSpace(link))
+	base = strings.TrimSuffix(strings.TrimPrefix(base, "system-"), "-link")
+	n, err := strconv.Atoi(base)
+	if err != nil {
+		return 0, fmt.Errorf("guestagent: parse generation from %q: %w", link, err)
+	}
+	return n, nil
 }
 
 // Client is the host end: typed calls to the guest agent over the channel.
@@ -169,6 +270,44 @@ func (g *Client) Status(ctx context.Context, resource string) (model.QuorumState
 	var qs model.QuorumState
 	err := g.c.call(ctx, verbStatus, resourceRequest{Resource: resource}, &qs)
 	return qs, err
+}
+
+// PayloadStart starts the payload's systemd unit inside the guest.
+func (g *Client) PayloadStart(ctx context.Context, unit string) error {
+	return g.c.call(ctx, verbPayloadStart, unitRequest{Unit: unit}, nil)
+}
+
+// PayloadStop stops the payload's unit -- the quiesce step before a snapshot (§7.4).
+func (g *Client) PayloadStop(ctx context.Context, unit string) error {
+	return g.c.call(ctx, verbPayloadStop, unitRequest{Unit: unit}, nil)
+}
+
+// PayloadActive reports whether the payload's unit is active (the Running half of the
+// health-gate; readiness is probed host-side against the payload's health endpoint).
+func (g *Client) PayloadActive(ctx context.Context, unit string) (bool, error) {
+	var active bool
+	err := g.c.call(ctx, verbPayloadActive, unitRequest{Unit: unit}, &active)
+	return active, err
+}
+
+// Snapshot takes a read-only btrfs snapshot of dataDir at dest (a subvolume on the
+// same DRBD volume, so it replicates with it -- DESIGN §5/§7.4).
+func (g *Client) Snapshot(ctx context.Context, dataDir, dest string) error {
+	return g.c.call(ctx, verbDataSnapshot, snapshotRequest{DataDir: dataDir, Path: dest}, nil)
+}
+
+// Restore replaces the live dataDir subvolume with a fresh rw snapshot of src. The
+// caller must have stopped the payload first (bind released).
+func (g *Client) Restore(ctx context.Context, dataDir, src string) error {
+	return g.c.call(ctx, verbDataRestore, snapshotRequest{DataDir: dataDir, Path: src}, nil)
+}
+
+// Generation reads the guest's current NixOS generation number -- the pin recorded on
+// a snapshot so code and data roll back together (§7.4).
+func (g *Client) Generation(ctx context.Context) (int, error) {
+	var n int
+	err := g.c.call(ctx, verbOSGeneration, nil, &n)
+	return n, err
 }
 
 // BringUpSpec is one DRBD resource to bring up on this node.
