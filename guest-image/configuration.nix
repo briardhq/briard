@@ -83,7 +83,7 @@ in
   systemd.services.briard-data = {
     description = "Briard data volume (DRBD device, mounted on the primary)";
     wantedBy = [ ];
-    path = [ pkgs.util-linux pkgs.e2fsprogs ];
+    path = [ pkgs.util-linux pkgs.btrfs-progs ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
@@ -91,8 +91,10 @@ in
         set -eu
         mkdir -p ${dataDir}
         # Format on first use only: a blank DRBD device has no fs signature.
+        # btrfs for CoW snapshots -- the atomic {data} half of rollback, and they
+        # replicate with the volume (DESIGN §5 / §7.4). Snapshot/restore is M3.1.
         if ! blkid /dev/drbd0 >/dev/null 2>&1; then
-          mkfs.ext4 -F /dev/drbd0
+          mkfs.btrfs -f /dev/drbd0
         fi
         mount /dev/drbd0 ${dataDir}
       '';
