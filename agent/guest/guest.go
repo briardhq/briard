@@ -2,6 +2,8 @@ package guest
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"path"
 	"strconv"
@@ -13,20 +15,23 @@ import (
 
 // GuestManager is the host↔guest boundary and the upgrade/rollback mechanism.
 // The guest is the VM that carries the payload; this seam starts/stops/
-// health-checks it and snapshots/restores its data — the {code+data} rollback
-// unit (DESIGN §7.4). ("unit" here is the systemd/rollback sense, not the guest.)
+// health-checks it, snapshots/restores its data, and switches its code (the NixOS
+// system closure) — the {code+data} rollback unit (DESIGN §7.4). ("unit" here is
+// the systemd/rollback sense, not the guest.)
 //
 // Scope is asymmetric on purpose (§7.4): payload lifecycle, health and data
 // snapshot/restore are per-service (contain the data blast radius); the code half
-// (the NixOS generation) is whole-VM and lives in the upgrade sequence, not here.
-// So Snapshot/Restore move only data; SnapshotRef.Generation is the *pin* the
-// sequence uses to revert the matching generation alongside.
+// (SystemPath/Switch) is whole-VM. So Snapshot/Restore move only data, and it is
+// the upgrade *sequence* (Manager.Upgrade) that switches code and data back
+// together on a failed health-gate.
 type GuestManager interface {
 	Start(ctx context.Context, spec model.ServiceSpec) error
 	Stop(ctx context.Context, spec model.ServiceSpec) error
 	Health(ctx context.Context, spec model.ServiceSpec) (Health, error)
 	Snapshot(ctx context.Context, spec model.ServiceSpec) (SnapshotRef, error)
 	Restore(ctx context.Context, ref SnapshotRef) error
+	SystemPath(ctx context.Context) (string, error)   // current code identity (closure store path)
+	Switch(ctx context.Context, closure string) error // switch the whole-VM system closure
 }
 
 // Health is the guest's health-gate signal.
@@ -37,12 +42,14 @@ type Health struct {
 
 // SnapshotRef identifies a pre-upgrade {data} snapshot, self-contained so the
 // upgrade sequence can restore it without re-deriving. Per-service (one subvolume,
-// never the whole volume — §7.4) and pinned to the generation it was taken under.
+// never the whole volume — §7.4) and pinned to the system closure it was taken
+// under. System is the closure store path (node-independent), never a generation
+// number (a per-node counter, meaningless on a peer — §7.4 identity).
 type SnapshotRef struct {
-	Service    string // ServiceSpec.Name
-	DataDir    string // the live subvolume this snapshot restores over
-	Subvolume  string // the RO snapshot subvolume path in the guest
-	Generation int    // NixOS generation at snapshot time (the code↔data pin)
+	Service   string // ServiceSpec.Name
+	DataDir   string // the live subvolume this snapshot restores over
+	Subvolume string // the RO snapshot subvolume path in the guest
+	System    string // system closure store path at snapshot time (the code↔data pin)
 }
 
 // control is the guest-side surface Manager drives — satisfied by *guestagent.Client
@@ -53,7 +60,8 @@ type control interface {
 	PayloadActive(ctx context.Context, unit string) (bool, error)
 	Snapshot(ctx context.Context, dataDir, dest string) error
 	Restore(ctx context.Context, dataDir, src string) error
-	Generation(ctx context.Context) (int, error)
+	SystemPath(ctx context.Context) (string, error)
+	Switch(ctx context.Context, closure string) error
 }
 
 var _ control = (*guestagent.Client)(nil)
@@ -64,6 +72,9 @@ type Config struct {
 	HealthURL string
 	// HTTPClient probes HealthURL; nil defaults to a short-timeout client.
 	HTTPClient *http.Client
+	// gateInterval is how often Upgrade re-checks health while waiting for ready;
+	// the caller bounds the total wait via the Upgrade context. Zero defaults.
+	gateInterval time.Duration
 	// idFn generates the per-snapshot id; nil defaults to a timestamp.
 	idFn func() string
 }
@@ -79,6 +90,9 @@ type Manager struct {
 func NewManager(ctl control, cfg Config) *Manager {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Second}
+	}
+	if cfg.gateInterval == 0 {
+		cfg.gateInterval = 2 * time.Second
 	}
 	if cfg.idFn == nil {
 		cfg.idFn = func() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
@@ -106,6 +120,12 @@ func (m *Manager) Health(ctx context.Context, spec model.ServiceSpec) (Health, e
 	return Health{Running: running, Ready: ready}, nil
 }
 
+func (m *Manager) SystemPath(ctx context.Context) (string, error) { return m.ctl.SystemPath(ctx) }
+
+func (m *Manager) Switch(ctx context.Context, closure string) error {
+	return m.ctl.Switch(ctx, closure)
+}
+
 // probeReady GETs the health endpoint; a 200 means ready. Any error is "not ready" —
 // the health-gate treats a non-answering payload as a rollback trigger (§7.4).
 func (m *Manager) probeReady(ctx context.Context) bool {
@@ -122,7 +142,7 @@ func (m *Manager) probeReady(ctx context.Context) bool {
 }
 
 func (m *Manager) Snapshot(ctx context.Context, spec model.ServiceSpec) (SnapshotRef, error) {
-	gen, err := m.ctl.Generation(ctx)
+	system, err := m.ctl.SystemPath(ctx)
 	if err != nil {
 		return SnapshotRef{}, err
 	}
@@ -130,11 +150,77 @@ func (m *Manager) Snapshot(ctx context.Context, spec model.ServiceSpec) (Snapsho
 	if err := m.ctl.Snapshot(ctx, spec.DataDir, dest); err != nil {
 		return SnapshotRef{}, err
 	}
-	return SnapshotRef{Service: spec.Name, DataDir: spec.DataDir, Subvolume: dest, Generation: gen}, nil
+	return SnapshotRef{Service: spec.Name, DataDir: spec.DataDir, Subvolume: dest, System: system}, nil
 }
 
 func (m *Manager) Restore(ctx context.Context, ref SnapshotRef) error {
 	return m.ctl.Restore(ctx, ref.DataDir, ref.Subvolume)
+}
+
+// Upgrade runs the single-node {code+data} upgrade with health-gated auto-rollback
+// (DESIGN §7.4): quiesce → snapshot → switch to target → start → health-gate; on any
+// failure, restore code and data *together* to the pre-upgrade point. target is the
+// new system closure store path (already built/substituted into the store — §8.5).
+//
+// It returns the pre-upgrade SnapshotRef (the rollback point) in both outcomes: on
+// success it's the new baseline's predecessor; on failure it's what the guest was
+// returned to, and the error explains the trip. Multi-service coordination and the
+// generation-composition path are later orchestration (§7.4 staging); this is the
+// forced-scope single-service mechanism.
+func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (SnapshotRef, error) {
+	if err := m.Stop(ctx, spec); err != nil { // quiesce
+		return SnapshotRef{}, fmt.Errorf("quiesce: %w", err)
+	}
+	ref, err := m.Snapshot(ctx, spec) // ref.System = the pre-upgrade closure
+	if err != nil {
+		return SnapshotRef{}, fmt.Errorf("snapshot: %w", err)
+	}
+	if err := m.Switch(ctx, target); err != nil {
+		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("switch to %s: %w", target, err))
+	}
+	if err := m.Start(ctx, spec); err != nil {
+		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("start: %w", err))
+	}
+	if err := m.awaitReady(ctx, spec); err != nil {
+		return ref, m.rollback(ctx, spec, ref, err)
+	}
+	return ref, nil
+}
+
+// awaitReady polls health until Ready, or returns when ctx expires (the health-gate
+// trip). Transient control errors are treated as not-ready until the deadline.
+func (m *Manager) awaitReady(ctx context.Context, spec model.ServiceSpec) error {
+	for {
+		if h, err := m.Health(ctx, spec); err == nil && h.Ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("health-gate: not ready before deadline: %w", ctx.Err())
+		case <-time.After(m.cfg.gateInterval):
+		}
+	}
+}
+
+// rollback restores {code + data} together to ref (§7.4). It runs on a detached
+// context so a tripped upgrade deadline doesn't also cancel the recovery. Every step
+// is attempted; errors are joined onto cause so nothing is lost.
+func (m *Manager) rollback(ctx context.Context, spec model.ServiceSpec, ref SnapshotRef, cause error) error {
+	rb := context.WithoutCancel(ctx)
+	errs := []error{cause}
+	if err := m.Switch(rb, ref.System); err != nil { // revert code (whole-VM)
+		errs = append(errs, fmt.Errorf("rollback switch: %w", err))
+	}
+	if err := m.Stop(rb, spec); err != nil {
+		errs = append(errs, fmt.Errorf("rollback stop: %w", err))
+	}
+	if err := m.Restore(rb, ref); err != nil { // revert data (per-subvolume)
+		errs = append(errs, fmt.Errorf("rollback restore: %w", err))
+	}
+	if err := m.Start(rb, spec); err != nil {
+		errs = append(errs, fmt.Errorf("rollback start: %w", err))
+	}
+	return fmt.Errorf("upgrade rolled back: %w", errors.Join(errs...))
 }
 
 // Stub is a no-op GuestManager for core tests and v0 wiring.
@@ -146,9 +232,11 @@ func (Stub) Health(context.Context, model.ServiceSpec) (Health, error) {
 	return Health{Running: true, Ready: true}, nil
 }
 func (Stub) Snapshot(_ context.Context, spec model.ServiceSpec) (SnapshotRef, error) {
-	return SnapshotRef{Service: spec.Name, DataDir: spec.DataDir, Subvolume: "stub"}, nil
+	return SnapshotRef{Service: spec.Name, DataDir: spec.DataDir, Subvolume: "stub", System: "stub"}, nil
 }
 func (Stub) Restore(context.Context, SnapshotRef) error { return nil }
+func (Stub) SystemPath(context.Context) (string, error) { return "stub", nil }
+func (Stub) Switch(context.Context, string) error       { return nil }
 
 var (
 	_ GuestManager = Stub{}

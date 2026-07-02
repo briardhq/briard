@@ -280,19 +280,47 @@ func TestDataRestoreStopsOnDeleteError(t *testing.T) {
 	}
 }
 
-func TestGenerationParsesProfileLink(t *testing.T) {
-	f := &fakeExec{output: []byte("/nix/var/nix/profiles/system-42-link\n")}
+func TestSystemPathReadsCurrentSystem(t *testing.T) {
+	f := &fakeExec{output: []byte("/nix/store/abc123-nixos-system-guest-25.05\n")}
 	g := dial(t, f)
-	gen, err := g.Generation(context.Background())
+	path, err := g.SystemPath(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gen != 42 {
-		t.Errorf("Generation = %d, want 42", gen)
+	if path != "/nix/store/abc123-nixos-system-guest-25.05" {
+		t.Errorf("SystemPath = %q", path)
 	}
-	want := [][]string{{"readlink", "/nix/var/nix/profiles/system"}}
+	want := [][]string{{"readlink", "-f", "/run/current-system"}}
 	if !reflect.DeepEqual(f.runs, want) {
 		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
+func TestSwitchSetsProfileAndActivates(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	closure := "/nix/store/def456-nixos-system-guest-25.05"
+	if err := g.Switch(context.Background(), closure); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"nix-env", "-p", "/nix/var/nix/profiles/system", "--set", closure},
+		{closure + "/bin/switch-to-configuration", "switch"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
+// A failed profile --set aborts before activation.
+func TestSwitchStopsOnProfileError(t *testing.T) {
+	f := &fakeExec{err: errors.New("nix-env boom")}
+	g := dial(t, f)
+	if err := g.Switch(context.Background(), "/nix/store/x"); err == nil {
+		t.Fatal("expected error")
+	}
+	if len(f.runs) != 1 {
+		t.Errorf("switch should stop after a failed --set, ran %v", f.runs)
 	}
 }
 

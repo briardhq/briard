@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -41,19 +40,24 @@ const (
 
 // Upgrade/rollback verbs (DESIGN §7.4), driven by the host's guest.Manager. Data
 // snapshot/restore cut at the payload's btrfs subvolume (per-service scope, not the
-// whole volume); os.generation is read-only -- the pin that ties a data snapshot to
-// its NixOS generation. The generation *switch* (code half) is a later verb (M3.2).
+// whole volume). os.system reads the code identity (the closure store path, node-
+// independent -- NOT a generation number); os.switch is the whole-VM code half.
 const (
 	verbPayloadStart  = "payload.start"  // systemctl start <unit>
 	verbPayloadStop   = "payload.stop"   // systemctl stop <unit> (quiesce before snapshot)
 	verbPayloadActive = "payload.active" // systemctl is-active <unit> -> bool
 	verbDataSnapshot  = "data.snapshot"  // btrfs subvolume snapshot -r <DataDir> <dest>
 	verbDataRestore   = "data.restore"   // replace the live subvolume with a snapshot
-	verbOSGeneration  = "os.generation"  // readlink the system profile -> generation number
+	verbOSSystem      = "os.system"      // readlink -f /run/current-system -> closure store path
+	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
 )
 
-// systemProfile is the NixOS current-system symlink; its target is system-<N>-link.
-const systemProfile = "/nix/var/nix/profiles/system"
+const (
+	// currentSystem resolves to the running system's closure store path (the code identity).
+	currentSystem = "/run/current-system"
+	// systemProfile is the profile os.switch repoints to roll the whole-VM generation.
+	systemProfile = "/nix/var/nix/profiles/system"
+)
 
 // ProvisionRequest carries the host-rendered configs (drbd.Resource.Config and
 // drbd.ReactorConfig) to drop in the guest, then create-md the resource.
@@ -80,6 +84,11 @@ type unitRequest struct {
 type snapshotRequest struct {
 	DataDir string `json:"data_dir"`
 	Path    string `json:"path"`
+}
+
+// systemRequest names a closure store path to switch the system to (os.switch).
+type systemRequest struct {
+	Path string `json:"path"`
 }
 
 // Executor runs commands and writes files inside the guest. The real impl shells
@@ -186,12 +195,25 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			_, err = x.Run(ctx, "btrfs", "subvolume", "snapshot", req.Path, req.DataDir)
 			return nil, err
-		case verbOSGeneration:
-			out, err := x.Run(ctx, "readlink", systemProfile)
+		case verbOSSystem:
+			out, err := x.Run(ctx, "readlink", "-f", currentSystem)
 			if err != nil {
 				return nil, err
 			}
-			return parseGeneration(string(out))
+			return strings.TrimSpace(string(out)), nil
+		case verbOSSwitch:
+			req, err := systemReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			// Point the profile at the closure (a new generation -- a roll-forward even
+			// when reverting, §7.4) then activate it. Closure must already be in the
+			// store (built/substituted from the binary cache -- §8.5).
+			if _, err := x.Run(ctx, "nix-env", "-p", systemProfile, "--set", req.Path); err != nil {
+				return nil, err
+			}
+			_, err = x.Run(ctx, req.Path+"/bin/switch-to-configuration", "switch")
+			return nil, err
 		default:
 			return nil, fmt.Errorf("guestagent: unknown verb %q", verb)
 		}
@@ -225,15 +247,10 @@ func snapshotReq(payload json.RawMessage) (snapshotRequest, error) {
 	return req, err
 }
 
-// parseGeneration extracts N from a system-profile symlink target ("system-<N>-link").
-func parseGeneration(link string) (int, error) {
-	base := filepath.Base(strings.TrimSpace(link))
-	base = strings.TrimSuffix(strings.TrimPrefix(base, "system-"), "-link")
-	n, err := strconv.Atoi(base)
-	if err != nil {
-		return 0, fmt.Errorf("guestagent: parse generation from %q: %w", link, err)
-	}
-	return n, nil
+func systemReq(payload json.RawMessage) (systemRequest, error) {
+	var req systemRequest
+	err := json.Unmarshal(payload, &req)
+	return req, err
 }
 
 // Client is the host end: typed calls to the guest agent over the channel.
@@ -302,12 +319,20 @@ func (g *Client) Restore(ctx context.Context, dataDir, src string) error {
 	return g.c.call(ctx, verbDataRestore, snapshotRequest{DataDir: dataDir, Path: src}, nil)
 }
 
-// Generation reads the guest's current NixOS generation number -- the pin recorded on
-// a snapshot so code and data roll back together (§7.4).
-func (g *Client) Generation(ctx context.Context) (int, error) {
-	var n int
-	err := g.c.call(ctx, verbOSGeneration, nil, &n)
-	return n, err
+// SystemPath reads the guest's current system closure store path -- the code identity
+// recorded on a snapshot (node-independent, unlike a generation number) so code and
+// data roll back together (§7.4).
+func (g *Client) SystemPath(ctx context.Context) (string, error) {
+	var path string
+	err := g.c.call(ctx, verbOSSystem, nil, &path)
+	return path, err
+}
+
+// Switch points the system profile at closure (a store path) and activates it -- the
+// whole-VM code half of an upgrade/rollback (§7.4). Reverting is the same call with an
+// earlier closure (a roll-forward). The closure must already be in the store.
+func (g *Client) Switch(ctx context.Context, closure string) error {
+	return g.c.call(ctx, verbOSSwitch, systemRequest{Path: closure}, nil)
 }
 
 // BringUpSpec is one DRBD resource to bring up on this node.
