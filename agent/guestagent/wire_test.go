@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 // echoDispatch: "echo" doubles its string arg; "boom" errors; else unknown-verb.
@@ -84,5 +86,29 @@ func TestServeEndsOnClose(t *testing.T) {
 	cc.Close()
 	if err := <-done; err != nil {
 		t.Errorf("serve after close = %v, want nil", err)
+	}
+}
+
+// A guest that reads the request but never replies must not hang the host: the
+// call returns when its context deadline fires (turning a wedged verb into a
+// timeout the caller can act on), not block forever.
+func TestCallHonorsContextOnStuckGuest(t *testing.T) {
+	cconn, sconn := net.Pipe()
+	go io.Copy(io.Discard, sconn) // drain requests, never respond
+	g := NewClient(cconn)
+	defer g.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- g.Up(ctx, "r0") }()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("call hung despite a ctx deadline")
 	}
 }

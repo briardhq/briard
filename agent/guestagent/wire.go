@@ -87,12 +87,27 @@ func (c *conn) call(ctx context.Context, verb string, arg, reply any) error {
 	defer c.mu.Unlock()
 	c.nextID++
 	id := c.nextID
+
+	// A stuck guest verb must not hang the host forever (the guest serves verbs
+	// synchronously, so a slow one blocks our read indefinitely). Watch ctx and, on
+	// cancel/deadline, close the channel to unblock the pending write/read. The channel
+	// is single-shot after that -- its framing is desynced -- so the caller re-dials.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = c.rw.Close()
+		case <-stop:
+		}
+	}()
+
 	if err := writeFrame(c.rw, request{ID: id, Verb: verb, Payload: payload}); err != nil {
-		return err
+		return ctxOr(ctx, err)
 	}
 	var resp response
 	if err := readFrame(c.rw, &resp); err != nil {
-		return err
+		return ctxOr(ctx, err)
 	}
 	if resp.ID != id {
 		return fmt.Errorf("guestagent: reply id %d != request id %d", resp.ID, id)
@@ -107,6 +122,15 @@ func (c *conn) call(ctx context.Context, verb string, arg, reply any) error {
 }
 
 func (c *conn) close() error { return c.rw.Close() }
+
+// ctxOr prefers the context's error (cancel/deadline) over the I/O error it caused
+// -- e.g. the "closed pipe" from the watcher closing the channel on timeout.
+func ctxOr(ctx context.Context, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	return err
+}
 
 // serve is the guest end: read requests, dispatch to d, write responses, until
 // the connection closes (returns nil on EOF) or ctx is done.
