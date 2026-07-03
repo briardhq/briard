@@ -9,7 +9,9 @@
 # so this image stays generic and the daemon is idle until one appears.
 { config, pkgs, lib, ... }:
 let
-  dataDir = "/var/lib/briard/dummy"; # the dummy's data dir == the DRBD mount
+  btrfsRoot = "/var/lib/briard"; # the DRBD btrfs volume mount
+  dataDir = "${btrfsRoot}/dummy"; # the dummy's data == a subvolume under the root (§5)
+  snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume (§7.4)
   vip = "192.168.1.100"; # v0 fixed service VIP (baked, not a knob — AGENTS §3)
   # v0 bake: eth1 is the nixosTest L2 segment. In production the VIP rides the
   # real bridged interface (name differs; the agent determines it) — DESIGN §3.
@@ -89,16 +91,21 @@ in
       RemainAfterExit = true;
       ExecStart = pkgs.writeShellScript "briard-data-up" ''
         set -eu
-        mkdir -p ${dataDir}
+        mkdir -p ${btrfsRoot}
         # Format on first use only: a blank DRBD device has no fs signature.
         # btrfs for CoW snapshots -- the atomic {data} half of rollback, and they
-        # replicate with the volume (DESIGN §5 / §7.4). Snapshot/restore is M3.1.
+        # replicate with the volume (DESIGN §5 / §7.4).
         if ! blkid /dev/drbd0 >/dev/null 2>&1; then
           mkfs.btrfs -f /dev/drbd0
         fi
-        mount /dev/drbd0 ${dataDir}
+        mount /dev/drbd0 ${btrfsRoot}
+        # First use: the payload's data as a real subvolume (so a pre-upgrade snapshot
+        # can delete+re-create it, M3.1 data.restore) + a sibling snapshots dir. Both
+        # replicate with the volume, so they survive failover. Idempotent.
+        btrfs subvolume show ${dataDir} >/dev/null 2>&1 || btrfs subvolume create ${dataDir}
+        mkdir -p ${snapDir}
       '';
-      ExecStop = "${pkgs.util-linux}/bin/umount ${dataDir}";
+      ExecStop = "${pkgs.util-linux}/bin/umount ${btrfsRoot}";
     };
   };
 

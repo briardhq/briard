@@ -3,64 +3,101 @@
 # bootloader/root device; here we add grub + a partitioned root + virtio drivers
 # and bake it into a disk with make-disk-image. This is the *bootstrap* artifact;
 # field updates are incremental NixOS generation switches, not re-imaging (§8.5).
+#
+# For M3.3 the disk also carries a second, deliberately-broken system generation
+# (the payload runs with BRIARD_BROKEN=1): its closure is baked in via
+# system.extraDependencies so `os.switch` can activate it offline, and its store
+# path is exposed as `.brokenSystem` for the managed-upgrade test to target.
 { nixpkgs, pkgs, overlay }:
 let
   lib = nixpkgs.lib;
-  sys = lib.nixosSystem {
-    system = "x86_64-linux";
-    modules = [
-      { nixpkgs.overlays = [ overlay ]; }
-      ./configuration.nix
-      (
-        { lib, pkgs, modulesPath, ... }:
-        let
-          briardAgent = pkgs.callPackage ../agent/package.nix { };
-        in
-        {
-          imports = [ "${modulesPath}/profiles/qemu-guest.nix" ]; # virtio_blk/pci/console in initrd
-          networking.hostName = "guest"; # DRBD .res on-block name (matches the driver's NODE)
-          boot.loader.grub = {
-            enable = lib.mkForce true;
-            device = "/dev/vda";
-          };
-          fileSystems."/" = lib.mkForce {
-            device = "/dev/disk/by-label/nixos";
-            fsType = "ext4";
-          };
-          boot.kernelParams = [
-            "console=ttyS0" # serial console for debugging
-            "net.ifnames=0" # predictable eth0/eth1 (the tapped service NIC -> eth1, the VIP)
-          ];
+  briardAgent = pkgs.callPackage ../agent/package.nix { };
 
-          # drbd.conf includes the .res files the agent drops at runtime into a
-          # writable /etc/drbd.d (the framework drbd-* tests bake these via lib.nix).
-          environment.etc."drbd.conf".text = ''include "/etc/drbd.d/*.res";'';
-          systemd.tmpfiles.rules = [ "d /etc/drbd.d 0755 root root -" ];
+  # Common bootable-guest modules, shared by the good and broken generations so the
+  # broken one is a minimal, honest delta (only the payload env differs).
+  bootModule =
+    { lib, modulesPath, ... }:
+    {
+      imports = [ "${modulesPath}/profiles/qemu-guest.nix" ]; # virtio_blk/pci/console in initrd
+      networking.hostName = "guest"; # DRBD .res on-block name (matches the driver's NODE)
+      boot.loader.grub = {
+        enable = lib.mkForce true;
+        device = "/dev/vda";
+      };
+      fileSystems."/" = lib.mkForce {
+        device = "/dev/disk/by-label/nixos";
+        fsType = "ext4";
+      };
+      boot.kernelParams = [
+        "console=ttyS0" # serial console for debugging
+        "net.ifnames=0" # predictable eth0/eth1 (the tapped service NIC -> eth1, the VIP)
+      ];
+      # Forward the journal to ttyS0 so the captured serial log shows systemd +
+      # drbd-reactor activity during an upgrade (debugging M3.3).
+      services.journald.extraConfig = "ForwardToConsole=yes\nMaxLevelConsole=info";
 
-          # The in-guest control agent: opens the virtio-serial port and serves the
-          # host's bring-up/observe verbs. This is what makes a real guest
-          # controllable (the drbd-* framework tests drive DRBD directly instead).
-          systemd.services.briard-guest-agent = {
-            description = "Briard in-guest control agent (serves the host over virtio-serial)";
-            wantedBy = [ "multi-user.target" ];
-            after = [ "systemd-tmpfiles-setup.service" ];
-            path = [ pkgs.drbd pkgs.systemd ]; # drbdadm/drbdsetup + systemctl for the agent's exec
-            serviceConfig = {
-              ExecStart = "${briardAgent}/bin/agent --guest";
-              Restart = "on-failure";
-              RestartSec = 1;
-            };
-          };
-        }
-      )
-    ];
+      # drbd.conf includes the .res files the agent drops at runtime into a
+      # writable /etc/drbd.d (the framework drbd-* tests bake these via lib.nix).
+      environment.etc."drbd.conf".text = ''include "/etc/drbd.d/*.res";'';
+      systemd.tmpfiles.rules = [ "d /etc/drbd.d 0755 root root -" ];
+
+      # The in-guest control agent: opens the virtio-serial port and serves the
+      # host's bring-up/observe/upgrade verbs. PATH carries the tools those verbs shell
+      # out to. (reactor.pause/resume use `systemctl` on drbd-reactor.service; the
+      # daemon itself runs from its own unit, so drbd-reactor isn't needed here.)
+      systemd.services.briard-guest-agent = {
+        description = "Briard in-guest control agent (serves the host over virtio-serial)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "systemd-tmpfiles-setup.service" ];
+        path = [
+          pkgs.drbd # drbdadm/drbdsetup, for the drbd.* verbs
+          pkgs.systemd # systemctl, for payload.* / reactor.* / os.switch
+          pkgs.nix # nix-env, for os.switch
+          pkgs.coreutils # readlink, for os.system
+          pkgs.btrfs-progs # btrfs, for data.snapshot/restore
+        ];
+        serviceConfig = {
+          ExecStart = "${briardAgent}/bin/agent --guest";
+          Restart = "on-failure";
+          RestartSec = 1;
+        };
+      };
+    };
+
+  mkGuest =
+    extraModules:
+    lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        { nixpkgs.overlays = [ overlay ]; }
+        ./configuration.nix
+        bootModule
+      ] ++ extraModules;
+    };
+
+  # The broken generation: identical, except the payload container runs with
+  # BRIARD_BROKEN=1 (poisons its state + never healthy) — the M3.3 bad upgrade.
+  brokenSys = mkGuest [
+    { virtualisation.oci-containers.containers.briard-payload.environment.BRIARD_BROKEN = "1"; }
+  ];
+  brokenSystem = brokenSys.config.system.build.toplevel;
+
+  # The good (running) generation, with the broken closure kept in its closure so it
+  # is present on the disk for an offline `os.switch` (no substituter in the guest).
+  sys = mkGuest [
+    { system.extraDependencies = [ brokenSystem ]; }
+  ];
+
+  image = import "${nixpkgs}/nixos/lib/make-disk-image.nix" {
+    inherit lib pkgs;
+    config = sys.config;
+    format = "qcow2";
+    partitionTableType = "legacy";
+    diskSize = "auto";
+    label = "nixos";
   };
 in
-import "${nixpkgs}/nixos/lib/make-disk-image.nix" {
-  inherit lib pkgs;
-  config = sys.config;
-  format = "qcow2";
-  partitionTableType = "legacy";
-  diskSize = "auto";
-  label = "nixos";
-}
+# Surface the broken generation's store path alongside the image (a passthru attr on
+# the derivation, via //, so `${guestDisk}/nixos.qcow2` and `nix build` still work)
+# for the managed-upgrade test to pass as os.switch's target.
+image // { inherit brokenSystem; }

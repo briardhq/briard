@@ -175,7 +175,7 @@ func TestSnapshotProducesPinnedRef(t *testing.T) {
 	want := SnapshotRef{
 		Service:   "home-assistant",
 		DataDir:   "/data/ha",
-		Subvolume: "/data/ha/.snapshots/home-assistant-ID",
+		Subvolume: "/data/.snapshots/home-assistant-ID",
 		System:    "/nix/store/old-nixos-system",
 	}
 	if ref != want {

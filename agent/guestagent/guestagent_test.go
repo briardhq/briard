@@ -334,8 +334,9 @@ func TestReactorPauseResumeCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := [][]string{
-		{"drbd-reactorctl", "disable", "briard"}, // note: no --now -> stays Primary + services up
-		{"drbd-reactorctl", "enable", "briard"},
+		// pause/resume the drbd-reactor daemon (stays Primary + services up on stop)
+		{"systemctl", "stop", "drbd-reactor.service"},
+		{"systemctl", "start", "drbd-reactor.service"},
 	}
 	if !reflect.DeepEqual(f.runs, want) {
 		t.Errorf("runs = %v, want %v", f.runs, want)

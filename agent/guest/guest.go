@@ -159,7 +159,9 @@ func (m *Manager) Snapshot(ctx context.Context, spec model.ServiceSpec) (Snapsho
 	if err != nil {
 		return SnapshotRef{}, err
 	}
-	dest := path.Join(spec.DataDir, ".snapshots", spec.Name+"-"+m.cfg.idFn())
+	// Snapshots are siblings of the data subvolume under the btrfs root (path.Dir),
+	// never inside it — DataDir is itself the subvolume that restore deletes (§5/§7.4).
+	dest := path.Join(path.Dir(spec.DataDir), ".snapshots", spec.Name+"-"+m.cfg.idFn())
 	if err := m.ctl.Snapshot(ctx, spec.DataDir, dest); err != nil {
 		return SnapshotRef{}, err
 	}

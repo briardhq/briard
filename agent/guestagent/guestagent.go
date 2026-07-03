@@ -54,13 +54,13 @@ const (
 
 // Maintenance-mode verbs (M3.4): a planned upgrade must hold drbd-reactor's promoter
 // so it doesn't treat a deliberate payload stop as a failure (demote/re-promote). Pause
-// suspends the promoter for a snippet while keeping DRBD Primary + services running
-// (drbd-reactorctl disable, source-verified); Resume re-adopts (enable, no restart/
-// demote). The payload is then cycled surgically (payload.stop is ignore-dependencies,
-// so the VIP/data/target stay up), so no target re-raise is needed.
+// stops the drbd-reactor daemon (stop-services-on-exit defaults false -> DRBD Primary +
+// services stay up); Resume restarts it (re-adopts, no restart/demote). The payload is
+// then cycled surgically (payload.stop is ignore-dependencies, so the VIP/data/target
+// stay up), so no target re-raise is needed.
 const (
-	verbReactorPause  = "reactor.pause"  // drbd-reactorctl disable <snippet> (no --now)
-	verbReactorResume = "reactor.resume" // drbd-reactorctl enable <snippet>
+	verbReactorPause  = "reactor.pause"  // systemctl stop drbd-reactor.service
+	verbReactorResume = "reactor.resume" // systemctl start drbd-reactor.service
 )
 
 const (
@@ -235,19 +235,17 @@ func dispatch(x Executor) dispatchFunc {
 			_, err = x.Run(ctx, req.Path+"/bin/switch-to-configuration", "switch")
 			return nil, err
 		case verbReactorPause:
-			req, err := reactorReq(payload)
-			if err != nil {
-				return nil, err
-			}
-			// disable (no --now): suspend the promoter but leave DRBD Primary + services up.
-			_, err = x.Run(ctx, "drbd-reactorctl", "disable", req.Snippet)
+			// Pause the promoter by stopping the drbd-reactor daemon: stop-services-on-exit
+			// defaults false, so the promoted services + DRBD Primary stay up while it is
+			// down -- deterministic maintenance mode. (v0 is single-resource; per-snippet
+			// `drbd-reactorctl disable` is deferred -- its systemctl reload proved flaky.
+			// The snippet arg is reserved for that future per-resource path.)
+			_, err := x.Run(ctx, "systemctl", "stop", "drbd-reactor.service")
 			return nil, err
 		case verbReactorResume:
-			req, err := reactorReq(payload)
-			if err != nil {
-				return nil, err
-			}
-			_, err = x.Run(ctx, "drbd-reactorctl", "enable", req.Snippet)
+			// Restart the daemon; it re-reads config and adopts the already-Primary
+			// running services, no restart/demote.
+			_, err := x.Run(ctx, "systemctl", "start", "drbd-reactor.service")
 			return nil, err
 		default:
 			return nil, fmt.Errorf("guestagent: unknown verb %q", verb)
@@ -284,12 +282,6 @@ func snapshotReq(payload json.RawMessage) (snapshotRequest, error) {
 
 func systemReq(payload json.RawMessage) (systemRequest, error) {
 	var req systemRequest
-	err := json.Unmarshal(payload, &req)
-	return req, err
-}
-
-func reactorReq(payload json.RawMessage) (reactorRequest, error) {
-	var req reactorRequest
 	err := json.Unmarshal(payload, &req)
 	return req, err
 }

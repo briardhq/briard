@@ -24,6 +24,7 @@ type QEMUSpec struct {
 	DataDisk    string // backing block device for the DRBD volume -> guest /dev/vdb
 	ControlSock string // host end of the virtio-serial control channel (§8.7)
 	ServiceTap  string // host tap for the guest's service NIC (-> guest eth1, the VIP); empty = no NIC
+	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
 }
 
 // qemuArgs renders the QEMU argv (excluding the binary). Pure; unit-tested.
@@ -39,6 +40,10 @@ func qemuArgs(s QEMUSpec) []string {
 		"-device", "virtio-serial-pci",
 		"-chardev", "socket,id=briardctl,path=" + s.ControlSock + ",server=on,wait=off",
 		"-device", "virtserialport,chardev=briardctl,name=" + guestagent.ControlPort,
+	}
+	if s.SerialLog != "" {
+		// Capture the guest's ttyS0 console (kernel + systemd) for debugging.
+		args = append(args, "-serial", "file:"+s.SerialLog)
 	}
 	if s.DiskImage != "" {
 		args = append(args, "-drive", "file="+s.DiskImage+",if=virtio,media=disk")
