@@ -23,14 +23,18 @@ type fakeControl struct {
 	snapErr                 error
 	restoreFrom, restoreDir string
 	restored                bool
+	ops                     []string // ordered log of maintenance/lifecycle ops (for sequencing)
+	paused, resumed         int
 }
 
 func (f *fakeControl) PayloadStart(_ context.Context, unit string) error {
 	f.started = append(f.started, unit)
+	f.ops = append(f.ops, "start")
 	return nil
 }
 func (f *fakeControl) PayloadStop(_ context.Context, unit string) error {
 	f.stopped = append(f.stopped, unit)
+	f.ops = append(f.ops, "stop")
 	return nil
 }
 func (f *fakeControl) PayloadActive(context.Context, string) (bool, error) {
@@ -39,14 +43,27 @@ func (f *fakeControl) PayloadActive(context.Context, string) (bool, error) {
 func (f *fakeControl) SystemPath(context.Context) (string, error) { return f.system, nil }
 func (f *fakeControl) Switch(_ context.Context, closure string) error {
 	f.switches = append(f.switches, closure)
+	f.ops = append(f.ops, "switch")
 	return nil
 }
 func (f *fakeControl) Snapshot(_ context.Context, dataDir, dest string) error {
 	f.snapDataDir, f.snapTo = dataDir, dest
+	f.ops = append(f.ops, "snapshot")
 	return f.snapErr
 }
 func (f *fakeControl) Restore(_ context.Context, dataDir, src string) error {
 	f.restoreDir, f.restoreFrom, f.restored = dataDir, src, true
+	f.ops = append(f.ops, "restore")
+	return nil
+}
+func (f *fakeControl) ReactorPause(context.Context, string) error {
+	f.paused++
+	f.ops = append(f.ops, "pause")
+	return nil
+}
+func (f *fakeControl) ReactorResume(context.Context, string) error {
+	f.resumed++
+	f.ops = append(f.ops, "resume")
 	return nil
 }
 
@@ -67,6 +84,16 @@ func codeServer(t *testing.T, status int) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// newPromoterManager configures promoter-coordinated quiesce (M3.4).
+func newPromoterManager(ctl control, healthURL string) *Manager {
+	return NewManager(ctl, Config{
+		HealthURL:      healthURL,
+		gateInterval:   time.Millisecond,
+		ReactorSnippet: "briard",
+		idFn:           func() string { return "ID" },
+	})
 }
 
 func TestStartStopDrivePayloadUnit(t *testing.T) {
@@ -223,6 +250,47 @@ func TestUpgradeRollsBackOnHealthGate(t *testing.T) {
 	}
 	if len(f.stopped) != 2 || len(f.started) != 2 {
 		t.Errorf("lifecycle = stop%d/start%d, want quiesce+rollback (2/2)", len(f.stopped), len(f.started))
+	}
+}
+
+// Under promoter coordination, a healthy upgrade brackets the swap with pause→resume
+// and re-raises the promoter target (payload + VIP) instead of a bare payload start.
+func TestUpgradePromoterSuccessSequence(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	m := newPromoterManager(f, srv.URL)
+	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
+		t.Fatalf("Upgrade: %v", err)
+	}
+	want := []string{"pause", "stop", "snapshot", "switch", "start", "resume"}
+	if !reflect.DeepEqual(f.ops, want) {
+		t.Errorf("ops = %v, want %v", f.ops, want)
+	}
+	if f.paused != 1 || f.resumed != 1 {
+		t.Errorf("pause/resume = %d/%d, want 1/1", f.paused, f.resumed)
+	}
+}
+
+// A broken upgrade under promoter coordination rolls back {code + data} AND still
+// resumes the promoter — recovery must never leave the resource unmanaged.
+func TestUpgradePromoterRollbackAlwaysResumes(t *testing.T) {
+	srv := codeServer(t, http.StatusServiceUnavailable) // never ready
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	m := newPromoterManager(f, srv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := m.Upgrade(ctx, haSpec, "/nix/store/new"); err == nil {
+		t.Fatal("expected a rollback error")
+	}
+	want := []string{"pause", "stop", "snapshot", "switch", "start", "switch", "stop", "restore", "start", "resume"}
+	if !reflect.DeepEqual(f.ops, want) {
+		t.Errorf("ops = %v, want %v", f.ops, want)
+	}
+	if f.resumed != 1 {
+		t.Errorf("promoter must resume exactly once even on rollback, got %d", f.resumed)
+	}
+	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new", "/nix/store/old"}) {
+		t.Errorf("switches = %v, want [new, old]", f.switches)
 	}
 }
 

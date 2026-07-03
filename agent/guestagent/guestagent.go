@@ -52,6 +52,17 @@ const (
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
 )
 
+// Maintenance-mode verbs (M3.4): a planned upgrade must hold drbd-reactor's promoter
+// so it doesn't treat a deliberate payload stop as a failure (demote/re-promote). Pause
+// suspends the promoter for a snippet while keeping DRBD Primary + services running
+// (drbd-reactorctl disable, source-verified); Resume re-adopts (enable, no restart/
+// demote). The payload is then cycled surgically (payload.stop is ignore-dependencies,
+// so the VIP/data/target stay up), so no target re-raise is needed.
+const (
+	verbReactorPause  = "reactor.pause"  // drbd-reactorctl disable <snippet> (no --now)
+	verbReactorResume = "reactor.resume" // drbd-reactorctl enable <snippet>
+)
+
 const (
 	// currentSystem resolves to the running system's closure store path (the code identity).
 	currentSystem = "/run/current-system"
@@ -89,6 +100,11 @@ type snapshotRequest struct {
 // systemRequest names a closure store path to switch the system to (os.switch).
 type systemRequest struct {
 	Path string `json:"path"`
+}
+
+// reactorRequest names a drbd-reactor promoter snippet to pause/resume.
+type reactorRequest struct {
+	Snippet string `json:"snippet"`
 }
 
 // Executor runs commands and writes files inside the guest. The real impl shells
@@ -165,7 +181,11 @@ func dispatch(x Executor) dispatchFunc {
 			if err != nil {
 				return nil, err
 			}
-			_, err = x.Run(ctx, "systemctl", "stop", req.Unit)
+			// Surgical stop: --job-mode=ignore-dependencies stops ONLY this unit, so a
+			// planned payload quiesce can't cascade to the promoter target / data mount /
+			// VIP (the promoter is separately paused, M3.4). Correct by construction --
+			// no dependence on drbd-reactor's exact systemd dependency directives.
+			_, err = x.Run(ctx, "systemctl", "--job-mode=ignore-dependencies", "stop", req.Unit)
 			return nil, err
 		case verbPayloadActive:
 			req, err := unitReq(payload)
@@ -214,6 +234,21 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			_, err = x.Run(ctx, req.Path+"/bin/switch-to-configuration", "switch")
 			return nil, err
+		case verbReactorPause:
+			req, err := reactorReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			// disable (no --now): suspend the promoter but leave DRBD Primary + services up.
+			_, err = x.Run(ctx, "drbd-reactorctl", "disable", req.Snippet)
+			return nil, err
+		case verbReactorResume:
+			req, err := reactorReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			_, err = x.Run(ctx, "drbd-reactorctl", "enable", req.Snippet)
+			return nil, err
 		default:
 			return nil, fmt.Errorf("guestagent: unknown verb %q", verb)
 		}
@@ -249,6 +284,12 @@ func snapshotReq(payload json.RawMessage) (snapshotRequest, error) {
 
 func systemReq(payload json.RawMessage) (systemRequest, error) {
 	var req systemRequest
+	err := json.Unmarshal(payload, &req)
+	return req, err
+}
+
+func reactorReq(payload json.RawMessage) (reactorRequest, error) {
+	var req reactorRequest
 	err := json.Unmarshal(payload, &req)
 	return req, err
 }
@@ -333,6 +374,19 @@ func (g *Client) SystemPath(ctx context.Context) (string, error) {
 // earlier closure (a roll-forward). The closure must already be in the store.
 func (g *Client) Switch(ctx context.Context, closure string) error {
 	return g.c.call(ctx, verbOSSwitch, systemRequest{Path: closure}, nil)
+}
+
+// ReactorPause suspends drbd-reactor's promoter for a snippet (maintenance mode):
+// the resource stays Primary and its services keep running, but the promoter stops
+// reacting -- so a planned payload stop isn't mistaken for a failure (M3.4, §7.4).
+func (g *Client) ReactorPause(ctx context.Context, snippet string) error {
+	return g.c.call(ctx, verbReactorPause, reactorRequest{Snippet: snippet}, nil)
+}
+
+// ReactorResume re-adopts the promoter (drbd-reactor enable); it re-runs the initial
+// target start, which is a no-op on an already-Primary node with services up.
+func (g *Client) ReactorResume(ctx context.Context, snippet string) error {
+	return g.c.call(ctx, verbReactorResume, reactorRequest{Snippet: snippet}, nil)
 }
 
 // BringUpSpec is one DRBD resource to bring up on this node.

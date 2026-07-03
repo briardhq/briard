@@ -209,7 +209,7 @@ func TestPayloadStartStopCommands(t *testing.T) {
 	}
 	want := [][]string{
 		{"systemctl", "start", "podman-briard-payload.service"},
-		{"systemctl", "stop", "podman-briard-payload.service"},
+		{"systemctl", "--job-mode=ignore-dependencies", "stop", "podman-briard-payload.service"},
 	}
 	if !reflect.DeepEqual(f.runs, want) {
 		t.Errorf("runs = %v, want %v", f.runs, want)
@@ -321,6 +321,24 @@ func TestSwitchStopsOnProfileError(t *testing.T) {
 	}
 	if len(f.runs) != 1 {
 		t.Errorf("switch should stop after a failed --set, ran %v", f.runs)
+	}
+}
+
+func TestReactorPauseResumeCommands(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.ReactorPause(context.Background(), "briard"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ReactorResume(context.Background(), "briard"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"drbd-reactorctl", "disable", "briard"}, // note: no --now -> stays Primary + services up
+		{"drbd-reactorctl", "enable", "briard"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
 	}
 }
 

@@ -62,6 +62,8 @@ type control interface {
 	Restore(ctx context.Context, dataDir, src string) error
 	SystemPath(ctx context.Context) (string, error)
 	Switch(ctx context.Context, closure string) error
+	ReactorPause(ctx context.Context, snippet string) error
+	ReactorResume(ctx context.Context, snippet string) error
 }
 
 var _ control = (*guestagent.Client)(nil)
@@ -75,6 +77,14 @@ type Config struct {
 	// gateInterval is how often Upgrade re-checks health while waiting for ready;
 	// the caller bounds the total wait via the Upgrade context. Zero defaults.
 	gateInterval time.Duration
+	// ReactorSnippet enables promoter-coordinated quiesce (M3.4): the payload is
+	// drbd-reactor-managed, so Upgrade pauses the promoter for this snippet around the
+	// swap and resumes after. Quiesce is a surgical stop (ignore-dependencies), so the
+	// VIP/data stay up and no target re-raise is needed. Empty = no promoter
+	// coordination (unit tests / non-promoter payloads). DESIGN §7.4 (quiesce note).
+	ReactorSnippet string
+	// Logf, if set, receives one line per upgrade step (progress/observability).
+	Logf func(format string, args ...any)
 	// idFn generates the per-snapshot id; nil defaults to a timestamp.
 	idFn func() string
 }
@@ -93,6 +103,9 @@ func NewManager(ctl control, cfg Config) *Manager {
 	}
 	if cfg.gateInterval == 0 {
 		cfg.gateInterval = 2 * time.Second
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
 	}
 	if cfg.idFn == nil {
 		cfg.idFn = func() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
@@ -167,24 +180,60 @@ func (m *Manager) Restore(ctx context.Context, ref SnapshotRef) error {
 // returned to, and the error explains the trip. Multi-service coordination and the
 // generation-composition path are later orchestration (§7.4 staging); this is the
 // forced-scope single-service mechanism.
-func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (SnapshotRef, error) {
-	if err := m.Stop(ctx, spec); err != nil { // quiesce
-		return SnapshotRef{}, fmt.Errorf("quiesce: %w", err)
+func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (ref SnapshotRef, err error) {
+	// Hold drbd-reactor's promoter (maintenance mode) so a planned payload stop isn't
+	// treated as a failure; resume ALWAYS (even on rollback) or the resource is left
+	// unmanaged. Resume runs on a detached context so a tripped deadline can't skip it.
+	m.cfg.Logf("upgrade %s -> %s: enter maintenance", spec.Name, target)
+	if e := m.enterMaintenance(ctx); e != nil {
+		return SnapshotRef{}, fmt.Errorf("enter maintenance: %w", e)
 	}
-	ref, err := m.Snapshot(ctx, spec) // ref.System = the pre-upgrade closure
-	if err != nil {
-		return SnapshotRef{}, fmt.Errorf("snapshot: %w", err)
+	defer func() {
+		if e := m.exitMaintenance(ctx); e != nil {
+			err = errors.Join(err, fmt.Errorf("exit maintenance: %w", e))
+		}
+	}()
+
+	m.cfg.Logf("upgrade %s: quiesce", spec.Name)
+	if e := m.Stop(ctx, spec); e != nil { // quiesce (promoter is held, so this is safe)
+		return SnapshotRef{}, fmt.Errorf("quiesce: %w", e)
 	}
-	if err := m.Switch(ctx, target); err != nil {
-		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("switch to %s: %w", target, err))
+	m.cfg.Logf("upgrade %s: snapshot", spec.Name)
+	ref, e := m.Snapshot(ctx, spec) // ref.System = the pre-upgrade closure
+	if e != nil {
+		return SnapshotRef{}, fmt.Errorf("snapshot: %w", e)
 	}
-	if err := m.Start(ctx, spec); err != nil {
-		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("start: %w", err))
+	m.cfg.Logf("upgrade %s: switch to target (from %s)", spec.Name, ref.System)
+	if e := m.Switch(ctx, target); e != nil {
+		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("switch to %s: %w", target, e))
 	}
-	if err := m.awaitReady(ctx, spec); err != nil {
-		return ref, m.rollback(ctx, spec, ref, err)
+	m.cfg.Logf("upgrade %s: start + health-gate", spec.Name)
+	if e := m.Start(ctx, spec); e != nil {
+		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("start: %w", e))
 	}
+	if e := m.awaitReady(ctx, spec); e != nil {
+		m.cfg.Logf("upgrade %s: health-gate tripped (%v) -> rollback", spec.Name, e)
+		return ref, m.rollback(ctx, spec, ref, e)
+	}
+	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
 	return ref, nil
+}
+
+// enterMaintenance holds the promoter for the payload's resource, if configured.
+func (m *Manager) enterMaintenance(ctx context.Context) error {
+	if m.cfg.ReactorSnippet == "" {
+		return nil
+	}
+	return m.ctl.ReactorPause(ctx, m.cfg.ReactorSnippet)
+}
+
+// exitMaintenance resumes the promoter, on a detached context (recovery-critical: it
+// must run even when the upgrade context is already cancelled).
+func (m *Manager) exitMaintenance(ctx context.Context) error {
+	if m.cfg.ReactorSnippet == "" {
+		return nil
+	}
+	return m.ctl.ReactorResume(context.WithoutCancel(ctx), m.cfg.ReactorSnippet)
 }
 
 // awaitReady polls health until Ready, or returns when ctx expires (the health-gate
@@ -207,6 +256,7 @@ func (m *Manager) awaitReady(ctx context.Context, spec model.ServiceSpec) error 
 // is attempted; errors are joined onto cause so nothing is lost.
 func (m *Manager) rollback(ctx context.Context, spec model.ServiceSpec, ref SnapshotRef, cause error) error {
 	rb := context.WithoutCancel(ctx)
+	m.cfg.Logf("rollback %s: switch back to %s + restore %s", spec.Name, ref.System, ref.Subvolume)
 	errs := []error{cause}
 	if err := m.Switch(rb, ref.System); err != nil { // revert code (whole-VM)
 		errs = append(errs, fmt.Errorf("rollback switch: %w", err))
@@ -217,7 +267,7 @@ func (m *Manager) rollback(ctx context.Context, spec model.ServiceSpec, ref Snap
 	if err := m.Restore(rb, ref); err != nil { // revert data (per-subvolume)
 		errs = append(errs, fmt.Errorf("rollback restore: %w", err))
 	}
-	if err := m.Start(rb, spec); err != nil {
+	if err := m.Start(rb, spec); err != nil { // re-raise the (good) payload
 		errs = append(errs, fmt.Errorf("rollback start: %w", err))
 	}
 	return fmt.Errorf("upgrade rolled back: %w", errors.Join(errs...))
