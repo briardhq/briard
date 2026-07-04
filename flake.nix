@@ -38,11 +38,14 @@
         });
         drbd-reactor = final.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = final.callPackage ./dummy-service/package.nix { };
+        # HA as a digest-pinned upstream OCI image — the real payload (M1.1).
+        home-assistant-image = final.callPackage ./guest-image/pkgs/home-assistant-image { };
       };
 
       packages = forAllSystems (pkgs: {
         drbd-reactor = pkgs.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = pkgs.callPackage ./dummy-service/package.nix { };
+        home-assistant-image = pkgs.callPackage ./guest-image/pkgs/home-assistant-image { };
       });
 
       # The guest VM image (S0.5): NixOS + DRBD 9 + drbd-reactor + payload slot.
