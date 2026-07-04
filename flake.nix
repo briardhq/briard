@@ -49,6 +49,7 @@
       });
 
       # The guest VM image (S0.5): NixOS + DRBD 9 + drbd-reactor + payload slot.
+      # `guest` runs the default (dummy) payload; `guest-ha` selects HA (M1.1).
       nixosConfigurations.guest = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         modules = [
@@ -56,11 +57,19 @@
           ./guest-image/configuration.nix
         ];
       };
+      nixosConfigurations.guest-ha = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          { nixpkgs.overlays = [ self.overlays.default ]; }
+          ./guest-image/ha-guest.nix
+        ];
+      };
 
       # nixosTests + the nested integration harness live in test-harness/outputs.nix
-      # (checks = the DRBD topologies; integration = the heavy agent-in-the-loop test,
-      # a custom output `nix flake check` never runs). See that file.
+      # (checks = the DRBD topologies; haChecks = the HA-payload tests, kept out of
+      # `nix flake check` as they're heavy; integration = the agent-in-the-loop test).
       checks.x86_64-linux = tests.checks;
+      haChecks.x86_64-linux = tests.haChecks;
       integration = tests.integration;
 
       devShells = forAllSystems (pkgs: {
