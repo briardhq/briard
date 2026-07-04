@@ -104,12 +104,21 @@ nix build .#checks.x86_64-linux.drbd-fence   # one topology
 nix log   .#checks.x86_64-linux.drbd-fence   # its output
 ```
 
-### The regression gate
+### The regression gate — three tiers
 
-One command runs the whole net; pair it with the Go checks (decision logic + the enforced
-architecture invariants) for the full gate that CI (`.github/workflows/ci.yml`) runs on every push:
+Tests are tiered by cost so the fast signal stays fast (DESIGN §9.2):
+
+| tier | what | when |
+|---|---|---|
+| **commit** (`ci.yml`) | Go checks + `nix flake check --no-build` (flake eval) + `nix eval .#heavy.drvPath` (eval-guard the heavy tier) | every push — no VM builds |
+| **nightly** (`nightly.yml`) | `nix flake check` — the six DRBD nixosTests boot for real | daily on GitHub |
+| **heavy** (`nix build .#heavy`) | HA-payload boot + the nested-KVM agent integration | manual / daily on a dev machine (KVM + warm store) |
+
+Locally, run the pre-merge gate before merging anything that touches `*.nix`, and the heavy tier when
+you've touched the payload/agent/upgrade path:
 
 ```sh
-nix flake check                                          # all six nixosTests + flake eval
+nix flake check                                          # the six nixosTests + flake eval (pre-merge)
 go test ./... && go vet ./... && gofmt -l .              # logic + arch guards (in `nix develop`)
+nix build .#heavy -L                                     # HA boot + nested-KVM integration (dev box)
 ```

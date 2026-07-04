@@ -2,7 +2,9 @@
 # plus a no-build flake eval that catches a broken flake / bad *.nix without building
 # a single VM. The failover chaos net (the six DRBD nixosTests) is heavy (QEMU VMs),
 # so it runs in the nightly workflow, not on every push -- run `nix flake check`
-# locally before merging anything that touches *.nix.
+# locally before merging anything that touches *.nix. The heaviest, rarely-changing
+# tests (HA boot, nested-KVM integration) are the manual/dev-machine `heavy` tier
+# (DESIGN §9.2), off GitHub nightly; here we only eval-guard them.
 #
 # GitHub is assumed (the common default); the run steps are platform-agnostic.
 name: ci
@@ -27,7 +29,14 @@ jobs:
       - name: Go checks (fmt, vet, unit + architecture guards)
         run: nix develop --command bash -c 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'
 
-      # Evaluate the whole flake (checks, packages, guest image, integration) to
+      # Evaluate the flake's standard outputs (checks, packages, guest images) to
       # catch eval errors -- no VM builds, so this stays fast.
       - name: Flake eval (no build)
         run: nix flake check --no-build
+
+      # `nix flake check` ignores custom outputs (it warns "unknown flake output"
+      # for haChecks/integration), so eval-guard the heavy tier explicitly: this
+      # instantiates the HA + nested-KVM test derivations (catching a broken
+      # test .nix) without building or booting anything.
+      - name: Eval-guard the heavy tier (no build)
+        run: nix eval --raw .#heavy.drvPath

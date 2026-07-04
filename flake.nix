@@ -65,12 +65,14 @@
         ];
       };
 
-      # nixosTests + the nested integration harness live in test-harness/outputs.nix
-      # (checks = the DRBD topologies; haChecks = the HA-payload tests, kept out of
-      # `nix flake check` as they're heavy; integration = the agent-in-the-loop test).
+      # nixosTests + the nested integration harness live in test-harness/outputs.nix.
+      # checks = the DRBD net (nightly + local pre-merge gate). haChecks + integration
+      # are heavy custom outputs, aggregated into `heavy` — the manual/dev-machine tier
+      # (`nix build .#heavy`) kept off GitHub nightly. See that file / DESIGN §9.2.
       checks.x86_64-linux = tests.checks;
       haChecks.x86_64-linux = tests.haChecks;
       integration = tests.integration;
+      heavy = tests.heavy;
 
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
