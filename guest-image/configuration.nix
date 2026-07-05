@@ -156,7 +156,41 @@ in
         extraOptions = [ "--network=host" ];
       };
     };
-    systemd.services.podman-briard-payload.wantedBy = lib.mkForce [ ];
+
+    # Warm standby (§8.5): keep the pinned payload image resident in *every* node's
+    # local podman storage, not just wherever the primary currently runs. A standby
+    # is cold by default — the primary can hold the role for months — so without
+    # this, promotion pays a cold multi-GB `podman load` *on the failover-critical
+    # path*, defeating the point of synchronous HA (a fast takeover). This oneshot
+    # runs at boot on all nodes (not promoter-gated), is idempotent, and re-fires
+    # when a new generation pins a different image (restartTriggers). The image is
+    # per-node *code* (§7.4), so it lives in node-local storage, never on the DRBD
+    # volume. (v0 loads it from the closure-baked tar; the §13 registry-pull model
+    # warms the same way — `podman pull` the digest on every node.)
+    systemd.services.briard-payload-warm = {
+      description = "Warm the pinned payload image into local podman storage (standby readiness)";
+      wantedBy = [ "multi-user.target" ];
+      restartTriggers = [ cfg.imageFile ];
+      path = [ pkgs.podman ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkgs.writeShellScript "briard-payload-warm" ''
+          set -eu
+          podman image exists ${cfg.image} || podman load -i ${cfg.imageFile}
+        '';
+      };
+    };
+
+    # Promoter-driven (runs only on the primary), but ordered after the warm-load so
+    # a promotion can't race it into a cold load — on an already-warm survivor this
+    # is instant, so it costs nothing at failover; on a node's first-ever boot it
+    # waits for the one load that has to happen sometime anyway.
+    systemd.services.podman-briard-payload = {
+      wantedBy = lib.mkForce [ ];
+      after = [ "briard-payload-warm.service" ];
+      wants = [ "briard-payload-warm.service" ];
+    };
 
     # 3. vip — claim the service address and gratuitous-ARP it so the L2 segment
     #    learns its (new) home. v0 uses a fixed VIP; the agent supplies it in prod.
