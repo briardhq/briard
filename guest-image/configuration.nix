@@ -12,9 +12,12 @@ let
   btrfsRoot = "/var/lib/briard"; # the DRBD btrfs volume mount
   snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume (§7.4)
   vip = "192.168.1.100"; # v0 fixed service VIP (baked, not a knob — AGENTS §3)
-  # v0 bake: eth1 is the nixosTest L2 segment. In production the VIP rides the
-  # real bridged interface (name differs; the agent determines it) — DESIGN §3.
+  # The VIP's *device* is agent-determined in prod (net.configure writes VIP_DEV
+  # to vipEnvPath — DESIGN §3). This baked default is the fallback: the nixosTest
+  # framework (VIP co-located with DRBD on eth1) and single-node/legacy guests
+  # (their lone NIC is eth1) both use it; a data node's agent overrides to eth2.
   vipDev = "eth1";
+  vipEnvPath = "/run/briard/vip.env";
 
   cfg = config.briard.payload;
 
@@ -193,7 +196,11 @@ in
     };
 
     # 3. vip — claim the service address and gratuitous-ARP it so the L2 segment
-    #    learns its (new) home. v0 uses a fixed VIP; the agent supplies it in prod.
+    #    learns its (new) home. v0 uses a fixed VIP address; the *device* is
+    #    agent-determined (net.configure writes VIP_DEV to ${vipEnvPath}), because
+    #    the two-subnet layout (§3) puts the VIP on eth1 on a single-node/legacy
+    #    guest but eth2 on a data node (DRBD takes eth1). VIP_DEV falls back to the
+    #    baked default when the agent hasn't set it -- the file overrides Environment.
     systemd.services.briard-vip = {
       description = "Briard service VIP";
       wantedBy = [ ];
@@ -201,12 +208,14 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        # Bring the service NIC up first (the framework brings eth1 up for the
+        Environment = "VIP_DEV=${vipDev}";
+        EnvironmentFile = "-${vipEnvPath}";
+        # Bring the service NIC up first (the framework brings the NIC up for the
         # nixosTests; a disk-image guest's NIC may still be down). Idempotent.
-        ExecStartPre = "${pkgs.iproute2}/bin/ip link set dev ${vipDev} up";
-        ExecStart = "${pkgs.iproute2}/bin/ip addr add ${vip}/24 dev ${vipDev}";
-        ExecStartPost = "-${pkgs.iputils}/bin/arping -A -c 1 -I ${vipDev} ${vip}";
-        ExecStop = "${pkgs.iproute2}/bin/ip addr del ${vip}/24 dev ${vipDev}";
+        ExecStartPre = "${pkgs.iproute2}/bin/ip link set dev $VIP_DEV up";
+        ExecStart = "${pkgs.iproute2}/bin/ip addr add ${vip}/24 dev $VIP_DEV";
+        ExecStartPost = "-${pkgs.iputils}/bin/arping -A -c 1 -I $VIP_DEV ${vip}";
+        ExecStop = "${pkgs.iproute2}/bin/ip addr del ${vip}/24 dev $VIP_DEV";
       };
     };
 

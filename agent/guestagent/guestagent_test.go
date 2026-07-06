@@ -66,20 +66,37 @@ func TestProvisionWritesConfigsAndCreatesMD(t *testing.T) {
 	}
 }
 
-// ConfigureNet addresses the system/DRBD NIC: an idempotent `addr replace` then a
-// link up, both with an explicit `dev`.
+// ConfigureNet addresses the system/DRBD NIC (eth1): an idempotent `addr replace`
+// then a link up, both with an explicit `dev`. With no vipDev it writes no VIP file
+// (the guest keeps its baked default).
 func TestConfigureNet(t *testing.T) {
 	f := &fakeExec{}
 	g := dial(t, f)
-	if err := g.ConfigureNet(context.Background(), "eth2", "10.0.0.2/24"); err != nil {
+	if err := g.ConfigureNet(context.Background(), "eth1", "10.0.0.2/24", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{
-		{"ip", "addr", "replace", "10.0.0.2/24", "dev", "eth2"},
-		{"ip", "link", "set", "dev", "eth2", "up"},
+		{"ip", "addr", "replace", "10.0.0.2/24", "dev", "eth1"},
+		{"ip", "link", "set", "dev", "eth1", "up"},
 	}
 	if !reflect.DeepEqual(f.runs, want) {
 		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+	if _, ok := f.files[vipEnvPath]; ok {
+		t.Errorf("no vipDev -> must not write %s, got %q", vipEnvPath, f.files[vipEnvPath])
+	}
+}
+
+// A data node's ConfigureNet also records the agent-determined VIP device, where
+// briard-vip.service reads it -- the two-subnet layout moves the VIP to eth2.
+func TestConfigureNetWritesVIPDev(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.ConfigureNet(context.Background(), "eth1", "10.0.0.2/24", "eth2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.files[vipEnvPath]; got != "VIP_DEV=eth2\n" {
+		t.Errorf("%s = %q, want VIP_DEV=eth2", vipEnvPath, got)
 	}
 }
 

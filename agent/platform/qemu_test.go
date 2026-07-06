@@ -27,8 +27,8 @@ func TestQEMUArgsFullSpec(t *testing.T) {
 		"file=/var/lib/briard/guest.qcow2",
 		"file=/dev/vg/drbd0",
 		"user,id=net0",                                    // eth0: throwaway user-net
-		"tap,id=net1,ifname=svc0,script=no,downscript=no", // eth1: service NIC (VIP)
-		"tap,id=net2,ifname=sys0,script=no,downscript=no", // eth2: system NIC (DRBD)
+		"tap,id=net1,ifname=sys0,script=no,downscript=no", // eth1: system NIC (DRBD)
+		"tap,id=net2,ifname=svc0,script=no,downscript=no", // eth2: service NIC (VIP)
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("qemuArgs missing %q\ngot: %s", want, got)
@@ -36,24 +36,26 @@ func TestQEMUArgsFullSpec(t *testing.T) {
 	}
 }
 
-// A data node's two tap NICs must enumerate in a stable order: service on net1
-// (eth1, VIP), system on net2 (eth2, DRBD). net1 must precede net2 in the argv.
+// A data node's two tap NICs must enumerate in a stable order: system on net1
+// (eth1, DRBD), service on net2 (eth2, VIP). net1 must precede net2 in the argv,
+// so the DRBD NIC is eth1 everywhere (incl. a witness, which has only that NIC).
 func TestQEMUArgsTwoNICOrder(t *testing.T) {
 	got := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s", ServiceTap: "svc0", SystemTap: "sys0"}), " ")
-	i1, i2 := strings.Index(got, "ifname=svc0"), strings.Index(got, "ifname=sys0")
-	if i1 < 0 || i2 < 0 {
+	iSys, iSvc := strings.Index(got, "ifname=sys0"), strings.Index(got, "ifname=svc0")
+	if iSys < 0 || iSvc < 0 {
 		t.Fatalf("both taps must appear:\n%s", got)
 	}
-	if i1 > i2 {
-		t.Errorf("service NIC (net1/eth1) must precede system NIC (net2/eth2):\n%s", got)
+	if iSys > iSvc {
+		t.Errorf("system NIC (net1/eth1, DRBD) must precede service NIC (net2/eth2, VIP):\n%s", got)
 	}
 }
 
-// The system NIC alone still gets the throwaway net0 (so it's a tap, not net0).
+// The system NIC alone (a witness) still gets the throwaway net0, and its DRBD tap
+// is net1 -> eth1 (no service NIC to precede it, so no placeholder is needed).
 func TestQEMUArgsSystemTapOnly(t *testing.T) {
 	got := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s", SystemTap: "sys0"}), " ")
-	if !strings.Contains(got, "user,id=net0") || !strings.Contains(got, "tap,id=net2,ifname=sys0") {
-		t.Errorf("system-tap-only spec should have net0 (user) + net2 (tap):\n%s", got)
+	if !strings.Contains(got, "user,id=net0") || !strings.Contains(got, "tap,id=net1,ifname=sys0") {
+		t.Errorf("system-tap-only spec should have net0 (user) + net1 (tap):\n%s", got)
 	}
 }
 

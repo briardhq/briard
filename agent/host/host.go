@@ -51,8 +51,9 @@ type Config struct {
 	// System/DRBD NIC address (the private subnet, §3). When SystemDev is set, the
 	// agent configures it on the guest before bring-up so DRBD can use it; "" for a
 	// single-node guest that replicates over loopback.
-	SystemDev  string // guest NIC to address, e.g. "eth2"
+	SystemDev  string // guest NIC to address, e.g. "eth1" (the DRBD NIC)
 	SystemCIDR string // its address/prefix, e.g. "10.0.0.2/24"
+	VIPDev     string // guest NIC the promoter claims the VIP on; "" = the guest's baked default
 
 	// Observability.
 	HealthURL     string        // payload /healthz at the VIP; "" -> health follows quorum
@@ -104,7 +105,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// Address the system/DRBD NIC first (if any) -- DRBD binds/connects on it, so it
 	// must be up before drbd@<res>.target starts.
 	if cfg.SystemDev != "" {
-		err = client.ConfigureNet(bringup, cfg.SystemDev, cfg.SystemCIDR)
+		err = client.ConfigureNet(bringup, cfg.SystemDev, cfg.SystemCIDR, cfg.VIPDev)
 	}
 	if err == nil {
 		err = client.BringUp(bringup, spec)

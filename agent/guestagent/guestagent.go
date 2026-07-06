@@ -113,10 +113,15 @@ type reactorRequest struct {
 	Snippet string `json:"snippet"`
 }
 
-// netConfigureRequest sets a static CIDR on a guest interface (net.configure).
+// netConfigureRequest sets a static CIDR on a guest interface (net.configure) and,
+// optionally, records which NIC the promoter should claim the VIP on. VIPDev is set
+// only on a data node whose VIP is not on the baked-default NIC (the two-subnet
+// layout puts DRBD on eth1, so the VIP moves to eth2 -- §3); "" leaves the baked
+// default (single-node/legacy: the lone NIC is eth1).
 type netConfigureRequest struct {
-	Dev  string `json:"dev"`
-	CIDR string `json:"cidr"`
+	Dev    string `json:"dev"`
+	CIDR   string `json:"cidr"`
+	VIPDev string `json:"vip_dev,omitempty"`
 }
 
 // Executor runs commands and writes files inside the guest. The real impl shells
@@ -269,8 +274,15 @@ func dispatch(x Executor) dispatchFunc {
 			if _, err := x.Run(ctx, "ip", "addr", "replace", req.CIDR, "dev", req.Dev); err != nil {
 				return nil, err
 			}
-			_, err := x.Run(ctx, "ip", "link", "set", "dev", req.Dev, "up")
-			return nil, err
+			if _, err := x.Run(ctx, "ip", "link", "set", "dev", req.Dev, "up"); err != nil {
+				return nil, err
+			}
+			// The VIP device is agent-determined: record it where briard-vip.service
+			// reads it (an optional EnvironmentFile). Idempotent (whole-file write).
+			if req.VIPDev != "" {
+				return nil, x.WriteFile(vipEnvPath, []byte("VIP_DEV="+req.VIPDev+"\n"))
+			}
+			return nil, nil
 		default:
 			return nil, fmt.Errorf("guestagent: unknown verb %q", verb)
 		}
@@ -283,6 +295,10 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
 }
 
 const reactorPath = "/etc/drbd-reactor.d/briard.toml"
+
+// vipEnvPath is the optional EnvironmentFile briard-vip.service reads its VIP_DEV
+// from; the agent writes it via net.configure when the VIP is not on the baked NIC.
+const vipEnvPath = "/run/briard/vip.env"
 
 func resPath(resource string) string { return filepath.Join("/etc/drbd.d", resource+".res") }
 
@@ -319,9 +335,11 @@ type Client struct {
 func NewClient(rw io.ReadWriteCloser) *Client { return &Client{c: &conn{rw: rw}} }
 
 // ConfigureNet sets a static CIDR on a guest NIC (the system/DRBD NIC) and brings
-// it up, so DRBD can use the private subnet. Idempotent.
-func (g *Client) ConfigureNet(ctx context.Context, dev, cidr string) error {
-	return g.c.call(ctx, verbNetConfigure, netConfigureRequest{Dev: dev, CIDR: cidr}, nil)
+// it up, so DRBD can use the private subnet. vipDev, when non-empty, records the NIC
+// the promoter should claim the VIP on (the two-subnet layout moves it to eth2);
+// "" leaves the guest's baked default. Idempotent.
+func (g *Client) ConfigureNet(ctx context.Context, dev, cidr, vipDev string) error {
+	return g.c.call(ctx, verbNetConfigure, netConfigureRequest{Dev: dev, CIDR: cidr, VIPDev: vipDev}, nil)
 }
 
 // Provision drops the rendered DRBD + reactor configs and create-md's the resource.
@@ -501,5 +519,8 @@ func (osExecutor) Run(ctx context.Context, name string, args ...string) ([]byte,
 }
 
 func (osExecutor) WriteFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	return os.WriteFile(path, data, 0o644)
 }

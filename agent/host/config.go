@@ -45,8 +45,9 @@ func ConfigFromEnv() Config {
 		SerialLog:   os.Getenv("GUEST_SERIAL"),
 		Node:        node,
 		Role:        role,
-		SystemDev:   os.Getenv("SYSTEM_DEV"),  // e.g. eth2; "" -> single-node, no DRBD NIC
+		SystemDev:   os.Getenv("SYSTEM_DEV"),  // e.g. eth1 (the DRBD NIC); "" -> single-node, no DRBD NIC
 		SystemCIDR:  os.Getenv("SYSTEM_CIDR"), // e.g. 10.0.0.2/24
+		VIPDev:      os.Getenv("VIP_DEV"),     // e.g. eth2 on a data node; "" -> guest's baked default (eth1)
 		Resource: drbd.Resource{
 			Name:   env("RESOURCE", "r0"),
 			Device: env("DEVICE", "/dev/drbd0"),

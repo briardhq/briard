@@ -66,19 +66,22 @@ func TestConfigFromEnv_WitnessHasNoPromoter(t *testing.T) {
 }
 
 func TestConfigFromEnv_SystemNIC(t *testing.T) {
-	// Unset -> single-node: no system NIC to configure.
+	// Unset -> single-node: no system NIC to configure, no VIP-device override.
 	t.Setenv("SYSTEM_TAP", "")
 	t.Setenv("SYSTEM_DEV", "")
 	t.Setenv("SYSTEM_CIDR", "")
-	if c := ConfigFromEnv(); c.SystemTap != "" || c.SystemDev != "" || c.SystemCIDR != "" {
+	t.Setenv("VIP_DEV", "")
+	if c := ConfigFromEnv(); c.SystemTap != "" || c.SystemDev != "" || c.SystemCIDR != "" || c.VIPDev != "" {
 		t.Errorf("expected empty system NIC fields, got %+v", c)
 	}
-	// Set -> carried through for the launcher (tap) + the configure step (dev/cidr).
+	// Set -> carried through for the launcher (tap) + the configure step (DRBD NIC on
+	// eth1, VIP moved to eth2).
 	t.Setenv("SYSTEM_TAP", "sys0")
-	t.Setenv("SYSTEM_DEV", "eth2")
+	t.Setenv("SYSTEM_DEV", "eth1")
 	t.Setenv("SYSTEM_CIDR", "10.0.0.3/24")
+	t.Setenv("VIP_DEV", "eth2")
 	c := ConfigFromEnv()
-	if c.SystemTap != "sys0" || c.SystemDev != "eth2" || c.SystemCIDR != "10.0.0.3/24" {
+	if c.SystemTap != "sys0" || c.SystemDev != "eth1" || c.SystemCIDR != "10.0.0.3/24" || c.VIPDev != "eth2" {
 		t.Errorf("system NIC fields not mapped: %+v", c)
 	}
 }

@@ -23,8 +23,8 @@ type QEMUSpec struct {
 	DiskImage   string // guest OS disk; empty in kernel/initrd boots
 	DataDisk    string // backing block device for the DRBD volume -> guest /dev/vdb
 	ControlSock string // host end of the virtio-serial control channel (§8.7)
-	ServiceTap  string // host tap for the guest's service NIC (-> guest eth1, the VIP); empty = no NIC
-	SystemTap   string // host tap for the guest's system NIC (-> guest eth2, private DRBD subnet §3); empty = none
+	ServiceTap  string // host tap for the guest's service NIC (the VIP, LAN; -> eth2 on a data node); empty = no NIC
+	SystemTap   string // host tap for the guest's system NIC (private DRBD subnet §3; -> eth1); empty = none
 	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
 }
 
@@ -52,23 +52,25 @@ func qemuArgs(s QEMUSpec) []string {
 	if s.DataDisk != "" {
 		args = append(args, "-drive", "file="+s.DataDisk+",if=virtio,format=raw")
 	}
-	// eth0 is a throwaway user-net so the tapped NICs enumerate predictably from
-	// eth1 (the guest uses net.ifnames=0). eth1 = service NIC (the VIP, on the LAN);
-	// eth2 = system NIC (the private DRBD replication subnet) -- the two-subnet
-	// model, DESIGN §3. A data node has both; single-node bring-up (agent-bringup)
-	// needs only the service tap. NOTE: a witness (no service NIC) would shift the
-	// system NIC to eth1 -- the witness NIC ordering is settled in V1.1a(iii).
+	// eth0 is a throwaway user-net so the tapped NICs enumerate predictably (the
+	// guest uses net.ifnames=0, so ethN follows -device order). The system/DRBD NIC
+	// comes first -> eth1: it is present on *every* fleet node, including a witness,
+	// so it earns the low index and a witness needs no placeholder. The service NIC
+	// (the VIP, on the LAN) comes second -> eth2 on a data node -- the two-subnet
+	// model, DESIGN §3. A single-node/legacy guest with only a service tap has it
+	// land on eth1 (positional), which the baked default vipDev matches; a data
+	// node's VIP moves to eth2, which the agent tells the guest (net.configure).
 	if s.ServiceTap != "" || s.SystemTap != "" {
 		args = append(args, "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0")
 	}
-	if s.ServiceTap != "" {
-		args = append(args,
-			"-netdev", "tap,id=net1,ifname="+s.ServiceTap+",script=no,downscript=no",
-			"-device", "virtio-net-pci,netdev=net1")
-	}
 	if s.SystemTap != "" {
 		args = append(args,
-			"-netdev", "tap,id=net2,ifname="+s.SystemTap+",script=no,downscript=no",
+			"-netdev", "tap,id=net1,ifname="+s.SystemTap+",script=no,downscript=no",
+			"-device", "virtio-net-pci,netdev=net1")
+	}
+	if s.ServiceTap != "" {
+		args = append(args,
+			"-netdev", "tap,id=net2,ifname="+s.ServiceTap+",script=no,downscript=no",
 			"-device", "virtio-net-pci,netdev=net2")
 	}
 	return args
