@@ -13,6 +13,7 @@ package host
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"net"
 	"net/http"
 	"time"
@@ -23,6 +24,18 @@ import (
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 )
+
+// deriveMAC returns a stable, unique MAC for a guest NIC from the node name + NIC
+// role. QEMU's default MAC is identical across guests, so a fleet on a shared bridge
+// needs distinct MACs or the NICs collide (ARP never resolves). Keeps QEMU's 52:54:00
+// OUI and fills the low 3 bytes from a hash -- deterministic, so a node's MAC is
+// stable across restarts.
+func deriveMAC(node, role string) string {
+	h := fnv.New32a()
+	fmt.Fprintf(h, "%s/%s", node, role)
+	s := h.Sum32()
+	return fmt.Sprintf("52:54:00:%02x:%02x:%02x", byte(s>>16), byte(s>>8), byte(s))
+}
 
 // Config is the host agent's runtime configuration (from ConfigFromEnv today, the
 // cloud enrollment seam later). It carries the guest VM spec, the DRBD resource +
@@ -80,7 +93,9 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		DataDisk:    cfg.DataDisk,
 		ControlSock: cfg.ControlSock,
 		ServiceTap:  cfg.ServiceTap,
+		ServiceMAC:  deriveMAC(cfg.Node, "svc"),
 		SystemTap:   cfg.SystemTap,
+		SystemMAC:   deriveMAC(cfg.Node, "sys"),
 		SerialLog:   cfg.SerialLog,
 	})
 	if err != nil {
@@ -114,9 +129,11 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		err = client.BringUp(bringup, spec)
 	}
 	if err == nil && len(spec.Promoter) > 0 {
-		// A witness has no promoter and never becomes primary -- only wait when
-		// this node is a data node that drbd-reactor will promote.
-		err = client.WaitPrimary(bringup, cfg.Resource.Name, guestagent.DefaultPollInterval)
+		// A data node converges when quorate: drbd-reactor then promotes exactly one
+		// of them to Primary (VIP + payload), the rest settle Secondary. Gating on
+		// quorate (not Primary) is what lets a multi-node cluster's secondaries
+		// converge instead of hanging. A witness has no promoter -- it just comes up.
+		err = client.WaitQuorate(bringup, cfg.Resource.Name, guestagent.DefaultPollInterval)
 	}
 	cancel()
 	if err != nil {

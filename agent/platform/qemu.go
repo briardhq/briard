@@ -24,7 +24,9 @@ type QEMUSpec struct {
 	DataDisk    string // backing block device for the DRBD volume -> guest /dev/vdb
 	ControlSock string // host end of the virtio-serial control channel (§8.7)
 	ServiceTap  string // host tap for the guest's service NIC (the VIP, LAN; -> eth2 on a data node); empty = no NIC
+	ServiceMAC  string // MAC for that NIC; empty = QEMU default (fine single-node, collides on a shared fleet bridge)
 	SystemTap   string // host tap for the guest's system NIC (private DRBD subnet §3; -> eth1); empty = none
+	SystemMAC   string // MAC for that NIC; empty = QEMU default
 	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
 }
 
@@ -66,14 +68,24 @@ func qemuArgs(s QEMUSpec) []string {
 	if s.SystemTap != "" {
 		args = append(args,
 			"-netdev", "tap,id=net1,ifname="+s.SystemTap+",script=no,downscript=no",
-			"-device", "virtio-net-pci,netdev=net1")
+			"-device", "virtio-net-pci,netdev=net1"+macArg(s.SystemMAC))
 	}
 	if s.ServiceTap != "" {
 		args = append(args,
 			"-netdev", "tap,id=net2,ifname="+s.ServiceTap+",script=no,downscript=no",
-			"-device", "virtio-net-pci,netdev=net2")
+			"-device", "virtio-net-pci,netdev=net2"+macArg(s.ServiceMAC))
 	}
 	return args
+}
+
+// macArg renders the ",mac=" suffix for a virtio-net-pci device, or "" to let QEMU
+// pick its default. A default MAC is fine for a single guest but is identical across
+// guests, so a fleet on a shared bridge must set unique MACs (else the NICs collide).
+func macArg(mac string) string {
+	if mac == "" {
+		return ""
+	}
+	return ",mac=" + mac
 }
 
 // Guest is a running guest VM.

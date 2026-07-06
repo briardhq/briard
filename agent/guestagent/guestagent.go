@@ -506,8 +506,27 @@ func (g *Client) BringUp(ctx context.Context, spec BringUpSpec) error {
 // cadence; the caller bounds the total wait via ctx. Transient Status errors
 // (guest still coming up) are ignored until ctx expires.
 func (g *Client) WaitPrimary(ctx context.Context, resource string, interval time.Duration) error {
+	return g.waitStatus(ctx, resource, interval, func(qs model.QuorumState) bool {
+		return qs.Primary && qs.Quorate
+	})
+}
+
+// WaitQuorate polls Status until this node is quorate -- the convergence gate for a
+// promoter-capable data node in a *multi-node* cluster, where drbd-reactor promotes
+// exactly one node and the others settle Secondary. Gating those on WaitPrimary would
+// hang the secondaries; quorate means "participating in a healthy cluster" regardless
+// of which node won the primary role (the VIP/payload run on whoever did).
+func (g *Client) WaitQuorate(ctx context.Context, resource string, interval time.Duration) error {
+	return g.waitStatus(ctx, resource, interval, func(qs model.QuorumState) bool {
+		return qs.Quorate
+	})
+}
+
+// waitStatus polls Status until ready(qs) or ctx expires; transient Status errors
+// (guest still coming up) are ignored until then.
+func (g *Client) waitStatus(ctx context.Context, resource string, interval time.Duration, ready func(model.QuorumState) bool) error {
 	for {
-		if qs, err := g.Status(ctx, resource); err == nil && qs.Primary && qs.Quorate {
+		if qs, err := g.Status(ctx, resource); err == nil && ready(qs) {
 			return nil
 		}
 		select {

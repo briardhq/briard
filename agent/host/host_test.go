@@ -142,6 +142,27 @@ func TestConfigFromEnv_SingleNodeFreshInit(t *testing.T) {
 	}
 }
 
+func TestDeriveMAC(t *testing.T) {
+	// Stable, QEMU-OUI, and distinct per node and per NIC role -- the property that
+	// keeps a fleet's NICs from colliding on a shared bridge.
+	if got := deriveMAC("n1", "sys"); got != deriveMAC("n1", "sys") {
+		t.Errorf("not stable: %q", got)
+	}
+	seen := map[string]string{}
+	for _, node := range []string{"n1", "n2", "w"} {
+		for _, role := range []string{"sys", "svc"} {
+			mac := deriveMAC(node, role)
+			if len(mac) != 17 || mac[:9] != "52:54:00:" {
+				t.Errorf("deriveMAC(%s,%s) = %q, want 52:54:00:xx:xx:xx", node, role, mac)
+			}
+			if prev, ok := seen[mac]; ok {
+				t.Errorf("MAC collision: %s/%s and %s both -> %s", node, role, prev, mac)
+			}
+			seen[mac] = node + "/" + role
+		}
+	}
+}
+
 func TestSnapshot_HealthFollowsQuorumWhenNoURL(t *testing.T) {
 	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: ""}
 	cfg.Resource.Name = "r0"
