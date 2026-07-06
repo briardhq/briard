@@ -24,6 +24,7 @@ type QEMUSpec struct {
 	DataDisk    string // backing block device for the DRBD volume -> guest /dev/vdb
 	ControlSock string // host end of the virtio-serial control channel (§8.7)
 	ServiceTap  string // host tap for the guest's service NIC (-> guest eth1, the VIP); empty = no NIC
+	SystemTap   string // host tap for the guest's system NIC (-> guest eth2, private DRBD subnet §3); empty = none
 	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
 }
 
@@ -51,15 +52,24 @@ func qemuArgs(s QEMUSpec) []string {
 	if s.DataDisk != "" {
 		args = append(args, "-drive", "file="+s.DataDisk+",if=virtio,format=raw")
 	}
+	// eth0 is a throwaway user-net so the tapped NICs enumerate predictably from
+	// eth1 (the guest uses net.ifnames=0). eth1 = service NIC (the VIP, on the LAN);
+	// eth2 = system NIC (the private DRBD replication subnet) -- the two-subnet
+	// model, DESIGN §3. A data node has both; single-node bring-up (agent-bringup)
+	// needs only the service tap. NOTE: a witness (no service NIC) would shift the
+	// system NIC to eth1 -- the witness NIC ordering is settled in V1.1a(iii).
+	if s.ServiceTap != "" || s.SystemTap != "" {
+		args = append(args, "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0")
+	}
 	if s.ServiceTap != "" {
-		// eth0: throwaway user-net, so the tapped service NIC enumerates as eth1
-		// (the guest uses net.ifnames=0). eth1: the service NIC on the host tap,
-		// where the guest claims the VIP.
 		args = append(args,
-			"-netdev", "user,id=net0",
-			"-device", "virtio-net-pci,netdev=net0",
 			"-netdev", "tap,id=net1,ifname="+s.ServiceTap+",script=no,downscript=no",
 			"-device", "virtio-net-pci,netdev=net1")
+	}
+	if s.SystemTap != "" {
+		args = append(args,
+			"-netdev", "tap,id=net2,ifname="+s.SystemTap+",script=no,downscript=no",
+			"-device", "virtio-net-pci,netdev=net2")
 	}
 	return args
 }
