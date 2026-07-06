@@ -1,0 +1,161 @@
+// Package host is the host-side Briard agent (the privileged product daemon): it
+// boots the guest VM, drives the agent-owned DRBD bring-up over the control
+// channel, and then continuously observes the node's state into an api.NodeStatus.
+//
+// This is the real host path the M5.3b test `driver` prototyped (DESIGN §8.2). The
+// difference from the driver is the standing observe loop: the driver brings up and
+// then just holds the guest alive, whereas the agent keeps reading the node's status.
+// Config comes from the environment for now (host.ConfigFromEnv); reporting the
+// status up the north-bound shared/api seam is V1.1d, and cloud-sourced config is
+// V1.1d too. Multi-node peer wiring + witness topology is V1.1a.
+package host
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"time"
+
+	"briard.io/agent/drbd"
+	"briard.io/agent/guestagent"
+	"briard.io/agent/platform"
+	"briard.io/shared/api"
+	"briard.io/shared/model"
+)
+
+// Config is the host agent's runtime configuration (from ConfigFromEnv today, the
+// cloud enrollment seam later). It carries the guest VM spec, the DRBD resource +
+// bring-up, and this node's identity.
+type Config struct {
+	// Guest VM (mapped onto platform.QEMUSpec).
+	QEMUBinary  string
+	Accel       string
+	MemoryMB    int
+	Cores       int
+	GuestDisk   string
+	DataDisk    string
+	ControlSock string
+	ServiceTap  string
+	SerialLog   string
+
+	// Node identity + DRBD bring-up.
+	Node     string        // this node's name
+	Role     model.Role    // anchor / opportunistic / witness
+	Resource drbd.Resource // the DRBD resource this node serves
+	Promoter []string      // drbd-reactor units in start order; nil on a witness
+	Diskless bool          // this node is a diskless witness (M5.2c)
+
+	// Observability.
+	HealthURL     string        // payload /healthz at the VIP; "" -> health follows quorum
+	StatusEvery   time.Duration // observe cadence
+	BringUpBudget time.Duration // bounds the launch -> converge phase
+}
+
+// statusReader is the slice of the guest client the observe loop needs -- kept
+// small so the loop is unit-testable without a live control channel.
+type statusReader interface {
+	Status(ctx context.Context, resource string) (model.QuorumState, error)
+}
+
+// Run boots the guest, drives bring-up to quorate primary (a witness just comes
+// up, it never promotes), then observes the node's status until ctx is cancelled.
+// The guest is always stopped on return.
+func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
+	g, err := platform.Launch(ctx, platform.QEMUSpec{
+		Binary:      cfg.QEMUBinary,
+		Accel:       cfg.Accel,
+		MemoryMB:    cfg.MemoryMB,
+		Cores:       cfg.Cores,
+		DiskImage:   cfg.GuestDisk,
+		DataDisk:    cfg.DataDisk,
+		ControlSock: cfg.ControlSock,
+		ServiceTap:  cfg.ServiceTap,
+		SerialLog:   cfg.SerialLog,
+	})
+	if err != nil {
+		return fmt.Errorf("host: launch guest: %w", err)
+	}
+	defer g.Stop()
+
+	conn, err := net.Dial("unix", cfg.ControlSock)
+	if err != nil {
+		return fmt.Errorf("host: dial control %s: %w", cfg.ControlSock, err)
+	}
+	client := guestagent.NewClient(conn)
+	defer client.Close()
+
+	spec := guestagent.BringUpSpec{
+		Resource:  cfg.Resource,
+		Diskless:  cfg.Diskless,
+		FreshInit: true, // single-node first bring-up; the multi-node join path is V1.1a
+		Promoter:  cfg.Promoter,
+	}
+	bringup, cancel := context.WithTimeout(ctx, cfg.BringUpBudget)
+	err = client.BringUp(bringup, spec)
+	if err == nil && len(spec.Promoter) > 0 {
+		// A witness has no promoter and never becomes primary -- only wait when
+		// this node is a data node that drbd-reactor will promote.
+		err = client.WaitPrimary(bringup, cfg.Resource.Name, guestagent.DefaultPollInterval)
+	}
+	cancel()
+	if err != nil {
+		return fmt.Errorf("host: bring-up: %w", err)
+	}
+	logf("CONVERGED node=%s role=%s", cfg.Node, cfg.Role)
+
+	return cfg.observe(ctx, client, logf)
+}
+
+// observe reads the node's status on a fixed cadence until ctx is cancelled. A
+// cancelled ctx is a clean shutdown, not an error.
+func (cfg Config) observe(ctx context.Context, r statusReader, logf func(string, ...any)) error {
+	t := time.NewTicker(cfg.StatusEvery)
+	defer t.Stop()
+	for {
+		st := cfg.snapshot(ctx, r)
+		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t",
+			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// snapshot reads the node's current state into an api.NodeStatus (the payload
+// V1.1d will report up the shared/api seam). A failed Status read surfaces as a
+// non-quorate, unhealthy snapshot rather than a hard error -- the observe loop
+// must ride out transient control-channel hiccups.
+func (cfg Config) snapshot(ctx context.Context, r statusReader) api.NodeStatus {
+	st := api.NodeStatus{NodeName: cfg.Node, Role: cfg.Role}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	qs, err := r.Status(rctx, cfg.Resource.Name)
+	if err != nil {
+		return st // zero QuorumState, Healthy=false
+	}
+	st.Quorum = qs
+	if cfg.HealthURL == "" {
+		st.Healthy = qs.Quorate // witness / no payload probe: healthy == participating
+	} else {
+		st.Healthy = probeHealth(rctx, cfg.HealthURL)
+	}
+	return st
+}
+
+// probeHealth GETs the payload health endpoint; a 200 is healthy, anything else
+// (including any error) is not.
+func probeHealth(ctx context.Context, url string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}

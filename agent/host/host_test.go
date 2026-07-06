@@ -1,0 +1,121 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"briard.io/shared/model"
+)
+
+// fakeStatus is a statusReader stand-in so snapshot() is testable without a live
+// control channel.
+type fakeStatus struct {
+	qs  model.QuorumState
+	err error
+}
+
+func (f fakeStatus) Status(context.Context, string) (model.QuorumState, error) {
+	return f.qs, f.err
+}
+
+func TestConfigFromEnv_DefaultsAndAnchor(t *testing.T) {
+	// Clear the knobs so we exercise defaults deterministically.
+	for _, k := range []string{"QEMU", "ACCEL", "MEMORY_MB", "NODE", "ROLE", "RESOURCE", "HEALTH_URL"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("NODE", "n1")
+	t.Setenv("ROLE", string(model.RoleAnchor))
+
+	cfg := ConfigFromEnv()
+	if cfg.Node != "n1" {
+		t.Errorf("Node = %q, want n1", cfg.Node)
+	}
+	if cfg.Role != model.RoleAnchor {
+		t.Errorf("Role = %q, want anchor", cfg.Role)
+	}
+	if cfg.Diskless {
+		t.Error("anchor must not be diskless")
+	}
+	if len(cfg.Promoter) == 0 {
+		t.Error("anchor must have a promoter chain")
+	}
+	if cfg.Resource.Name != "r0" || cfg.Resource.Device != "/dev/drbd0" {
+		t.Errorf("resource defaults wrong: %+v", cfg.Resource)
+	}
+	if len(cfg.Resource.Peers) != 1 || cfg.Resource.Peers[0].Name != "n1" {
+		t.Errorf("single self-peer expected, got %+v", cfg.Resource.Peers)
+	}
+	if cfg.MemoryMB != 2048 || cfg.QEMUBinary != "qemu-system-x86_64" {
+		t.Errorf("VM defaults wrong: mem=%d bin=%q", cfg.MemoryMB, cfg.QEMUBinary)
+	}
+}
+
+func TestConfigFromEnv_WitnessHasNoPromoter(t *testing.T) {
+	t.Setenv("ROLE", string(model.RoleWitness))
+	cfg := ConfigFromEnv()
+	if !cfg.Diskless {
+		t.Error("witness must be diskless")
+	}
+	if cfg.Promoter != nil {
+		t.Errorf("witness must have no promoter, got %v", cfg.Promoter)
+	}
+}
+
+func TestSnapshot_HealthFollowsQuorumWhenNoURL(t *testing.T) {
+	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: ""}
+	cfg.Resource.Name = "r0"
+
+	qs := model.QuorumState{Primary: true, Quorate: true, Connected: 2}
+	st := cfg.snapshot(context.Background(), fakeStatus{qs: qs})
+	if st.NodeName != "n1" || st.Role != model.RoleAnchor {
+		t.Errorf("identity not preserved: %+v", st)
+	}
+	if st.Quorum != qs {
+		t.Errorf("Quorum = %+v, want %+v", st.Quorum, qs)
+	}
+	if !st.Healthy {
+		t.Error("quorate node with no health URL should read healthy")
+	}
+}
+
+func TestSnapshot_StatusErrorIsUnhealthy(t *testing.T) {
+	cfg := Config{Node: "n1", Role: model.RoleAnchor}
+	st := cfg.snapshot(context.Background(), fakeStatus{err: errors.New("channel down")})
+	if st.NodeName != "n1" {
+		t.Errorf("identity must survive a status error, got %+v", st)
+	}
+	if st.Healthy || st.Quorum.Quorate {
+		t.Errorf("a failed status read must be non-quorate + unhealthy, got %+v", st)
+	}
+}
+
+func TestSnapshot_HealthURLProbedNotQuorum(t *testing.T) {
+	// A quorate node whose payload is sick must read unhealthy: prove health comes
+	// from the probe, not the quorum bit.
+	sick := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer sick.Close()
+
+	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: sick.URL}
+	st := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}})
+	if !st.Quorum.Quorate {
+		t.Fatal("precondition: node is quorate")
+	}
+	if st.Healthy {
+		t.Error("500 from the payload must read unhealthy despite quorum")
+	}
+
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ok.Close()
+	cfg.HealthURL = ok.URL
+	st = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: false}})
+	if !st.Healthy {
+		t.Error("200 from the payload must read healthy")
+	}
+}
