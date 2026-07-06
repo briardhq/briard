@@ -29,9 +29,12 @@ func ConfigFromEnv() Config {
 		DataDisk:    os.Getenv("DATA_DISK"),
 		ControlSock: env("CONTROL_SOCK", "/run/briard-ctl.sock"),
 		ServiceTap:  os.Getenv("SERVICE_TAP"),
+		SystemTap:   os.Getenv("SYSTEM_TAP"),
 		SerialLog:   os.Getenv("GUEST_SERIAL"),
 		Node:        node,
 		Role:        role,
+		SystemDev:   os.Getenv("SYSTEM_DEV"),  // e.g. eth2; "" -> single-node, no DRBD NIC
+		SystemCIDR:  os.Getenv("SYSTEM_CIDR"), // e.g. 10.0.0.2/24
 		Resource: drbd.Resource{
 			Name:   env("RESOURCE", "r0"),
 			Device: env("DEVICE", "/dev/drbd0"),

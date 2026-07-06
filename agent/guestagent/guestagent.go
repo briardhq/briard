@@ -38,6 +38,12 @@ const (
 	verbStatus    = "drbd.status"        // drbdsetup status --json -> QuorumState
 )
 
+// net.configure sets a static address on a guest NIC -- the system/DRBD NIC on the
+// private subnet (§3), so DRBD can bind/connect there. Host-driven: the agent knows
+// the per-node address (it renders the same into the .res). Idempotent (addr replace),
+// since bring-up may retry.
+const verbNetConfigure = "net.configure"
+
 // Upgrade/rollback verbs (DESIGN §7.4), driven by the host's guest.Manager. Data
 // snapshot/restore cut at the payload's btrfs subvolume (per-service scope, not the
 // whole volume). os.system reads the code identity (the closure store path, node-
@@ -105,6 +111,12 @@ type systemRequest struct {
 // reactorRequest names a drbd-reactor promoter snippet to pause/resume.
 type reactorRequest struct {
 	Snippet string `json:"snippet"`
+}
+
+// netConfigureRequest sets a static CIDR on a guest interface (net.configure).
+type netConfigureRequest struct {
+	Dev  string `json:"dev"`
+	CIDR string `json:"cidr"`
 }
 
 // Executor runs commands and writes files inside the guest. The real impl shells
@@ -247,6 +259,18 @@ func dispatch(x Executor) dispatchFunc {
 			// running services, no restart/demote.
 			_, err := x.Run(ctx, "systemctl", "start", "drbd-reactor.service")
 			return nil, err
+		case verbNetConfigure:
+			var req netConfigureRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			// `addr replace` is idempotent (no-op if already set); then ensure the link
+			// is up. Both take an explicit `dev` (portable across iproute2 versions).
+			if _, err := x.Run(ctx, "ip", "addr", "replace", req.CIDR, "dev", req.Dev); err != nil {
+				return nil, err
+			}
+			_, err := x.Run(ctx, "ip", "link", "set", "dev", req.Dev, "up")
+			return nil, err
 		default:
 			return nil, fmt.Errorf("guestagent: unknown verb %q", verb)
 		}
@@ -293,6 +317,12 @@ type Client struct {
 
 // NewClient wraps a connection to the guest (virtio-serial in prod, net.Pipe in tests).
 func NewClient(rw io.ReadWriteCloser) *Client { return &Client{c: &conn{rw: rw}} }
+
+// ConfigureNet sets a static CIDR on a guest NIC (the system/DRBD NIC) and brings
+// it up, so DRBD can use the private subnet. Idempotent.
+func (g *Client) ConfigureNet(ctx context.Context, dev, cidr string) error {
+	return g.c.call(ctx, verbNetConfigure, netConfigureRequest{Dev: dev, CIDR: cidr}, nil)
+}
 
 // Provision drops the rendered DRBD + reactor configs and create-md's the resource.
 func (g *Client) Provision(ctx context.Context, req ProvisionRequest) error {

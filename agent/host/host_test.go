@@ -64,6 +64,24 @@ func TestConfigFromEnv_WitnessHasNoPromoter(t *testing.T) {
 	}
 }
 
+func TestConfigFromEnv_SystemNIC(t *testing.T) {
+	// Unset -> single-node: no system NIC to configure.
+	t.Setenv("SYSTEM_TAP", "")
+	t.Setenv("SYSTEM_DEV", "")
+	t.Setenv("SYSTEM_CIDR", "")
+	if c := ConfigFromEnv(); c.SystemTap != "" || c.SystemDev != "" || c.SystemCIDR != "" {
+		t.Errorf("expected empty system NIC fields, got %+v", c)
+	}
+	// Set -> carried through for the launcher (tap) + the configure step (dev/cidr).
+	t.Setenv("SYSTEM_TAP", "sys0")
+	t.Setenv("SYSTEM_DEV", "eth2")
+	t.Setenv("SYSTEM_CIDR", "10.0.0.3/24")
+	c := ConfigFromEnv()
+	if c.SystemTap != "sys0" || c.SystemDev != "eth2" || c.SystemCIDR != "10.0.0.3/24" {
+		t.Errorf("system NIC fields not mapped: %+v", c)
+	}
+}
+
 func TestSnapshot_HealthFollowsQuorumWhenNoURL(t *testing.T) {
 	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: ""}
 	cfg.Resource.Name = "r0"

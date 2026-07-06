@@ -55,6 +55,7 @@ let
           pkgs.nix # nix-env, for os.switch
           pkgs.coreutils # readlink, for os.system
           pkgs.btrfs-progs # btrfs, for data.snapshot/restore
+          pkgs.iproute2 # ip, for net.configure (the system/DRBD NIC)
         ];
         serviceConfig = {
           ExecStart = "${briardAgent}/bin/agent --guest";

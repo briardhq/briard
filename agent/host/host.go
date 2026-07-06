@@ -37,6 +37,7 @@ type Config struct {
 	DataDisk    string
 	ControlSock string
 	ServiceTap  string
+	SystemTap   string
 	SerialLog   string
 
 	// Node identity + DRBD bring-up.
@@ -45,6 +46,12 @@ type Config struct {
 	Resource drbd.Resource // the DRBD resource this node serves
 	Promoter []string      // drbd-reactor units in start order; nil on a witness
 	Diskless bool          // this node is a diskless witness (M5.2c)
+
+	// System/DRBD NIC address (the private subnet, §3). When SystemDev is set, the
+	// agent configures it on the guest before bring-up so DRBD can use it; "" for a
+	// single-node guest that replicates over loopback.
+	SystemDev  string // guest NIC to address, e.g. "eth2"
+	SystemCIDR string // its address/prefix, e.g. "10.0.0.2/24"
 
 	// Observability.
 	HealthURL     string        // payload /healthz at the VIP; "" -> health follows quorum
@@ -71,6 +78,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		DataDisk:    cfg.DataDisk,
 		ControlSock: cfg.ControlSock,
 		ServiceTap:  cfg.ServiceTap,
+		SystemTap:   cfg.SystemTap,
 		SerialLog:   cfg.SerialLog,
 	})
 	if err != nil {
@@ -92,7 +100,14 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		Promoter:  cfg.Promoter,
 	}
 	bringup, cancel := context.WithTimeout(ctx, cfg.BringUpBudget)
-	err = client.BringUp(bringup, spec)
+	// Address the system/DRBD NIC first (if any) -- DRBD binds/connects on it, so it
+	// must be up before drbd@<res>.target starts.
+	if cfg.SystemDev != "" {
+		err = client.ConfigureNet(bringup, cfg.SystemDev, cfg.SystemCIDR)
+	}
+	if err == nil {
+		err = client.BringUp(bringup, spec)
+	}
 	if err == nil && len(spec.Promoter) > 0 {
 		// A witness has no promoter and never becomes primary -- only wait when
 		// this node is a data node that drbd-reactor will promote.

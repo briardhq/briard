@@ -66,6 +66,23 @@ func TestProvisionWritesConfigsAndCreatesMD(t *testing.T) {
 	}
 }
 
+// ConfigureNet addresses the system/DRBD NIC: an idempotent `addr replace` then a
+// link up, both with an explicit `dev`.
+func TestConfigureNet(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.ConfigureNet(context.Background(), "eth2", "10.0.0.2/24"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"ip", "addr", "replace", "10.0.0.2/24", "dev", "eth2"},
+		{"ip", "link", "set", "dev", "eth2", "up"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
 // A diskless witness provisions the config but writes no reactor file and, having
 // no metadata, runs no create-md.
 func TestProvisionWitnessSkipsReactorAndCreateMD(t *testing.T) {
