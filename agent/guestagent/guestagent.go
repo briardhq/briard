@@ -1,6 +1,7 @@
 package guestagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"briard.io/agent/drbd"
@@ -43,6 +45,13 @@ const (
 // the per-node address (it renders the same into the .res). Idempotent (addr replace),
 // since bring-up may retry.
 const verbNetConfigure = "net.configure"
+
+// sys.hostname sets the guest's hostname to this node's name. DRBD matches the
+// running hostname against the `on <name>` stanzas in the .res, so every fleet
+// guest (one baked image, hostname "guest") must be renamed to its node name
+// before create-md, or DRBD reports "not defined for this host". The agent sets it
+// uniformly at bring-up (a no-op rename to "guest" on the single-node/legacy path).
+const verbSetHostname = "sys.hostname"
 
 // Upgrade/rollback verbs (DESIGN §7.4), driven by the host's guest.Manager. Data
 // snapshot/restore cut at the payload's btrfs subvolume (per-service scope, not the
@@ -124,17 +133,42 @@ type netConfigureRequest struct {
 	VIPDev string `json:"vip_dev,omitempty"`
 }
 
+// hostnameRequest carries this node's name (sys.hostname).
+type hostnameRequest struct {
+	Name string `json:"name"`
+}
+
 // Executor runs commands and writes files inside the guest. The real impl shells
 // out (NewOSExecutor); tests supply a fake.
 type Executor interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
 	WriteFile(path string, data []byte) error
+	Sethostname(name string) error
 }
 
 // dispatch is the guest-side verb switch: verb -> Executor calls (+ ParseStatus).
 func dispatch(x Executor) dispatchFunc {
 	return func(ctx context.Context, verb string, payload json.RawMessage) (any, error) {
+		// run executes a guest command whose output is only wanted on failure, and
+		// wraps a non-zero exit with the command + its output -- otherwise the host
+		// sees a bare "exit status 1" and bring-up failures are undiagnosable.
+		run := func(name string, args ...string) error {
+			out, err := x.Run(ctx, name, args...)
+			if err == nil {
+				return nil
+			}
+			if o := bytes.TrimSpace(out); len(o) > 0 {
+				return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, o)
+			}
+			return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+		}
 		switch verb {
+		case verbSetHostname:
+			var req hostnameRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			return nil, x.Sethostname(req.Name)
 		case verbProvision:
 			var req ProvisionRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -151,15 +185,13 @@ func dispatch(x Executor) dispatchFunc {
 			if req.Diskless {
 				return nil, nil // a diskless witness has no metadata to create
 			}
-			_, err := x.Run(ctx, "drbdadm", "create-md", "--force", req.Resource)
-			return nil, err
+			return nil, run("drbdadm", "create-md", "--force", req.Resource)
 		case verbUp:
 			req, err := resourceReq(payload)
 			if err != nil {
 				return nil, err
 			}
-			_, err = x.Run(ctx, "systemctl", "start", "drbd@"+req.Resource+".target")
-			return nil, err
+			return nil, run("systemctl", "start", "drbd@"+req.Resource+".target")
 		case verbInitUUID:
 			req, err := resourceReq(payload)
 			if err != nil {
@@ -168,14 +200,12 @@ func dispatch(x Executor) dispatchFunc {
 			// Declare a brand-new resource's local data current, skipping the initial
 			// sync (there is no peer to sync from on first init). One-time; NOT a
 			// force-promotion. The agent does this only when it first creates a resource.
-			_, err = x.Run(ctx, "drbdadm", "new-current-uuid", "--clear-bitmap", req.Resource+"/0")
-			return nil, err
+			return nil, run("drbdadm", "new-current-uuid", "--clear-bitmap", req.Resource+"/0")
 		case verbReactor:
 			if _, err := resourceReq(payload); err != nil {
 				return nil, err
 			}
-			_, err := x.Run(ctx, "systemctl", "start", "drbd-reactor.service")
-			return nil, err
+			return nil, run("systemctl", "start", "drbd-reactor.service")
 		case verbStatus:
 			req, err := resourceReq(payload)
 			if err != nil {
@@ -191,8 +221,7 @@ func dispatch(x Executor) dispatchFunc {
 			if err != nil {
 				return nil, err
 			}
-			_, err = x.Run(ctx, "systemctl", "start", req.Unit)
-			return nil, err
+			return nil, run("systemctl", "start", req.Unit)
 		case verbPayloadStop:
 			req, err := unitReq(payload)
 			if err != nil {
@@ -202,8 +231,7 @@ func dispatch(x Executor) dispatchFunc {
 			// planned payload quiesce can't cascade to the promoter target / data mount /
 			// VIP (the promoter is separately paused, M3.4). Correct by construction --
 			// no dependence on drbd-reactor's exact systemd dependency directives.
-			_, err = x.Run(ctx, "systemctl", "--job-mode=ignore-dependencies", "stop", req.Unit)
-			return nil, err
+			return nil, run("systemctl", "--job-mode=ignore-dependencies", "stop", req.Unit)
 		case verbPayloadActive:
 			req, err := unitReq(payload)
 			if err != nil {
@@ -218,8 +246,7 @@ func dispatch(x Executor) dispatchFunc {
 			if err != nil {
 				return nil, err
 			}
-			_, err = x.Run(ctx, "btrfs", "subvolume", "snapshot", "-r", req.DataDir, req.Path)
-			return nil, err
+			return nil, run("btrfs", "subvolume", "snapshot", "-r", req.DataDir, req.Path)
 		case verbDataRestore:
 			req, err := snapshotReq(payload)
 			if err != nil {
@@ -227,11 +254,10 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			// Precondition: the host has stopped the payload (bind released). Swap the
 			// live rw subvolume for a fresh rw snapshot of the RO restore point (§7.4).
-			if _, err := x.Run(ctx, "btrfs", "subvolume", "delete", req.DataDir); err != nil {
+			if err := run("btrfs", "subvolume", "delete", req.DataDir); err != nil {
 				return nil, err
 			}
-			_, err = x.Run(ctx, "btrfs", "subvolume", "snapshot", req.Path, req.DataDir)
-			return nil, err
+			return nil, run("btrfs", "subvolume", "snapshot", req.Path, req.DataDir)
 		case verbOSSystem:
 			out, err := x.Run(ctx, "readlink", "-f", currentSystem)
 			if err != nil {
@@ -246,24 +272,21 @@ func dispatch(x Executor) dispatchFunc {
 			// Point the profile at the closure (a new generation -- a roll-forward even
 			// when reverting, §7.4) then activate it. Closure must already be in the
 			// store (built/substituted from the binary cache -- §8.5).
-			if _, err := x.Run(ctx, "nix-env", "-p", systemProfile, "--set", req.Path); err != nil {
+			if err := run("nix-env", "-p", systemProfile, "--set", req.Path); err != nil {
 				return nil, err
 			}
-			_, err = x.Run(ctx, req.Path+"/bin/switch-to-configuration", "switch")
-			return nil, err
+			return nil, run(req.Path+"/bin/switch-to-configuration", "switch")
 		case verbReactorPause:
 			// Pause the promoter by stopping the drbd-reactor daemon: stop-services-on-exit
 			// defaults false, so the promoted services + DRBD Primary stay up while it is
 			// down -- deterministic maintenance mode. (v0 is single-resource; per-snippet
 			// `drbd-reactorctl disable` is deferred -- its systemctl reload proved flaky.
 			// The snippet arg is reserved for that future per-resource path.)
-			_, err := x.Run(ctx, "systemctl", "stop", "drbd-reactor.service")
-			return nil, err
+			return nil, run("systemctl", "stop", "drbd-reactor.service")
 		case verbReactorResume:
 			// Restart the daemon; it re-reads config and adopts the already-Primary
 			// running services, no restart/demote.
-			_, err := x.Run(ctx, "systemctl", "start", "drbd-reactor.service")
-			return nil, err
+			return nil, run("systemctl", "start", "drbd-reactor.service")
 		case verbNetConfigure:
 			var req netConfigureRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -271,10 +294,10 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			// `addr replace` is idempotent (no-op if already set); then ensure the link
 			// is up. Both take an explicit `dev` (portable across iproute2 versions).
-			if _, err := x.Run(ctx, "ip", "addr", "replace", req.CIDR, "dev", req.Dev); err != nil {
+			if err := run("ip", "addr", "replace", req.CIDR, "dev", req.Dev); err != nil {
 				return nil, err
 			}
-			if _, err := x.Run(ctx, "ip", "link", "set", "dev", req.Dev, "up"); err != nil {
+			if err := run("ip", "link", "set", "dev", req.Dev, "up"); err != nil {
 				return nil, err
 			}
 			// The VIP device is agent-determined: record it where briard-vip.service
@@ -333,6 +356,12 @@ type Client struct {
 
 // NewClient wraps a connection to the guest (virtio-serial in prod, net.Pipe in tests).
 func NewClient(rw io.ReadWriteCloser) *Client { return &Client{c: &conn{rw: rw}} }
+
+// SetHostname renames the guest to this node's name so DRBD's `on <name>` matching
+// works (see verbSetHostname). Idempotent.
+func (g *Client) SetHostname(ctx context.Context, name string) error {
+	return g.c.call(ctx, verbSetHostname, hostnameRequest{Name: name}, nil)
+}
 
 // ConfigureNet sets a static CIDR on a guest NIC (the system/DRBD NIC) and brings
 // it up, so DRBD can use the private subnet. vipDev, when non-empty, records the NIC
@@ -523,4 +552,8 @@ func (osExecutor) WriteFile(path string, data []byte) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o644)
+}
+
+func (osExecutor) Sethostname(name string) error {
+	return syscall.Sethostname([]byte(name))
 }

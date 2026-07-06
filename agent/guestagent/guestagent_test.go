@@ -6,6 +6,7 @@ import (
 	"net"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,11 +16,12 @@ import (
 // fakeExec records writes/runs and returns canned output; stands in for the guest.
 // runFn, if set, overrides output/err (e.g. to evolve Status across polls).
 type fakeExec struct {
-	files  map[string]string
-	runs   [][]string
-	output []byte
-	err    error
-	runFn  func(name string, args []string) ([]byte, error)
+	files    map[string]string
+	runs     [][]string
+	hostname string
+	output   []byte
+	err      error
+	runFn    func(name string, args []string) ([]byte, error)
 }
 
 func (f *fakeExec) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -35,6 +37,11 @@ func (f *fakeExec) WriteFile(path string, data []byte) error {
 		f.files = map[string]string{}
 	}
 	f.files[path] = string(data)
+	return nil
+}
+
+func (f *fakeExec) Sethostname(name string) error {
+	f.hostname = name
 	return nil
 }
 
@@ -84,6 +91,18 @@ func TestConfigureNet(t *testing.T) {
 	}
 	if _, ok := f.files[vipEnvPath]; ok {
 		t.Errorf("no vipDev -> must not write %s, got %q", vipEnvPath, f.files[vipEnvPath])
+	}
+}
+
+// SetHostname renames the guest so DRBD's `on <name>` matching works.
+func TestSetHostname(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.SetHostname(context.Background(), "n1"); err != nil {
+		t.Fatal(err)
+	}
+	if f.hostname != "n1" {
+		t.Errorf("hostname = %q, want n1", f.hostname)
 	}
 }
 
@@ -150,11 +169,18 @@ func TestStatusParsesQuorumState(t *testing.T) {
 }
 
 func TestExecErrorPropagatesToHost(t *testing.T) {
-	f := &fakeExec{err: errors.New("systemctl boom")}
+	// A failed guest command surfaces to the host wrapped with the command and its
+	// output, so a bring-up failure is diagnosable (not a bare "exit status 1").
+	f := &fakeExec{output: []byte("no such target\n"), err: errors.New("exit status 1")}
 	g := dial(t, f)
 	err := g.Up(context.Background(), "r0")
-	if err == nil || err.Error() != "systemctl boom" {
-		t.Errorf("err = %v, want systemctl boom", err)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{"systemctl start drbd@r0.target", "exit status 1", "no such target"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %q, must contain %q", err, want)
+		}
 	}
 }
 

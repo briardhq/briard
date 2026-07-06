@@ -102,9 +102,12 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		Promoter:  cfg.Promoter,
 	}
 	bringup, cancel := context.WithTimeout(ctx, cfg.BringUpBudget)
-	// Address the system/DRBD NIC first (if any) -- DRBD binds/connects on it, so it
-	// must be up before drbd@<res>.target starts.
-	if cfg.SystemDev != "" {
+	// Rename the guest to this node first: DRBD matches the running hostname against
+	// the `on <name>` stanzas, so create-md fails until the (baked "guest") image is
+	// renamed to cfg.Node. Then address the system/DRBD NIC (if any) -- DRBD
+	// binds/connects on it, so it must be up before drbd@<res>.target starts.
+	err = client.SetHostname(bringup, cfg.Node)
+	if err == nil && cfg.SystemDev != "" {
 		err = client.ConfigureNet(bringup, cfg.SystemDev, cfg.SystemCIDR, cfg.VIPDev)
 	}
 	if err == nil {
