@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"briard.io/agent/drbd"
 	"briard.io/shared/model"
 )
 
@@ -79,6 +80,62 @@ func TestConfigFromEnv_SystemNIC(t *testing.T) {
 	c := ConfigFromEnv()
 	if c.SystemTap != "sys0" || c.SystemDev != "eth2" || c.SystemCIDR != "10.0.0.3/24" {
 		t.Errorf("system NIC fields not mapped: %+v", c)
+	}
+}
+
+func TestParsePeers(t *testing.T) {
+	got := parsePeers("n1@10.0.0.2/vdb, n2@10.0.0.3:7000/sdb , w@10.0.0.4/none")
+	want := []drbd.Peer{
+		{Name: "n1", NodeID: 0, Address: "10.0.0.2:7789", Disk: "/dev/vdb"}, // bare host -> default port; bare disk -> /dev/
+		{Name: "n2", NodeID: 1, Address: "10.0.0.3:7000", Disk: "/dev/sdb"}, // explicit port kept; disk under /dev
+		{Name: "w", NodeID: 2, Address: "10.0.0.4:7789"},                    // witness: "none" disk -> diskless
+	}
+	if len(got) != len(want) {
+		t.Fatalf("parsePeers len = %d, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("peer[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if parsePeers("") != nil {
+		t.Error("empty PEERS must yield nil (single-node self-peer path)")
+	}
+	if p := parsePeers("garbage,,n1@10.0.0.2/vdb"); len(p) != 1 || p[0].NodeID != 0 {
+		t.Errorf("malformed entries must be skipped without NodeID gaps, got %+v", p)
+	}
+}
+
+func TestConfigFromEnv_MultiPeerMesh(t *testing.T) {
+	t.Setenv("PEERS", "n1@10.0.0.2/vdb,n2@10.0.0.3/vdb,w@10.0.0.4/none")
+
+	// The first peer seeds the fresh cluster; every other node syncs from it.
+	t.Setenv("NODE", "n1")
+	if cfg := ConfigFromEnv(); !cfg.FreshInit {
+		t.Error("first peer (n1) must FreshInit")
+	}
+	t.Setenv("NODE", "n2")
+	if cfg := ConfigFromEnv(); cfg.FreshInit {
+		t.Error("non-first peer (n2) must not FreshInit")
+	}
+
+	// The rendered mesh carries every peer, identical regardless of self.
+	cfg := ConfigFromEnv()
+	if len(cfg.Resource.Peers) != 3 {
+		t.Fatalf("expected 3 peers in the mesh, got %+v", cfg.Resource.Peers)
+	}
+}
+
+func TestConfigFromEnv_SingleNodeFreshInit(t *testing.T) {
+	// No PEERS -> single self-peer, always FreshInit (the M5.3b single-node contract).
+	t.Setenv("PEERS", "")
+	t.Setenv("NODE", "guest")
+	cfg := ConfigFromEnv()
+	if !cfg.FreshInit {
+		t.Error("single-node must FreshInit")
+	}
+	if len(cfg.Resource.Peers) != 1 || cfg.Resource.Peers[0].Name != "guest" {
+		t.Errorf("single self-peer expected, got %+v", cfg.Resource.Peers)
 	}
 }
 

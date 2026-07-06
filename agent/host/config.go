@@ -3,6 +3,7 @@ package host
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"briard.io/agent/drbd"
@@ -20,6 +21,17 @@ var promoterUnits = []string{"briard-data.service", "podman-briard-payload.servi
 func ConfigFromEnv() Config {
 	node := env("NODE", "guest")
 	role := model.Role(env("ROLE", string(model.RoleAnchor)))
+	// The full connection mesh comes from PEERS (identical on every node — DRBD
+	// matches self by the `on <name>` stanza to the guest hostname). With PEERS
+	// unset we keep the single-node self-peer from PEER_ADDR/DATA_DEV.
+	peers := parsePeers(os.Getenv("PEERS"))
+	if len(peers) == 0 {
+		peers = []drbd.Peer{{
+			Name: node, NodeID: 0,
+			Address: env("PEER_ADDR", "127.0.0.1:7789"),
+			Disk:    env("DATA_DEV", "/dev/vdb"),
+		}}
+	}
 	cfg := Config{
 		QEMUBinary:  env("QEMU", "qemu-system-x86_64"),
 		Accel:       env("ACCEL", "kvm:tcg"),
@@ -38,12 +50,11 @@ func ConfigFromEnv() Config {
 		Resource: drbd.Resource{
 			Name:   env("RESOURCE", "r0"),
 			Device: env("DEVICE", "/dev/drbd0"),
-			Peers: []drbd.Peer{{
-				Name: node, NodeID: 0,
-				Address: env("PEER_ADDR", "127.0.0.1:7789"),
-				Disk:    env("DATA_DEV", "/dev/vdb"),
-			}},
+			Peers:  peers,
 		},
+		// Exactly one node seeds a fresh cluster (skip-initial-sync); the rest sync
+		// from it. The first peer is that node by convention (single-node: itself).
+		FreshInit:     node == peers[0].Name,
 		HealthURL:     env("HEALTH_URL", "http://192.168.1.100:8080/healthz"),
 		StatusEvery:   durEnv("STATUS_EVERY", 10*time.Second),
 		BringUpBudget: durEnv("BRINGUP_BUDGET", 5*time.Minute),
@@ -54,6 +65,34 @@ func ConfigFromEnv() Config {
 		cfg.Promoter = promoterUnits
 	}
 	return cfg
+}
+
+// parsePeers parses the PEERS env into the full DRBD connection mesh. It is the
+// same value on every node (DRBD identifies self by matching the guest hostname to
+// an `on <name>` stanza), so NodeID is the entry's position and the ordering must
+// be identical fleet-wide. Each entry is "name@host[:port]/disk": host defaults to
+// port 7789; disk "none" (or empty) is a diskless witness, otherwise it names the
+// backing device by bare name under /dev (e.g. "vdb" -> /dev/vdb). Malformed entries
+// are skipped. Returns nil for an empty value -- caller keeps the single self-peer.
+func parsePeers(s string) []drbd.Peer {
+	var peers []drbd.Peer
+	for _, entry := range strings.Split(s, ",") {
+		entry = strings.TrimSpace(entry)
+		name, rest, ok := strings.Cut(entry, "@")
+		if !ok || name == "" {
+			continue
+		}
+		addr, disk, _ := strings.Cut(rest, "/")
+		if !strings.Contains(addr, ":") {
+			addr += ":7789"
+		}
+		p := drbd.Peer{Name: name, NodeID: len(peers), Address: addr}
+		if disk != "" && disk != "none" {
+			p.Disk = "/dev/" + disk
+		}
+		peers = append(peers, p)
+	}
+	return peers
 }
 
 func env(k, def string) string {

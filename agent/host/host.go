@@ -41,11 +41,12 @@ type Config struct {
 	SerialLog   string
 
 	// Node identity + DRBD bring-up.
-	Node     string        // this node's name
-	Role     model.Role    // anchor / opportunistic / witness
-	Resource drbd.Resource // the DRBD resource this node serves
-	Promoter []string      // drbd-reactor units in start order; nil on a witness
-	Diskless bool          // this node is a diskless witness (M5.2c)
+	Node      string        // this node's name
+	Role      model.Role    // anchor / opportunistic / witness
+	Resource  drbd.Resource // the DRBD resource this node serves
+	Promoter  []string      // drbd-reactor units in start order; nil on a witness
+	Diskless  bool          // this node is a diskless witness (M5.2c)
+	FreshInit bool          // seed a fresh cluster (skip initial sync); exactly one node
 
 	// System/DRBD NIC address (the private subnet, §3). When SystemDev is set, the
 	// agent configures it on the guest before bring-up so DRBD can use it; "" for a
@@ -96,7 +97,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	spec := guestagent.BringUpSpec{
 		Resource:  cfg.Resource,
 		Diskless:  cfg.Diskless,
-		FreshInit: true, // single-node first bring-up; the multi-node join path is V1.1a
+		FreshInit: cfg.FreshInit, // exactly one node seeds; the rest sync from it (V1.1a)
 		Promoter:  cfg.Promoter,
 	}
 	bringup, cancel := context.WithTimeout(ctx, cfg.BringUpBudget)
