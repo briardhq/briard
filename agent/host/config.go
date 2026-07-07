@@ -55,10 +55,13 @@ func ConfigFromEnv() Config {
 		},
 		// Exactly one node seeds a fresh cluster (skip-initial-sync); the rest sync
 		// from it. The first peer is that node by convention (single-node: itself).
-		FreshInit:     node == peers[0].Name,
-		HealthURL:     env("HEALTH_URL", "http://192.168.1.100:8080/healthz"),
+		FreshInit: node == peers[0].Name,
+		// A witness has no payload/VIP to probe (nor a service NIC to reach it), so its
+		// health follows quorum ("" -> healthy == quorate); data nodes probe the VIP.
+		HealthURL:     witnessOr(role, "", env("HEALTH_URL", "http://192.168.1.100:8080/healthz")),
 		StatusEvery:   durEnv("STATUS_EVERY", 10*time.Second),
 		BringUpBudget: durEnv("BRINGUP_BUDGET", 5*time.Minute),
+		ControllerURL: os.Getenv("CONTROLLER_URL"), // "" -> standalone, no north-bound report
 	}
 	if role == model.RoleWitness {
 		cfg.Diskless = true // witness: no metadata, no promoter (M5.2c)
@@ -94,6 +97,14 @@ func parsePeers(s string) []drbd.Peer {
 		peers = append(peers, p)
 	}
 	return peers
+}
+
+// witnessOr returns w when the role is witness, else d.
+func witnessOr(role model.Role, w, d string) string {
+	if role == model.RoleWitness {
+		return w
+	}
+	return d
 }
 
 func env(k, def string) string {

@@ -68,10 +68,11 @@ type Config struct {
 	SystemCIDR string // its address/prefix, e.g. "10.0.0.2/24"
 	VIPDev     string // guest NIC the promoter claims the VIP on; "" = the guest's baked default
 
-	// Observability.
+	// Observability + north-bound control (V1.1d).
 	HealthURL     string        // payload /healthz at the VIP; "" -> health follows quorum
 	StatusEvery   time.Duration // observe cadence
 	BringUpBudget time.Duration // bounds the launch -> converge phase
+	ControllerURL string        // fleet controller base URL; "" -> don't report up (standalone)
 }
 
 // statusReader is the slice of the guest client the observe loop needs -- kept
@@ -147,12 +148,28 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 // observe reads the node's status on a fixed cadence until ctx is cancelled. A
 // cancelled ctx is a clean shutdown, not an error.
 func (cfg Config) observe(ctx context.Context, r statusReader, logf func(string, ...any)) error {
+	var rep *reporter // report status up + apply directives down (V1.1d); nil = standalone
+	if cfg.ControllerURL != "" {
+		rep = newReporter(cfg.ControllerURL)
+	}
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
 	for {
 		st := cfg.snapshot(ctx, r)
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy)
+		if rep != nil {
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			directives, err := rep.report(rctx, st)
+			cancel()
+			if err != nil {
+				logf("report to controller failed: %v", err) // transient: keep observing
+			} else {
+				for _, d := range directives {
+					applyDirective(d, logf)
+				}
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil

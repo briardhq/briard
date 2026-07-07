@@ -63,6 +63,9 @@ func TestConfigFromEnv_WitnessHasNoPromoter(t *testing.T) {
 	if cfg.Promoter != nil {
 		t.Errorf("witness must have no promoter, got %v", cfg.Promoter)
 	}
+	if cfg.HealthURL != "" {
+		t.Errorf("witness health follows quorum, HealthURL must be empty, got %q", cfg.HealthURL)
+	}
 }
 
 func TestConfigFromEnv_SystemNIC(t *testing.T) {
