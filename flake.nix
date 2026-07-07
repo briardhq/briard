@@ -18,6 +18,23 @@
         pkgs = pkgsX;
         overlay = self.overlays.default;
       };
+      # V1.1a(iv): the declarative container fleet, built from the flake's pinned
+      # agent + guest disk + qemu (so L1/L2 are version-locked to the repo).
+      fleetArgs = {
+        agent = tests.integration.agent;
+        guestDisk = tests.integration.guest-disk;
+        qemu = pkgsX.qemu;
+      };
+      fleetNodes = import ./deploy/nodes.nix;
+      # A single container's L1 system closure, built standalone (boot.isContainer)
+      # so it can be validated by nspawn without a full L0 host.
+      mkFleetContainer = node: (nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          { nixpkgs.overlays = [ self.overlays.default ]; }
+          (import ./deploy/container.nix fleetArgs (node // { peers = fleetNodes.peers; }))
+        ];
+      }).config.system.build.toplevel;
     in
     {
       # In-repo packages not in nixpkgs (DESIGN §8.2), surfaced as an overlay so
@@ -73,6 +90,29 @@
       haChecks.x86_64-linux = tests.haChecks;
       integration = tests.integration;
       heavy = tests.heavy;
+
+      # V1.1a(iv): declarative L1 container fleet. `nixosModules.fleet` is imported by
+      # the L0 host (see deploy/README.md); `fleetContainers.<name>` are the L1 system
+      # closures, buildable/nspawn-able standalone for validation.
+      nixosModules.fleet = import ./deploy/fleet.nix fleetArgs;
+      fleetContainers = builtins.listToAttrs (
+        map (n: { name = n.name; value = mkFleetContainer n; }) fleetNodes.nodes
+      );
+      # A minimal L0 host importing the fleet module -- proves the module composes
+      # into a real host config (and is the reference for how a workstation wires it).
+      nixosConfigurations.fleet-demo = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          self.nixosModules.fleet
+          { nixpkgs.overlays = [ self.overlays.default ]; }
+          ({ ... }: {
+            briard.fleet.enable = true;
+            boot.loader.grub.enable = false;
+            fileSystems."/" = { device = "/dev/vda"; fsType = "ext4"; };
+            system.stateVersion = "26.05";
+          })
+        ];
+      };
 
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
