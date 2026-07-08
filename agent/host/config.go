@@ -63,8 +63,14 @@ func ConfigFromEnv() Config {
 		BringUpBudget: durEnv("BRINGUP_BUDGET", 5*time.Minute),
 		ControllerURL: os.Getenv("CONTROLLER_URL"), // "" -> standalone, no north-bound report
 		// Payload upgrade target (V1.2); on a witness the payload fields stay empty.
+		// Name defaults to the guest's fixed payload unit slug (podman-briard-payload
+		// .service): configuration.nix keeps the unit name payload-agnostic (dummy or
+		// HA ride the identical slot), so guest.unitOf(Name) must resolve to that unit
+		// or an upgrade drives a non-existent podman-<Name>.service. Image is the
+		// currently-serving ref (UpgradePayload's rollback target); DataDir is the
+		// service subvolume on the DRBD volume.
 		Service: witnessOrSpec(role, model.ServiceSpec{
-			Name:    env("SERVICE_NAME", "dummy"),
+			Name:    env("SERVICE_NAME", "briard-payload"),
 			Image:   env("SERVICE_IMAGE", "briard-dummy:v0"),
 			DataDir: env("SERVICE_DATADIR", "/var/lib/briard/dummy"),
 		}),

@@ -54,6 +54,24 @@ func TestConfigFromEnv_DefaultsAndAnchor(t *testing.T) {
 	}
 }
 
+// The default payload spec must resolve to the guest's fixed unit
+// (podman-briard-payload.service). guest.unitOf derives the unit from Service.Name,
+// and configuration.nix bakes that one unit regardless of payload, so a wrong default
+// (e.g. "dummy") makes an upgrade directive drive a non-existent podman-dummy.service.
+func TestConfigFromEnv_ServiceTargetsPayloadUnit(t *testing.T) {
+	for _, k := range []string{"SERVICE_NAME", "SERVICE_IMAGE", "SERVICE_DATADIR"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("ROLE", string(model.RoleAnchor))
+	got := ConfigFromEnv().Service
+	if got.Name != "briard-payload" {
+		t.Errorf("Service.Name = %q, want briard-payload (the guest's fixed payload unit slug)", got.Name)
+	}
+	if unit := "podman-" + got.Name + ".service"; unit != "podman-briard-payload.service" {
+		t.Errorf("derived unit = %q, want podman-briard-payload.service", unit)
+	}
+}
+
 func TestConfigFromEnv_WitnessHasNoPromoter(t *testing.T) {
 	t.Setenv("ROLE", string(model.RoleWitness))
 	cfg := ConfigFromEnv()
