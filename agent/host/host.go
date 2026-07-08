@@ -171,12 +171,17 @@ func (cfg Config) observe(ctx context.Context, r statusReader, up upgrader, logf
 	if cfg.ControllerURL != "" {
 		rep = newReporter(cfg.ControllerURL)
 	}
+	// served tracks the payload image this node is currently running. It starts at the
+	// configured baseline and advances only on a *successful* upgrade, so it's both the
+	// version reported up (rollout observability) and the rollback baseline the next
+	// upgrade reverts to (fixing a chained v0->v1->v2 from always reverting to v0).
+	served := cfg.Service.Image
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
 	for {
-		st := cfg.snapshot(ctx, r)
-		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t",
-			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy)
+		st := cfg.snapshot(ctx, r, served)
+		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s",
+			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image)
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			directives, err := rep.report(rctx, st)
@@ -185,7 +190,7 @@ func (cfg Config) observe(ctx context.Context, r statusReader, up upgrader, logf
 				logf("report to controller failed: %v", err) // transient: keep observing
 			} else {
 				for _, d := range directives {
-					applyDirective(ctx, d, up, cfg.Service, logf)
+					served = applyDirective(ctx, d, up, cfg.Service, served, logf)
 				}
 			}
 		}
@@ -201,8 +206,8 @@ func (cfg Config) observe(ctx context.Context, r statusReader, up upgrader, logf
 // V1.1d will report up the shared/api seam). A failed Status read surfaces as a
 // non-quorate, unhealthy snapshot rather than a hard error -- the observe loop
 // must ride out transient control-channel hiccups.
-func (cfg Config) snapshot(ctx context.Context, r statusReader) api.NodeStatus {
-	st := api.NodeStatus{NodeName: cfg.Node, Role: cfg.Role}
+func (cfg Config) snapshot(ctx context.Context, r statusReader, served string) api.NodeStatus {
+	st := api.NodeStatus{NodeName: cfg.Node, Role: cfg.Role, Image: served}
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	qs, err := r.Status(rctx, cfg.Resource.Name)

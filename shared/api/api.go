@@ -33,6 +33,10 @@ type NodeStatus struct {
 	Role     model.Role        `json:"role"`
 	Quorum   model.QuorumState `json:"quorum"`
 	Healthy  bool              `json:"healthy"`
+	// Image is the payload OCI ref this node is currently serving (V1.2). It makes a
+	// rolling update observable through the seam: the controller confirms convergence
+	// to the new image, not just a health blip. Empty on a witness (no payload).
+	Image string `json:"image,omitempty"`
 }
 
 // Directive is an instruction the controller sends down (upgrade, config, role change).

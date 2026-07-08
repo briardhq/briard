@@ -189,7 +189,7 @@ func TestSnapshot_HealthFollowsQuorumWhenNoURL(t *testing.T) {
 	cfg.Resource.Name = "r0"
 
 	qs := model.QuorumState{Primary: true, Quorate: true, Connected: 2}
-	st := cfg.snapshot(context.Background(), fakeStatus{qs: qs})
+	st := cfg.snapshot(context.Background(), fakeStatus{qs: qs}, "briard-dummy:v1")
 	if st.NodeName != "n1" || st.Role != model.RoleAnchor {
 		t.Errorf("identity not preserved: %+v", st)
 	}
@@ -199,11 +199,14 @@ func TestSnapshot_HealthFollowsQuorumWhenNoURL(t *testing.T) {
 	if !st.Healthy {
 		t.Error("quorate node with no health URL should read healthy")
 	}
+	if st.Image != "briard-dummy:v1" {
+		t.Errorf("Image = %q, want the served image reported through the seam", st.Image)
+	}
 }
 
 func TestSnapshot_StatusErrorIsUnhealthy(t *testing.T) {
 	cfg := Config{Node: "n1", Role: model.RoleAnchor}
-	st := cfg.snapshot(context.Background(), fakeStatus{err: errors.New("channel down")})
+	st := cfg.snapshot(context.Background(), fakeStatus{err: errors.New("channel down")}, "")
 	if st.NodeName != "n1" {
 		t.Errorf("identity must survive a status error, got %+v", st)
 	}
@@ -221,7 +224,7 @@ func TestSnapshot_HealthURLProbedNotQuorum(t *testing.T) {
 	defer sick.Close()
 
 	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: sick.URL}
-	st := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}})
+	st := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}}, "")
 	if !st.Quorum.Quorate {
 		t.Fatal("precondition: node is quorate")
 	}
@@ -234,7 +237,7 @@ func TestSnapshot_HealthURLProbedNotQuorum(t *testing.T) {
 	}))
 	defer ok.Close()
 	cfg.HealthURL = ok.URL
-	st = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: false}})
+	st = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: false}}, "")
 	if !st.Healthy {
 		t.Error("200 from the payload must read healthy")
 	}
