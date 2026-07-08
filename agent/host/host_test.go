@@ -11,15 +11,21 @@ import (
 	"briard.io/shared/model"
 )
 
-// fakeStatus is a statusReader stand-in so snapshot() is testable without a live
-// control channel.
+// fakeStatus is a guestReader stand-in so snapshot()/currentImage() are testable without
+// a live control channel.
 type fakeStatus struct {
-	qs  model.QuorumState
-	err error
+	qs     model.QuorumState
+	err    error
+	image  string // PayloadImage return (the guest's pin)
+	imgErr error
 }
 
 func (f fakeStatus) Status(context.Context, string) (model.QuorumState, error) {
 	return f.qs, f.err
+}
+
+func (f fakeStatus) PayloadImage(context.Context) (string, error) {
+	return f.image, f.imgErr
 }
 
 func TestConfigFromEnv_DefaultsAndAnchor(t *testing.T) {
@@ -201,6 +207,26 @@ func TestSnapshot_HealthFollowsQuorumWhenNoURL(t *testing.T) {
 	}
 	if st.Image != "briard-dummy:v1" {
 		t.Errorf("Image = %q, want the served image reported through the seam", st.Image)
+	}
+}
+
+// currentImage reports the guest's pin when set, the configured baked default when the
+// pin is empty or the read errors, and "" for a witness (no payload) -- so the reported
+// image is ground truth across a failover (a converged survivor reports the pin).
+func TestCurrentImage(t *testing.T) {
+	cfg := Config{Service: model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0"}}
+	if got := cfg.currentImage(context.Background(), fakeStatus{image: "briard-dummy:v1"}); got != "briard-dummy:v1" {
+		t.Errorf("with a pin set, currentImage = %q, want the pinned briard-dummy:v1", got)
+	}
+	if got := cfg.currentImage(context.Background(), fakeStatus{image: ""}); got != "briard-dummy:v0" {
+		t.Errorf("no pin: currentImage = %q, want the baked default briard-dummy:v0", got)
+	}
+	if got := cfg.currentImage(context.Background(), fakeStatus{imgErr: errors.New("channel down")}); got != "briard-dummy:v0" {
+		t.Errorf("read error: currentImage = %q, want the default fallback briard-dummy:v0", got)
+	}
+	witness := Config{Service: model.ServiceSpec{}} // no payload
+	if got := witness.currentImage(context.Background(), fakeStatus{image: "x"}); got != "" {
+		t.Errorf("witness currentImage = %q, want empty", got)
 	}
 }
 

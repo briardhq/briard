@@ -68,6 +68,7 @@ const (
 	verbOSSystem      = "os.system"      // readlink -f /run/current-system -> closure store path
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
+	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
 )
 
 // Payload-image identity (§7.7 per-service OCI digest), the primary code↔data pin: the
@@ -260,6 +261,16 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			// Record it on the replicated volume so a failover converges to the same image.
 			return nil, x.WriteFile(payloadPinPath, []byte(req.Ref+"\n"))
+		case verbPayloadImage:
+			// The served identity is the replicated pin (§7.7), read from the guest so it's
+			// ground truth across a failover: a survivor that converged-at-promotion reports
+			// the pinned image though it never applied the upgrade itself. Absent pin => "";
+			// the host falls back to the baked default. `cat` errors (no file) => "".
+			out, err := x.Run(ctx, "cat", payloadPinPath)
+			if err != nil {
+				return "", nil
+			}
+			return strings.TrimSpace(string(out)), nil
 		case verbPayloadStart:
 			req, err := unitReq(payload)
 			if err != nil {
@@ -485,6 +496,16 @@ func (g *Client) PayloadStart(ctx context.Context, unit string) error {
 // a failover converges to it. The image must be pre-staged.
 func (g *Client) PayloadPin(ctx context.Context, ref string) error {
 	return g.c.call(ctx, verbPayloadPin, payloadPinRequest{Ref: ref}, nil)
+}
+
+// PayloadImage reports the payload image this node currently serves -- the replicated pin
+// (§7.7), or "" when none is set (the node serves the baked default). Read from the guest
+// so it's ground truth across a failover: a survivor that converged to the pin reports it
+// even though it never applied the upgrade directive itself.
+func (g *Client) PayloadImage(ctx context.Context) (string, error) {
+	var image string
+	err := g.c.call(ctx, verbPayloadImage, nil, &image)
+	return image, err
 }
 
 // GCSnapshots prunes old pre-upgrade snapshots under dir matching prefix*, keeping the

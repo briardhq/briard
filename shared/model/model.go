@@ -20,9 +20,9 @@ const (
 // QuorumState is DRBD's view of this node, read as ground truth (DESIGN §2).
 // The agent follows it; it never overrides it.
 type QuorumState struct {
-	Primary   bool // is this node the DRBD primary?
-	Quorate   bool // does this node currently have quorum?
-	Connected int  // peers connected right now
+	Primary   bool `json:"primary"`   // is this node the DRBD primary?
+	Quorate   bool `json:"quorate"`   // does this node currently have quorum?
+	Connected int  `json:"connected"` // peers connected right now
 }
 
 // ServiceSpec describes the payload the unit should run.

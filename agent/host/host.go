@@ -84,10 +84,19 @@ type Config struct {
 	SnapshotRetention int
 }
 
-// statusReader is the slice of the guest client the observe loop needs -- kept
-// small so the loop is unit-testable without a live control channel.
+// statusReader is the DRBD/quorum slice of the guest client the snapshot needs -- kept
+// small so it's unit-testable without a live control channel.
 type statusReader interface {
 	Status(ctx context.Context, resource string) (model.QuorumState, error)
+}
+
+// guestReader is what the observe loop reads each cycle: quorum state + the payload
+// image the guest actually serves (the replicated pin). Reading the image from the guest
+// -- not tracking it in-memory -- is what makes it correct across a failover, where a
+// survivor converges to the pinned image without ever applying the upgrade directive.
+type guestReader interface {
+	statusReader
+	PayloadImage(ctx context.Context) (string, error)
 }
 
 // Run boots the guest, drives bring-up to quorate primary (a witness just comes
@@ -166,20 +175,20 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 
 // observe reads the node's status on a fixed cadence until ctx is cancelled. A
 // cancelled ctx is a clean shutdown, not an error.
-func (cfg Config) observe(ctx context.Context, r statusReader, up upgrader, logf func(string, ...any)) error {
+func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, logf func(string, ...any)) error {
 	var rep *reporter // report status up + apply directives down (V1.1d); nil = standalone
 	if cfg.ControllerURL != "" {
 		rep = newReporter(cfg.ControllerURL)
 	}
-	// served tracks the payload image this node is currently running. It starts at the
-	// configured baseline and advances only on a *successful* upgrade, so it's both the
-	// version reported up (rollout observability) and the rollback baseline the next
-	// upgrade reverts to (fixing a chained v0->v1->v2 from always reverting to v0).
-	served := cfg.Service.Image
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
 	for {
-		st := cfg.snapshot(ctx, r, served)
+		// The served image is read from the guest each cycle (the replicated pin, or the
+		// baked default), so it's correct even on a survivor that converged-at-promotion.
+		// It's both the version reported up (rollout observability) and the upgrade
+		// baseline (the rollback target) passed to a directive.
+		img := cfg.currentImage(ctx, r)
+		st := cfg.snapshot(ctx, r, img)
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image)
 		if rep != nil {
@@ -190,7 +199,7 @@ func (cfg Config) observe(ctx context.Context, r statusReader, up upgrader, logf
 				logf("report to controller failed: %v", err) // transient: keep observing
 			} else {
 				for _, d := range directives {
-					served = applyDirective(ctx, d, up, cfg.Service, served, logf)
+					applyDirective(ctx, d, up, cfg.Service, img, logf)
 				}
 			}
 		}
@@ -221,6 +230,23 @@ func (cfg Config) snapshot(ctx context.Context, r statusReader, served string) a
 		st.Healthy = probeHealth(rctx, cfg.HealthURL)
 	}
 	return st
+}
+
+// currentImage reports the payload image this node actually serves: the replicated pin
+// read from the guest (ground truth across a failover), falling back to the configured
+// baked default when no pin is set. Empty for a witness (no payload). A read error falls
+// back to the default rather than blanking the report; the loop re-reads next cycle.
+func (cfg Config) currentImage(ctx context.Context, r guestReader) string {
+	if cfg.Service.Name == "" {
+		return "" // witness / no payload
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	pin, err := r.PayloadImage(rctx)
+	if err != nil || pin == "" {
+		return cfg.Service.Image // no pin set (yet), or a transient read hiccup
+	}
+	return pin
 }
 
 // probeHealth GETs the payload health endpoint; a 200 is healthy, anything else

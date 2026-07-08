@@ -138,6 +138,31 @@ func TestPayloadPin(t *testing.T) {
 	}
 }
 
+// PayloadImage reads the pin file (the served identity across a failover); a cat error
+// (no pin set) reports "" so the host falls back to the baked default.
+func TestPayloadImage(t *testing.T) {
+	f := &fakeExec{runFn: func(name string, args []string) ([]byte, error) {
+		if name == "cat" && len(args) == 1 && args[0] == "/var/lib/briard/.payload-image" {
+			return []byte("briard-dummy:v1\n"), nil
+		}
+		return nil, nil
+	}}
+	g := dial(t, f)
+	got, err := g.PayloadImage(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "briard-dummy:v1" {
+		t.Errorf("PayloadImage = %q, want briard-dummy:v1 (trimmed pin)", got)
+	}
+
+	// No pin: cat errors -> "".
+	f2 := &fakeExec{runFn: func(string, []string) ([]byte, error) { return nil, errors.New("No such file") }}
+	if got, err := dial(t, f2).PayloadImage(context.Background()); err != nil || got != "" {
+		t.Errorf("absent pin: got (%q,%v), want (\"\",nil)", got, err)
+	}
+}
+
 // SetHostname renames the guest so DRBD's `on <name>` matching works.
 func TestSetHostname(t *testing.T) {
 	f := &fakeExec{}

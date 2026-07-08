@@ -83,56 +83,35 @@ func TestApplyDirective(t *testing.T) {
 	}
 }
 
-// An upgrade directive drives Manager.UpgradePayload with the *served* image as the
-// baseline (not the static spec) and the directive payload as the new image, and on
-// success returns the new image so the node advances its reported/rollback baseline.
+// An upgrade directive drives Manager.UpgradePayload with the node's *current* served
+// image as the baseline (UpgradePayload's rollback target) and the directive payload as
+// the new image. The new version is not tracked in-memory -- the observe loop re-reads it
+// from the guest pin next cycle -- so this just asserts the baseline is threaded through.
 func TestApplyDirectiveUpgrade(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/var/lib/briard/dummy"}
-	got := applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", func(string, ...any) {})
 	if !up.called || up.oldImg != "briard-dummy:v0" || up.newImg != "briard-dummy:v1" || up.spec.Name != "dummy" {
 		t.Errorf("UpgradePayload call = %+v (called=%v), want dummy v0->v1", up, up.called)
 	}
-	if got != "briard-dummy:v1" {
-		t.Errorf("served after upgrade = %q, want briard-dummy:v1", got)
-	}
 }
 
-// Chained upgrades revert to the *previous* image, not the original: after v0->v1, a
-// v1->v2 upgrade uses v1 as its baseline (the rollback target), from the served value
-// the observe loop threads through.
-func TestApplyDirectiveUpgradeChains(t *testing.T) {
+// The upgrade baseline is whatever the caller read from the guest -- so a node already on
+// v1 (converged) chains v1->v2, reverting to v1, not the original v0.
+func TestApplyDirectiveUpgradeBaselineIsCurrent(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/d"}
-	served := "briard-dummy:v0"
-	served = applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, served, func(string, ...any) {})
-	served = applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v2"}, up, spec, served, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v2"}, up, spec, "briard-dummy:v1", func(string, ...any) {})
 	if up.oldImg != "briard-dummy:v1" || up.newImg != "briard-dummy:v2" {
-		t.Errorf("second upgrade baseline = %q->%q, want v1->v2", up.oldImg, up.newImg)
-	}
-	if served != "briard-dummy:v2" {
-		t.Errorf("served = %q, want briard-dummy:v2", served)
-	}
-}
-
-// A rolled-back upgrade leaves the served image unchanged (the baseline it reverted to).
-func TestApplyDirectiveUpgradeRollbackKeepsBaseline(t *testing.T) {
-	up := &fakeUpgrader{err: fmt.Errorf("health-gate tripped")}
-	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/d"}
-	got := applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", func(string, ...any) {})
-	if got != "briard-dummy:v0" {
-		t.Errorf("served after rollback = %q, want the unchanged baseline briard-dummy:v0", got)
+		t.Errorf("upgrade baseline = %q->%q, want the current v1->v2", up.oldImg, up.newImg)
 	}
 }
 
 // A node with no payload (witness / empty spec) ignores an upgrade directive.
 func TestApplyDirectiveUpgradeIgnoredWithoutTarget(t *testing.T) {
 	up := &fakeUpgrader{}
-	got := applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "x"}, up, model.ServiceSpec{}, "", func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "x"}, up, model.ServiceSpec{}, "", func(string, ...any) {})
 	if up.called {
 		t.Error("must not upgrade when the node has no payload spec")
-	}
-	if got != "" {
-		t.Errorf("served = %q, want unchanged empty", got)
 	}
 }
