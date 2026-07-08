@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"briard.io/agent/guest"
+	"briard.io/agent/notify"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 )
@@ -72,7 +73,7 @@ type upgrader interface {
 // v0->v1->v2 and a converged survivor both report ground truth. Runs synchronously in the
 // observe loop: an upgrading node is legitimately "busy" and its status stalls until it
 // finishes (the controller then reads it degraded, which it is). Unknown kinds: logged.
-func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, logf func(string, ...any)) {
+func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, n notify.Notifier, logf func(string, ...any)) {
 	switch d.Kind {
 	case api.DirectiveNoop:
 		logf("directive kind=noop acked")
@@ -88,6 +89,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		logf("directive kind=upgrade: payload %s -> %s", current, d.Payload)
 		if _, err := up.UpgradePayload(uctx, spec, current, d.Payload); err != nil {
 			logf("directive upgrade failed (rolled back): %v", err)
+			escalate(ctx, n, spec.Name, "payload upgrade", current+" -> "+d.Payload, err)
 			return
 		}
 		logf("directive upgrade applied: now serving %s", d.Payload)
@@ -103,10 +105,28 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		logf("directive kind=upgrade-system: switch to %s", d.Payload)
 		if _, err := up.Upgrade(uctx, spec, d.Payload); err != nil {
 			logf("directive upgrade-system failed (rolled back): %v", err)
+			escalate(ctx, n, spec.Name, "OS upgrade", d.Payload, err)
 			return
 		}
 		logf("directive upgrade-system applied: now running %s", d.Payload)
 	default:
 		logf("directive kind=%q unhandled", d.Kind)
 	}
+}
+
+// escalate pushes an alert when an upgrade fails (B.9 / V1.3): upgrades are rare, so this
+// isn't fatigue -- and a failure includes a *wedged* rollback (the RollbackTimeout expired
+// mid-recovery), the case B.9 exists to surface instead of hanging silently. Best-effort;
+// nil notifier (witness) is a no-op.
+func escalate(ctx context.Context, n notify.Notifier, service, kind, target string, cause error) {
+	if n == nil {
+		return
+	}
+	nctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_ = n.Notify(nctx, notify.Alert{
+		Level: notify.Warning,
+		Title: "Briard: " + kind + " failed",
+		Body:  fmt.Sprintf("service %s: %s to %s failed and rolled back — %v", service, kind, target, cause),
+	})
 }

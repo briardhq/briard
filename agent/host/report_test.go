@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"briard.io/agent/guest"
+	"briard.io/agent/notify"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 )
@@ -79,9 +80,9 @@ func TestApplyDirective(t *testing.T) {
 	var logs []string
 	logf := func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
 	spec := model.ServiceSpec{Name: "dummy", Image: "img:v0"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveLog, Payload: "x"}, nil, spec, "img:v0", logf)
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveNoop}, nil, spec, "img:v0", logf)
-	applyDirective(context.Background(), api.Directive{Kind: "weird"}, nil, spec, "img:v0", logf)
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveLog, Payload: "x"}, nil, spec, "img:v0", nil, logf)
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveNoop}, nil, spec, "img:v0", nil, logf)
+	applyDirective(context.Background(), api.Directive{Kind: "weird"}, nil, spec, "img:v0", nil, logf)
 	joined := strings.Join(logs, "\n")
 	for _, want := range []string{"kind=log payload=\"x\"", "kind=noop acked", `kind="weird" unhandled`} {
 		if !strings.Contains(joined, want) {
@@ -97,7 +98,7 @@ func TestApplyDirective(t *testing.T) {
 func TestApplyDirectiveUpgrade(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/var/lib/briard/dummy"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", nil, func(string, ...any) {})
 	if !up.called || up.oldImg != "briard-dummy:v0" || up.newImg != "briard-dummy:v1" || up.spec.Name != "dummy" {
 		t.Errorf("UpgradePayload call = %+v (called=%v), want dummy v0->v1", up, up.called)
 	}
@@ -108,7 +109,7 @@ func TestApplyDirectiveUpgrade(t *testing.T) {
 func TestApplyDirectiveUpgradeBaselineIsCurrent(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/d"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v2"}, up, spec, "briard-dummy:v1", func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v2"}, up, spec, "briard-dummy:v1", nil, func(string, ...any) {})
 	if up.oldImg != "briard-dummy:v1" || up.newImg != "briard-dummy:v2" {
 		t.Errorf("upgrade baseline = %q->%q, want the current v1->v2", up.oldImg, up.newImg)
 	}
@@ -119,16 +120,34 @@ func TestApplyDirectiveUpgradeBaselineIsCurrent(t *testing.T) {
 func TestApplyDirectiveUpgradeSystem(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/var/lib/briard/dummy"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", nil, func(string, ...any) {})
 	if !up.sysCalled || up.target != "/nix/store/abc-nixos-system" || up.called {
 		t.Errorf("Upgrade call = %+v, want the OS switch to the target closure (not UpgradePayload)", up)
+	}
+}
+
+// A failed upgrade (rolled back — including a wedged, timed-out rollback) escalates via
+// the notifier (B.9): upgrades are rare, so this is a real signal, not fatigue.
+func TestApplyDirectiveUpgradeEscalates(t *testing.T) {
+	up := &fakeUpgrader{err: fmt.Errorf("health-gate tripped -> rolled back")}
+	fn := &fakeNotifier{}
+	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0"}
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", fn, func(string, ...any) {})
+	if len(fn.alerts) != 1 || fn.alerts[0].Level != notify.Warning {
+		t.Fatalf("a failed upgrade must escalate one warning, got %+v", fn.alerts)
+	}
+	// A successful upgrade must NOT escalate.
+	up2, fn2 := &fakeUpgrader{}, &fakeNotifier{}
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up2, spec, "briard-dummy:v0", fn2, func(string, ...any) {})
+	if len(fn2.alerts) != 0 {
+		t.Errorf("a successful upgrade must not escalate, got %+v", fn2.alerts)
 	}
 }
 
 // A node with no payload (witness / empty spec) ignores an upgrade directive.
 func TestApplyDirectiveUpgradeIgnoredWithoutTarget(t *testing.T) {
 	up := &fakeUpgrader{}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "x"}, up, model.ServiceSpec{}, "", func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "x"}, up, model.ServiceSpec{}, "", nil, func(string, ...any) {})
 	if up.called {
 		t.Error("must not upgrade when the node has no payload spec")
 	}

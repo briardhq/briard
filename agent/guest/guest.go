@@ -93,6 +93,13 @@ type Config struct {
 	// successful upgrade, keep this many most-recent snapshots per service and prune the
 	// rest. 0 = no GC (unbounded, the pre-V1.2b behaviour).
 	SnapshotRetention int
+	// RollbackTimeout bounds recovery (B.9). Rollback runs on a detached context (a
+	// tripped upgrade deadline must not cancel recovery — M3.2), so it was unbounded: a
+	// wedged guest hung recovery forever, silently. This caps it, so a stuck rollback
+	// returns a deadline error the caller can escalate (the notifier, V1.3) instead of
+	// hanging. Zero defaults; the detached context still means the upgrade deadline
+	// itself never shortens recovery.
+	RollbackTimeout time.Duration
 	// idFn generates the per-snapshot id; nil defaults to a timestamp.
 	idFn func() string
 }
@@ -117,6 +124,9 @@ func NewManager(ctl control, cfg Config) *Manager {
 	}
 	if cfg.idFn == nil {
 		cfg.idFn = func() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
+	}
+	if cfg.RollbackTimeout == 0 {
+		cfg.RollbackTimeout = 5 * time.Minute // B.9: bound recovery so a wedged guest can't hang it forever
 	}
 	return &Manager{ctl: ctl, cfg: cfg}
 }
@@ -299,7 +309,11 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 // rollbackPayload reverts {image + data} together to ref (§7.4), detached-context like
 // rollback: re-pin the old image, restore the data snapshot, re-raise the payload.
 func (m *Manager) rollbackPayload(ctx context.Context, spec model.ServiceSpec, ref SnapshotRef, cause error) error {
-	rb := context.WithoutCancel(ctx)
+	// Detached from the upgrade deadline (recovery must outlive it) but bounded by its
+	// own RollbackTimeout (B.9), so a wedged guest returns a deadline error to escalate
+	// rather than hanging recovery forever.
+	rb, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.cfg.RollbackTimeout)
+	defer cancel()
 	m.cfg.Logf("rollback %s: re-pin %s + restore %s", spec.Name, ref.Image, ref.Subvolume)
 	errs := []error{cause}
 	if err := m.ctl.PayloadPin(rb, ref.Image); err != nil { // revert code (image)
@@ -353,7 +367,10 @@ func (m *Manager) awaitReady(ctx context.Context, spec model.ServiceSpec) error 
 // context so a tripped upgrade deadline doesn't also cancel the recovery. Every step
 // is attempted; errors are joined onto cause so nothing is lost.
 func (m *Manager) rollback(ctx context.Context, spec model.ServiceSpec, ref SnapshotRef, cause error) error {
-	rb := context.WithoutCancel(ctx)
+	// Detached from the upgrade deadline but bounded by RollbackTimeout (B.9) -- see
+	// rollbackPayload.
+	rb, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.cfg.RollbackTimeout)
+	defer cancel()
 	m.cfg.Logf("rollback %s: switch back to %s + restore %s", spec.Name, ref.System, ref.Subvolume)
 	errs := []error{cause}
 	if err := m.ctl.SystemPin(rb, ref.System); err != nil { // re-pin old code (so a failover converges back)

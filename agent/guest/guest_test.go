@@ -25,6 +25,8 @@ type fakeControl struct {
 	restored                bool
 	pins                    []string // image refs passed to PayloadPin, in order
 	pinErr                  error
+	startErr                error // PayloadStart returns this (to trigger a rollback)
+	restoreHangs            bool  // Restore blocks until ctx expires (a wedged guest, B.9)
 	syspins                 []string // closures passed to SystemPin, in order
 	gcDir, gcPrefix         string
 	gcKeep                  int
@@ -35,7 +37,7 @@ type fakeControl struct {
 func (f *fakeControl) PayloadStart(_ context.Context, unit string) error {
 	f.started = append(f.started, unit)
 	f.ops = append(f.ops, "start")
-	return nil
+	return f.startErr
 }
 func (f *fakeControl) PayloadStop(_ context.Context, unit string) error {
 	f.stopped = append(f.stopped, unit)
@@ -66,9 +68,13 @@ func (f *fakeControl) Snapshot(_ context.Context, dataDir, dest string) error {
 	f.ops = append(f.ops, "snapshot")
 	return f.snapErr
 }
-func (f *fakeControl) Restore(_ context.Context, dataDir, src string) error {
+func (f *fakeControl) Restore(ctx context.Context, dataDir, src string) error {
 	f.restoreDir, f.restoreFrom, f.restored = dataDir, src, true
 	f.ops = append(f.ops, "restore")
+	if f.restoreHangs { // simulate a wedged guest: block until the (bounded) rollback ctx expires
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return nil
 }
 func (f *fakeControl) GCSnapshots(_ context.Context, dir, prefix string, keep int) error {
@@ -422,5 +428,25 @@ func TestUpgradePayloadPromoterRollbackAlwaysResumes(t *testing.T) {
 	}
 	if f.resumed != 1 {
 		t.Errorf("promoter must resume exactly once even on rollback, got %d", f.resumed)
+	}
+}
+
+// A wedged guest (restore never completes) must not hang recovery forever: RollbackTimeout
+// caps the detached rollback context, so UpgradePayload returns instead of blocking (B.9).
+func TestRollbackBoundedByTimeout(t *testing.T) {
+	f := &fakeControl{active: true, system: "/nix/store/old", startErr: errors.New("boom"), restoreHangs: true}
+	m := NewManager(f, Config{RollbackTimeout: 50 * time.Millisecond, idFn: func() string { return "ID" }})
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.UpgradePayload(context.Background(), haSpec, "img:v0", "img:v1")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected a rollback error from the wedged restore")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("UpgradePayload hung — the rollback is not bounded (B.9)")
 	}
 }

@@ -185,24 +185,24 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// Redundancy alerting (V1.3): a data node warns when it loses a replica connection
 	// while still serving. Ntfy if a topic URL is configured, else a log-only notifier
 	// (the standalone fallback). A witness / single-node cluster has no redundancy signal.
+	var n notify.Notifier
 	var alerter *redundancyAlerter
 	if cfg.Role != model.RoleWitness {
+		if cfg.NotifyURL != "" {
+			n = notify.Ntfy(cfg.NotifyURL)
+		} else {
+			n = notify.Log(logf)
+		}
 		if peers := len(cfg.Resource.Peers) - 1; peers > 0 {
-			var n notify.Notifier
-			if cfg.NotifyURL != "" {
-				n = notify.Ntfy(cfg.NotifyURL)
-			} else {
-				n = notify.Log(logf)
-			}
 			alerter = newRedundancyAlerter(n, cfg.Node, peers, logf)
 		}
 	}
-	return cfg.observe(ctx, client, mgr, alerter, logf)
+	return cfg.observe(ctx, client, mgr, alerter, n, logf)
 }
 
 // observe reads the node's status on a fixed cadence until ctx is cancelled. A
 // cancelled ctx is a clean shutdown, not an error.
-func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, logf func(string, ...any)) error {
+func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, logf func(string, ...any)) error {
 	var rep *reporter // report status up + apply directives down (V1.1d); nil = standalone
 	if cfg.ControllerURL != "" {
 		rep = newReporter(cfg.ControllerURL)
@@ -227,7 +227,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				logf("report to controller failed: %v", err) // transient: keep observing
 			} else {
 				for _, d := range directives {
-					applyDirective(ctx, d, up, cfg.Service, img, logf)
+					applyDirective(ctx, d, up, cfg.Service, img, n, logf)
 				}
 			}
 		}
