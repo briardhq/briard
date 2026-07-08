@@ -74,6 +74,18 @@ in
       default = cfg.dataDir;
       description = "Where dataDir is bind-mounted inside the container (dummy: same path; HA: /config).";
     };
+    stagedImages = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = [ ];
+      description = ''
+        Extra payload image tarballs pre-staged into local podman storage at boot
+        (V1.2/§7.7): warm-standby *upgrade targets* a rolling update can pin without a
+        pull on the failover path. Each is a dockerTools image derivation; being
+        referenced here bakes it into the disk closure. The serving image is unchanged
+        (converge/warm still decide what :serve points at) — these are just resident and
+        ready for `payload.pin`. Empty by default (the base image ships no upgrade target).
+      '';
+    };
   };
 
   config = {
@@ -198,6 +210,27 @@ in
           podman image exists ${cfg.image} || podman load -i ${cfg.imageFile}
           # Point the serve tag at the baked default; converge may re-point it (§7.7).
           podman tag ${cfg.image} ${serveImage}
+        '';
+      };
+    };
+
+    # Pre-stage upgrade-target images (V1.2/§7.7): a rolling update pins an image the
+    # data was written by, and converge/UpgradePayload only ever *select* (retag) —
+    # never build/pull — on the failover path. So the target must already be resident.
+    # This oneshot warms every briard.payload.stagedImages tarball into local podman
+    # storage at boot, the warm-standby that (in prod) a `podman pull` of the published
+    # digest does before the rollout. Idempotent; independent of which image serves.
+    systemd.services.briard-payload-stage = lib.mkIf (cfg.stagedImages != [ ]) {
+      description = "Pre-stage upgrade-target payload images into local podman storage (V1.2)";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "briard-payload-warm.service" ];
+      path = [ pkgs.podman ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkgs.writeShellScript "briard-payload-stage" ''
+          set -eu
+          ${lib.concatMapStringsSep "\n" (img: "podman load -i ${img}") cfg.stagedImages}
         '';
       };
     };

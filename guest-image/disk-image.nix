@@ -8,7 +8,12 @@
 # (the payload runs with BRIARD_BROKEN=1): its closure is baked in via
 # system.extraDependencies so `os.switch` can activate it offline, and its store
 # path is exposed as `.brokenSystem` for the managed-upgrade test to target.
-{ nixpkgs, pkgs, overlay }:
+#
+# stageImages (default none) bakes extra payload image tarballs into the disk and warms
+# them into podman at boot (briard.payload.stagedImages) — warm-standby upgrade targets a
+# rolling update can pin without a pull on the failover path (V1.2/§7.7). Used by the
+# fleet upgrade demo to pre-stage a v1 payload.
+{ nixpkgs, pkgs, overlay, stageImages ? [ ] }:
 let
   lib = nixpkgs.lib;
   briardAgent = pkgs.callPackage ../agent/package.nix { };
@@ -85,9 +90,13 @@ let
   brokenSystem = brokenSys.config.system.build.toplevel;
 
   # The good (running) generation, with the broken closure kept in its closure so it
-  # is present on the disk for an offline `os.switch` (no substituter in the guest).
+  # is present on the disk for an offline `os.switch` (no substituter in the guest), and
+  # any pre-staged upgrade-target payload images baked in + warmed at boot (V1.2).
   sys = mkGuest [
-    { system.extraDependencies = [ brokenSystem ]; }
+    {
+      system.extraDependencies = [ brokenSystem ];
+      briard.payload.stagedImages = stageImages;
+    }
   ];
 
   image = import "${nixpkgs}/nixos/lib/make-disk-image.nix" {

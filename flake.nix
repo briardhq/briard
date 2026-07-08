@@ -25,6 +25,42 @@
         guestDisk = tests.integration.guest-disk;
         qemu = pkgsX.qemu;
       };
+      # V1.2 fleet upgrade demo: a distinct "v1" payload image (a label makes it a
+      # different digest from the baked v0) + a guest disk that pre-stages it as a
+      # warm-standby target, and fleetArgsDemo builds the L1 fleet on that disk. The
+      # rollout CLI then pins v1 through the controller (deploy/fleet-spike/upgrade-demo.sh).
+      demoV1Image = pkgsX.dockerTools.buildImage {
+        name = "briard-dummy";
+        tag = "v1";
+        config = {
+          Cmd = [ "${pkgsX.dummy-service}/bin/dummy-service" ];
+          Labels."briard.version" = "1";
+        };
+      };
+      demoGuestDisk = import ./guest-image/disk-image.nix {
+        inherit nixpkgs;
+        pkgs = pkgsX;
+        overlay = self.overlays.default;
+        stageImages = [ demoV1Image ];
+      };
+      fleetArgsDemo = fleetArgs // { guestDisk = demoGuestDisk; };
+      # A minimal L0 host wrapping a fleet module (the default or the upgrade-demo
+      # variant) — proves the module composes into a real host + is the reference wiring.
+      mkFleetDemoHost = fleetModule: nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          fleetModule
+          { nixpkgs.overlays = [ self.overlays.default ]; }
+          ({ ... }: {
+            briard.fleet.enable = true;
+            # Shared netns => nodes reach the L0 controller on localhost (V1.1d demo).
+            briard.fleet.controllerUrl = "http://127.0.0.1:9099";
+            boot.loader.grub.enable = false;
+            fileSystems."/" = { device = "/dev/vda"; fsType = "ext4"; };
+            system.stateVersion = "26.05";
+          })
+        ];
+      };
       fleetNodes = import ./deploy/nodes.nix;
       # A single container's L1 system closure, built standalone (boot.isContainer)
       # so it can be validated by nspawn without a full L0 host.
@@ -88,7 +124,8 @@
       # (`nix build .#heavy`) kept off GitHub nightly. See that file / DESIGN §9.2.
       checks.x86_64-linux = tests.checks;
       haChecks.x86_64-linux = tests.haChecks;
-      integration = tests.integration;
+      # integration + the V1.2 demo guest disk (default disk with a v1 payload pre-staged).
+      integration = tests.integration // { guest-disk-upgrade-demo = demoGuestDisk; };
       heavy = tests.heavy;
 
       # V1.1a(iv): declarative L1 container fleet. `nixosModules.fleet` is imported by
@@ -98,23 +135,12 @@
       fleetContainers = builtins.listToAttrs (
         map (n: { name = n.name; value = mkFleetContainer n; }) fleetNodes.nodes
       );
-      # A minimal L0 host importing the fleet module -- proves the module composes
-      # into a real host config (and is the reference for how a workstation wires it).
-      nixosConfigurations.fleet-demo = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
-        modules = [
-          self.nixosModules.fleet
-          { nixpkgs.overlays = [ self.overlays.default ]; }
-          ({ ... }: {
-            briard.fleet.enable = true;
-            # Shared netns => nodes reach the L0 controller on localhost (V1.1d demo).
-            briard.fleet.controllerUrl = "http://127.0.0.1:9099";
-            boot.loader.grub.enable = false;
-            fileSystems."/" = { device = "/dev/vda"; fsType = "ext4"; };
-            system.stateVersion = "26.05";
-          })
-        ];
-      };
+      # A minimal L0 host importing the fleet module -- proves the module composes into
+      # a real host config (and is the reference for how a workstation wires it).
+      # fleet-demo-upgrade is the same host on a guest disk with a v1 payload pre-staged,
+      # so the V1.2 rolling-update demo can pin it end-to-end through the controller.
+      nixosConfigurations.fleet-demo = mkFleetDemoHost self.nixosModules.fleet;
+      nixosConfigurations.fleet-demo-upgrade = mkFleetDemoHost (import ./deploy/fleet.nix fleetArgsDemo);
 
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
