@@ -101,6 +101,7 @@
         });
         drbd-reactor = final.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = final.callPackage ./dummy-service/package.nix { };
+        tlsproxy = final.callPackage ./tlsproxy/package.nix { }; # V1.6a TLS terminator
         # HA as a digest-pinned upstream OCI image — the real payload (M1.1).
         home-assistant-image = final.callPackage ./guest-image/pkgs/home-assistant-image { };
       };

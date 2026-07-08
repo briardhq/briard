@@ -11,6 +11,7 @@
 let
   btrfsRoot = "/var/lib/briard"; # the DRBD btrfs volume mount
   snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume (§7.4)
+  tlsDir = "${btrfsRoot}/tls"; # cert/key on the DRBD volume (replicated, survive failover — V1.6a)
   # The code identity the data was written by, stored on the replicated volume so it
   # travels with the data (§7.7). Two forms, both read by a promoting node before it
   # serves (converge-at-promotion):
@@ -324,6 +325,28 @@ in
         ExecStart = "${pkgs.iproute2}/bin/ip addr add ${vip}/24 dev $VIP_DEV";
         ExecStartPost = "-${pkgs.iputils}/bin/arping -A -c 1 -I $VIP_DEV ${vip}";
         ExecStop = "${pkgs.iproute2}/bin/ip addr del ${vip}/24 dev $VIP_DEV";
+      };
+    };
+
+    # 4. tls — terminate HTTPS at the VIP and reverse-proxy to the payload (V1.6a). Woven
+    #    into the promoter chain via briard-vip (wantedBy + partOf), NOT the drbd-reactor
+    #    start-list — so it tracks the primary role (up on promote, down on demote) without
+    #    touching the reactor snippet, leaving the six DRBD mechanism tests untouched (same
+    #    trick as briard-converge). Cert/key live on the DRBD volume (${tlsDir}) so they
+    #    replicate + survive failover; the proxy hot-reloads them, so a renewal (V1.6b) is
+    #    gap-free. wantedBy (not requires) => a missing cert never fails the VIP: :443 just
+    #    doesn't answer until a cert exists, while :8080 keeps serving.
+    systemd.services.briard-tls = {
+      description = "Briard TLS terminator (HTTPS at the VIP -> payload)";
+      wantedBy = [ "briard-vip.service" ];
+      partOf = [ "briard-vip.service" ];
+      after = [ "briard-vip.service" "podman-briard-payload.service" ];
+      serviceConfig = {
+        ExecStart = "${pkgs.tlsproxy}/bin/tlsproxy"
+          + " -listen :443 -backend http://127.0.0.1:8080"
+          + " -cert ${tlsDir}/fullchain.pem -key ${tlsDir}/key.pem";
+        Restart = "on-failure";
+        RestartSec = 2;
       };
     };
 
