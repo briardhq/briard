@@ -11,11 +11,21 @@
 let
   btrfsRoot = "/var/lib/briard"; # the DRBD btrfs volume mount
   snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume (§7.4)
-  # The node's required *code* identity, stored on the replicated volume so it travels
-  # with the data (§7.7): the system closure store path the data's on-disk format was
-  # written by. A promoting node converges to it (or refuses) before serving. Empty /
-  # absent => no pin (the pre-V1.2 single-node path is unchanged).
+  # The code identity the data was written by, stored on the replicated volume so it
+  # travels with the data (§7.7). Two forms, both read by a promoting node before it
+  # serves (converge-at-promotion):
+  #   codeIdFile — the *system* closure store path (whole-VM OS; the rare, heavy case).
+  #   imagePinFile — the *payload* OCI image ref (the PRIMARY case: the payload is what
+  #     writes the service data, so its image is the data-format identity — §7.7's
+  #     "per-service OCI digest". Converging it is re-creating the container from the
+  #     pinned image, no OS switch; content-addressed, so it's node-independent).
+  # Empty/absent => no pin (the pre-V1.2 path is unchanged).
   codeIdFile = "${btrfsRoot}/.code-system";
+  imagePinFile = "${btrfsRoot}/.payload-image";
+  # The local tag the payload container actually runs. Warm-load points it at the baked
+  # default; converge re-points it at the data's pinned image (or refuses). So "which
+  # image serves" is a promotion-time decision, not baked into the unit.
+  serveImage = "briard-payload:serve";
   vip = "192.168.1.100"; # v0 fixed service VIP (baked, not a knob — AGENTS §3)
   # The VIP's *device* is agent-determined in prod (net.configure writes VIP_DEV
   # to vipEnvPath — DESIGN §3). This baked default is the fallback: the nixosTest
@@ -158,7 +168,7 @@ in
     virtualisation.oci-containers = {
       backend = "podman";
       containers.briard-payload = {
-        image = cfg.image;
+        image = serveImage; # not cfg.image: converge/warm decide which image :serve points at
         imageFile = cfg.imageFile;
         volumes = [ "${cfg.dataDir}:${cfg.mountPath}" ];
         extraOptions = [ "--network=host" ];
@@ -186,6 +196,8 @@ in
         ExecStart = pkgs.writeShellScript "briard-payload-warm" ''
           set -eu
           podman image exists ${cfg.image} || podman load -i ${cfg.imageFile}
+          # Point the serve tag at the baked default; converge may re-point it (§7.7).
+          podman tag ${cfg.image} ${serveImage}
         '';
       };
     };
@@ -202,28 +214,46 @@ in
     systemd.services.briard-converge = {
       description = "Converge code to the data's replicated code identity (DESIGN §7.7)";
       wantedBy = [ ];
-      after = [ "briard-data.service" ];
+      after = [ "briard-data.service" "briard-payload-warm.service" ];
       requires = [ "briard-data.service" ];
-      path = [ pkgs.nix pkgs.coreutils ];
+      path = [ pkgs.nix pkgs.coreutils pkgs.podman ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
         ExecStart = pkgs.writeShellScript "briard-converge" ''
           set -eu
+
+          # 1. Payload image (§7.7 per-service OCI digest) — the PRIMARY data-format
+          #    identity: the payload writes the service data, so a promoting node must
+          #    run the image the data was written by. Content-addressed, pre-staged on
+          #    every node by the warm-load, so this is a select (a local retag), never a
+          #    build/pull on the failover path. Re-point the serve tag, or refuse.
+          pin=$(cat ${imagePinFile} 2>/dev/null || true)
+          if [ -n "$pin" ]; then
+            if podman image exists "$pin"; then
+              podman tag "$pin" ${serveImage}
+            else
+              echo "briard-converge: pinned payload image $pin not staged; refusing to promote" >&2
+              exit 1 # fail-safe: defer rather than serve stale code against new-format data
+            fi
+          fi
+
+          # 2. System closure (§7.7 global subvol) — the rare, heavy OS case. Switch to
+          #    the pre-staged generation the data expects, or refuse. (The switch branch
+          #    needs a hostname-independent image, so it's exercised on the fleet/disk
+          #    tier, not the framework; the refuse branch is proven hermetically.)
           req=$(cat ${codeIdFile} 2>/dev/null || true)
           cur=$(readlink -f /run/current-system)
-          if [ -z "$req" ] || [ "$req" = "$cur" ]; then
-            exit 0 # no pin, or the running system already matches -> serve
+          if [ -n "$req" ] && [ "$req" != "$cur" ]; then
+            if [ -e "$req" ]; then
+              nix-env -p /nix/var/nix/profiles/system --set "$req"
+              "$req"/bin/switch-to-configuration switch
+            else
+              echo "briard-converge: required system $req is not staged; refusing to promote" >&2
+              exit 1
+            fi
           fi
-          if [ -e "$req" ]; then
-            # Bits are pre-staged (selector, never build/fetch on the failover path):
-            # switch to the already-realized generation the data expects, then serve.
-            nix-env -p /nix/var/nix/profiles/system --set "$req"
-            "$req"/bin/switch-to-configuration switch
-            exit 0
-          fi
-          echo "briard-converge: required system $req is not staged on this node; refusing to promote" >&2
-          exit 1 # fail-safe: defer rather than serve stale code against new-format data
+          exit 0 # code matches the data (or nothing pinned) -> serve
         '';
       };
     };
