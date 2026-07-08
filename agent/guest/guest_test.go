@@ -25,6 +25,8 @@ type fakeControl struct {
 	restored                bool
 	pins                    []string // image refs passed to PayloadPin, in order
 	pinErr                  error
+	gcDir, gcPrefix         string
+	gcKeep                  int
 	ops                     []string // ordered log of maintenance/lifecycle ops (for sequencing)
 	paused, resumed         int
 }
@@ -61,6 +63,11 @@ func (f *fakeControl) Snapshot(_ context.Context, dataDir, dest string) error {
 func (f *fakeControl) Restore(_ context.Context, dataDir, src string) error {
 	f.restoreDir, f.restoreFrom, f.restored = dataDir, src, true
 	f.ops = append(f.ops, "restore")
+	return nil
+}
+func (f *fakeControl) GCSnapshots(_ context.Context, dir, prefix string, keep int) error {
+	f.gcDir, f.gcPrefix, f.gcKeep = dir, prefix, keep
+	f.ops = append(f.ops, "gc")
 	return nil
 }
 func (f *fakeControl) ReactorPause(context.Context, string) error {
@@ -310,6 +317,35 @@ func TestUpgradeAbortsIfSnapshotFails(t *testing.T) {
 	}
 	if len(f.switches) != 0 {
 		t.Errorf("must not switch when snapshot failed, switches = %v", f.switches)
+	}
+}
+
+// A successful upgrade prunes old snapshots to the retention bound (V1.2b), passing the
+// service's snapshot dir/prefix and keep count.
+func TestUpgradeGCsSnapshotsWhenRetentionSet(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	m := NewManager(f, Config{HealthURL: srv.URL, gateInterval: time.Millisecond, SnapshotRetention: 3, idFn: func() string { return "ID" }})
+	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
+		t.Fatal(err)
+	}
+	if f.gcDir != "/data/.snapshots" || f.gcPrefix != "home-assistant-" || f.gcKeep != 3 {
+		t.Errorf("gc = dir=%q prefix=%q keep=%d, want /data/.snapshots home-assistant- 3", f.gcDir, f.gcPrefix, f.gcKeep)
+	}
+}
+
+// With retention 0 (default), no GC runs — the pre-V1.2b unbounded behaviour.
+func TestUpgradeNoGCWhenRetentionZero(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	m := newManager(f, srv.URL)
+	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range f.ops {
+		if op == "gc" {
+			t.Fatalf("must not GC when retention is 0, ops = %v", f.ops)
+		}
 	}
 }
 

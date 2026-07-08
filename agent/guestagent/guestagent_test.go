@@ -94,6 +94,30 @@ func TestConfigureNet(t *testing.T) {
 	}
 }
 
+// GCSnapshots keeps the newest N snapshots and btrfs-deletes the rest (oldest first).
+func TestDataGC(t *testing.T) {
+	f := &fakeExec{runFn: func(name string, args []string) ([]byte, error) {
+		if name == "ls" {
+			return []byte("dummy-3\ndummy-1\n.snapshots\ndummy-5\ndummy-2\ndummy-4\n"), nil
+		}
+		return nil, nil
+	}}
+	g := dial(t, f)
+	if err := g.GCSnapshots(context.Background(), "/s", "dummy-", 2); err != nil {
+		t.Fatal(err)
+	}
+	var deletes []string
+	for _, r := range f.runs {
+		if len(r) >= 3 && r[0] == "btrfs" && r[1] == "subvolume" && r[2] == "delete" {
+			deletes = append(deletes, r[3])
+		}
+	}
+	want := []string{"/s/dummy-1", "/s/dummy-2", "/s/dummy-3"} // keep newest 2 (dummy-4,5)
+	if !reflect.DeepEqual(deletes, want) {
+		t.Errorf("deleted %v, want %v (oldest three)", deletes, want)
+	}
+}
+
 // PayloadPin retags the serve image to the pinned ref (image must be staged) and
 // records the ref on the volume so a failover converges to it.
 func TestPayloadPin(t *testing.T) {

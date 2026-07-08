@@ -61,6 +61,7 @@ type control interface {
 	PayloadActive(ctx context.Context, unit string) (bool, error)
 	Snapshot(ctx context.Context, dataDir, dest string) error
 	Restore(ctx context.Context, dataDir, src string) error
+	GCSnapshots(ctx context.Context, dir, prefix string, keep int) error
 	SystemPath(ctx context.Context) (string, error)
 	Switch(ctx context.Context, closure string) error
 	PayloadPin(ctx context.Context, ref string) error
@@ -87,6 +88,10 @@ type Config struct {
 	ReactorSnippet string
 	// Logf, if set, receives one line per upgrade step (progress/observability).
 	Logf func(format string, args ...any)
+	// SnapshotRetention bounds accumulating pre-upgrade snapshots (V1.2b): after a
+	// successful upgrade, keep this many most-recent snapshots per service and prune the
+	// rest. 0 = no GC (unbounded, the pre-V1.2b behaviour).
+	SnapshotRetention int
 	// idFn generates the per-snapshot id; nil defaults to a timestamp.
 	idFn func() string
 }
@@ -174,6 +179,19 @@ func (m *Manager) Restore(ctx context.Context, ref SnapshotRef) error {
 	return m.ctl.Restore(ctx, ref.DataDir, ref.Subvolume)
 }
 
+// gcSnapshots prunes old pre-upgrade snapshots after a kept upgrade, to Config's
+// SnapshotRetention (V1.2b). No-op when retention is 0. Best-effort: a GC failure is
+// logged, not fatal -- the upgrade already succeeded, snapshots are only disk hygiene.
+func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
+	if m.cfg.SnapshotRetention <= 0 {
+		return
+	}
+	dir := path.Join(path.Dir(spec.DataDir), ".snapshots")
+	if err := m.ctl.GCSnapshots(ctx, dir, spec.Name+"-", m.cfg.SnapshotRetention); err != nil {
+		m.cfg.Logf("gc snapshots %s: %v (non-fatal)", spec.Name, err)
+	}
+}
+
 // Upgrade runs the single-node {code+data} upgrade with health-gated auto-rollback
 // (DESIGN §7.4): quiesce → snapshot → switch to target → start → health-gate; on any
 // failure, restore code and data *together* to the pre-upgrade point. target is the
@@ -220,6 +238,7 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 		return ref, m.rollback(ctx, spec, ref, e)
 	}
 	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
+	m.gcSnapshots(ctx, spec) // V1.2b: bound accumulated snapshots (best-effort)
 	return ref, nil
 }
 
@@ -263,6 +282,7 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 		return ref, m.rollbackPayload(ctx, spec, ref, e)
 	}
 	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
+	m.gcSnapshots(ctx, spec) // V1.2b: bound accumulated snapshots (best-effort)
 	return ref, nil
 }
 

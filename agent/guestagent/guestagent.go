@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -63,6 +64,7 @@ const (
 	verbPayloadActive = "payload.active" // systemctl is-active <unit> -> bool
 	verbDataSnapshot  = "data.snapshot"  // btrfs subvolume snapshot -r <DataDir> <dest>
 	verbDataRestore   = "data.restore"   // replace the live subvolume with a snapshot
+	verbDataGC        = "data.gc"        // prune old pre-upgrade snapshots (retention, V1.2b)
 	verbOSSystem      = "os.system"      // readlink -f /run/current-system -> closure store path
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
@@ -132,6 +134,13 @@ type systemRequest struct {
 // payloadPinRequest names the payload OCI image ref to pin (payload.pin).
 type payloadPinRequest struct {
 	Ref string `json:"ref"`
+}
+
+// gcRequest prunes old snapshots: keep the newest Keep matching Dir/Prefix* (data.gc).
+type gcRequest struct {
+	Dir    string `json:"dir"`
+	Prefix string `json:"prefix"`
+	Keep   int    `json:"keep"`
 }
 
 // reactorRequest names a drbd-reactor promoter snippet to pause/resume.
@@ -293,6 +302,12 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			return nil, run("btrfs", "subvolume", "snapshot", req.Path, req.DataDir)
+		case verbDataGC:
+			var req gcRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			return nil, gcSnapshots(ctx, x, req)
 		case verbOSSystem:
 			out, err := x.Run(ctx, "readlink", "-f", currentSystem)
 			if err != nil {
@@ -359,6 +374,32 @@ const reactorPath = "/etc/drbd-reactor.d/briard.toml"
 const vipEnvPath = "/run/briard/vip.env"
 
 func resPath(resource string) string { return filepath.Join("/etc/drbd.d", resource+".res") }
+
+// gcSnapshots deletes all but the newest Keep snapshots matching Dir/Prefix* -- the
+// retention bound for accumulating pre-upgrade data snapshots (V1.2b). Names are
+// <prefix><unixnano> (fixed width in this era), so a lexicographic sort is chronological.
+func gcSnapshots(ctx context.Context, x Executor, req gcRequest) error {
+	out, err := x.Run(ctx, "ls", "-1", req.Dir) // coreutils; entries as names
+	if err != nil {
+		return fmt.Errorf("data.gc list %s: %w: %s", req.Dir, err, bytes.TrimSpace(out))
+	}
+	var paths []string
+	for _, name := range strings.Fields(string(out)) {
+		if strings.HasPrefix(name, req.Prefix) {
+			paths = append(paths, req.Dir+"/"+name)
+		}
+	}
+	sort.Strings(paths)
+	if req.Keep < 0 || len(paths) <= req.Keep {
+		return nil
+	}
+	for _, victim := range paths[:len(paths)-req.Keep] { // oldest first
+		if o, e := x.Run(ctx, "btrfs", "subvolume", "delete", victim); e != nil {
+			return fmt.Errorf("data.gc delete %s: %w: %s", victim, e, bytes.TrimSpace(o))
+		}
+	}
+	return nil
+}
 
 func resourceReq(payload json.RawMessage) (resourceRequest, error) {
 	var req resourceRequest
@@ -444,6 +485,12 @@ func (g *Client) PayloadStart(ctx context.Context, unit string) error {
 // a failover converges to it. The image must be pre-staged.
 func (g *Client) PayloadPin(ctx context.Context, ref string) error {
 	return g.c.call(ctx, verbPayloadPin, payloadPinRequest{Ref: ref}, nil)
+}
+
+// GCSnapshots prunes old pre-upgrade snapshots under dir matching prefix*, keeping the
+// newest keep (V1.2b retention).
+func (g *Client) GCSnapshots(ctx context.Context, dir, prefix string, keep int) error {
+	return g.c.call(ctx, verbDataGC, gcRequest{Dir: dir, Prefix: prefix, Keep: keep}, nil)
 }
 
 // PayloadStop stops the payload's unit -- the quiesce step before a snapshot (§7.4).
