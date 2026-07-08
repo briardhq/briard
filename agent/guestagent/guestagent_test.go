@@ -129,6 +129,7 @@ func TestPayloadPin(t *testing.T) {
 	want := [][]string{
 		{"podman", "image", "exists", "briard-dummy:v1"},
 		{"podman", "tag", "briard-dummy:v1", "briard-payload:serve"},
+		{"sync", "-f", "/var/lib/briard/.payload-image"}, // flush so the pin replicates before a failover
 	}
 	if !reflect.DeepEqual(f.runs, want) {
 		t.Errorf("runs = %v, want %v", f.runs, want)

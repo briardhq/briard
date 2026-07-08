@@ -260,7 +260,16 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			// Record it on the replicated volume so a failover converges to the same image.
-			return nil, x.WriteFile(payloadPinPath, []byte(req.Ref+"\n"))
+			if err := x.WriteFile(payloadPinPath, []byte(req.Ref+"\n")); err != nil {
+				return nil, err
+			}
+			// Flush to the DRBD backing so the pin actually replicates to peers *before* a
+			// failover relies on it (protocol C acks a device write only once the peer has
+			// it). Without this, a crash within the btrfs writeback window loses the pin and
+			// a survivor converges to the stale/default image -- the §7.7 durability the
+			// hermetic tests only got by an explicit `sync`. sync -f targets just this fs.
+			_, err := x.Run(ctx, "sync", "-f", payloadPinPath)
+			return nil, err
 		case verbPayloadImage:
 			// The served identity is the replicated pin (§7.7), read from the guest so it's
 			// ground truth across a failover: a survivor that converged-at-promotion reports
