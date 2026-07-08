@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"briard.io/agent/drbd"
+	"briard.io/shared/api"
 )
 
 // fakeExec records writes/runs and returns canned output; stands in for the guest.
@@ -161,6 +162,50 @@ func TestPayloadImage(t *testing.T) {
 	f2 := &fakeExec{runFn: func(string, []string) ([]byte, error) { return nil, errors.New("No such file") }}
 	if got, err := dial(t, f2).PayloadImage(context.Background()); err != nil || got != "" {
 		t.Errorf("absent pin: got (%q,%v), want (\"\",nil)", got, err)
+	}
+}
+
+// Handshake negotiates the protocol: version + the advertised capability set, which the
+// host checks with Supports (B.8).
+func TestHandshake(t *testing.T) {
+	g := dial(t, &fakeExec{})
+	h, err := g.Handshake(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Version != api.GuestProtocol {
+		t.Errorf("version = %d, want %d", h.Version, api.GuestProtocol)
+	}
+	if g.ProtocolVersion() != api.GuestProtocol {
+		t.Errorf("ProtocolVersion = %d, want %d", g.ProtocolVersion(), api.GuestProtocol)
+	}
+	if !g.Supports(verbOSPin) {
+		t.Error("guest should advertise os.pin after the handshake")
+	}
+	if g.Supports("bogus.verb") {
+		t.Error("guest must not advertise a bogus verb")
+	}
+}
+
+// Before a handshake, Supports is optimistic (true) -- preserving the pre-B.8 "just try
+// the verb" behaviour for callers that don't negotiate.
+func TestSupportsBeforeHandshakeIsOptimistic(t *testing.T) {
+	if !(&Client{}).Supports("anything") {
+		t.Error("pre-handshake Supports must return true")
+	}
+}
+
+// The version gate refuses a guest newer than the host knows or older than it supports --
+// a safe deferral rather than driving a skewed guest (B.8).
+func TestCompatibleGuest(t *testing.T) {
+	if !compatibleGuest(api.GuestProtocol) {
+		t.Error("the current protocol must be compatible")
+	}
+	if compatibleGuest(api.GuestProtocol + 1) {
+		t.Error("a guest newer than the host must be refused")
+	}
+	if compatibleGuest(api.MinGuestProtocol - 1) {
+		t.Error("a guest older than the host's minimum must be refused")
 	}
 }
 

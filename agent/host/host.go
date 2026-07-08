@@ -138,11 +138,19 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		Promoter:  cfg.Promoter,
 	}
 	bringup, cancel := context.WithTimeout(ctx, cfg.BringUpBudget)
-	// Rename the guest to this node first: DRBD matches the running hostname against
-	// the `on <name>` stanzas, so create-md fails until the (baked "guest") image is
-	// renamed to cfg.Node. Then address the system/DRBD NIC (if any) -- DRBD
-	// binds/connects on it, so it must be up before drbd@<res>.target starts.
-	err = client.SetHostname(bringup, cfg.Node)
+	// Handshake first (B.8): learn the guest's protocol version + capabilities and refuse
+	// a guest this host can't drive, before sending any real verb -- a skewed guest (e.g.
+	// a survivor on a newer OS generation after a rolling update) is a safe deferral, not
+	// silent misbehaviour.
+	hello, err := client.Handshake(bringup)
+	if err == nil {
+		logf("guest protocol v%d, %d capabilities", hello.Version, len(hello.Capabilities))
+		// Rename the guest to this node first: DRBD matches the running hostname against
+		// the `on <name>` stanzas, so create-md fails until the (baked "guest") image is
+		// renamed to cfg.Node. Then address the system/DRBD NIC (if any) -- DRBD
+		// binds/connects on it, so it must be up before drbd@<res>.target starts.
+		err = client.SetHostname(bringup, cfg.Node)
+	}
 	if err == nil && cfg.SystemDev != "" {
 		err = client.ConfigureNet(bringup, cfg.SystemDev, cfg.SystemCIDR, cfg.VIPDev)
 	}

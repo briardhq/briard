@@ -2,6 +2,24 @@ package api
 
 import "briard.io/shared/model"
 
+// Host<->guest control protocol versioning (DESIGN §8.7, B.8). The host and guest agents
+// version this wire protocol so they can evolve on independent cadences and so the host
+// detects skew during a rolling update/failover -- a survivor's guest may run a newer OS
+// generation (thus a newer guest agent) than the host was built against. The host
+// handshakes on connect and refuses a guest whose protocol it can't speak: a safe
+// deferral (bring-up/upgrade fails -> rollback / no promotion) beats silent misbehaviour.
+const (
+	GuestProtocol    = 1 // the current host<->guest wire protocol version
+	MinGuestProtocol = 1 // the oldest guest protocol this host can still drive
+)
+
+// GuestHello is the guest's handshake reply: its protocol version plus the verbs it
+// supports (fine-grained capability negotiation on top of the coarse version gate).
+type GuestHello struct {
+	Version      int      `json:"version"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
 // EnrollRequest asks an overlay provider to admit this node to the tenant network.
 type EnrollRequest struct {
 	Tenant   string

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"briard.io/agent/drbd"
+	"briard.io/shared/api"
 	"briard.io/shared/model"
 )
 
@@ -95,7 +96,20 @@ const (
 const (
 	verbReactorPause  = "reactor.pause"  // systemctl stop drbd-reactor.service
 	verbReactorResume = "reactor.resume" // systemctl start drbd-reactor.service
+	verbHello         = "hello"          // protocol handshake: version + capabilities (B.8)
 )
+
+// guestCapabilities is the verb set the guest advertises in its handshake -- the honest
+// capability list a host negotiates against (Client.Supports). Keep in sync with the
+// dispatch switch; a verb absent here is invisible to a capability-checking host even if
+// the switch handles it. (A drift guard test asserts a representative subset is present.)
+var guestCapabilities = []string{
+	verbSetHostname, verbProvision, verbUp, verbReactor, verbStatus, verbNetConfigure,
+	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadPin, verbPayloadImage,
+	verbDataSnapshot, verbDataRestore, verbDataGC,
+	verbOSSystem, verbOSSwitch, verbOSPin,
+	verbReactorPause, verbReactorResume,
+}
 
 const (
 	// currentSystem resolves to the running system's closure store path (the code identity).
@@ -194,6 +208,10 @@ func dispatch(x Executor) dispatchFunc {
 			return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 		}
 		switch verb {
+		case verbHello:
+			// Report our protocol version + capabilities so the host can negotiate/refuse
+			// (B.8). No side effects; safe to call before anything else.
+			return api.GuestHello{Version: api.GuestProtocol, Capabilities: guestCapabilities}, nil
 		case verbSetHostname:
 			var req hostnameRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -471,11 +489,55 @@ func systemReq(payload json.RawMessage) (systemRequest, error) {
 
 // Client is the host end: typed calls to the guest agent over the channel.
 type Client struct {
-	c *conn
+	c       *conn
+	version int             // negotiated guest protocol version (0 until Handshake)
+	caps    map[string]bool // verbs the guest advertised (nil until Handshake)
 }
 
 // NewClient wraps a connection to the guest (virtio-serial in prod, net.Pipe in tests).
 func NewClient(rw io.ReadWriteCloser) *Client { return &Client{c: &conn{rw: rw}} }
+
+// Handshake negotiates the host<->guest protocol (B.8): it reads the guest's version +
+// capabilities and refuses a guest the host can't drive (version outside
+// [MinGuestProtocol, GuestProtocol]) -- a safe deferral, since bring-up/upgrade then
+// fails rather than the host sending verbs a skewed guest might misinterpret. On success
+// the version + capabilities are recorded (see ProtocolVersion / Supports). The host
+// should call this once, right after connecting (and after any reconnect).
+func (g *Client) Handshake(ctx context.Context) (api.GuestHello, error) {
+	var h api.GuestHello
+	if err := g.c.call(ctx, verbHello, nil, &h); err != nil {
+		return h, fmt.Errorf("guestagent: handshake: %w", err)
+	}
+	if !compatibleGuest(h.Version) {
+		return h, fmt.Errorf("guestagent: incompatible guest protocol v%d (host drives v%d..v%d)",
+			h.Version, api.MinGuestProtocol, api.GuestProtocol)
+	}
+	g.version = h.Version
+	g.caps = make(map[string]bool, len(h.Capabilities))
+	for _, c := range h.Capabilities {
+		g.caps[c] = true
+	}
+	return h, nil
+}
+
+// compatibleGuest reports whether the host can drive a guest speaking protocol v. Newer
+// than the host knows, or older than it still supports, is refused (B.8).
+func compatibleGuest(v int) bool {
+	return v >= api.MinGuestProtocol && v <= api.GuestProtocol
+}
+
+// Supports reports whether the guest advertised verb in its handshake. Before a handshake
+// (caps nil) it returns true -- optimistic, preserving the pre-B.8 "just try the verb"
+// behaviour for callers that don't negotiate.
+func (g *Client) Supports(verb string) bool {
+	if g.caps == nil {
+		return true
+	}
+	return g.caps[verb]
+}
+
+// ProtocolVersion is the negotiated guest protocol version (0 before a handshake).
+func (g *Client) ProtocolVersion() int { return g.version }
 
 // SetHostname renames the guest to this node's name so DRBD's `on <name>` matching
 // works (see verbSetHostname). Idempotent.
