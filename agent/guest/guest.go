@@ -66,6 +66,7 @@ type control interface {
 	Switch(ctx context.Context, closure string) error
 	SystemPin(ctx context.Context, closure string) error
 	PayloadPin(ctx context.Context, ref string) error
+	WriteCert(ctx context.Context, cert, key string) error
 	ReactorPause(ctx context.Context, snippet string) error
 	ReactorResume(ctx context.Context, snippet string) error
 }
@@ -152,6 +153,13 @@ func (m *Manager) Health(ctx context.Context, spec model.ServiceSpec) (Health, e
 }
 
 func (m *Manager) SystemPath(ctx context.Context) (string, error) { return m.ctl.SystemPath(ctx) }
+
+// WriteCert lands a renewed cert/key on the guest's DRBD volume (V1.6b): the terminator
+// hot-reloads it, so a cloud-scheduled renewal applies with no restart, and it replicates
+// so a failover serves the same cert.
+func (m *Manager) WriteCert(ctx context.Context, cert, key string) error {
+	return m.ctl.WriteCert(ctx, cert, key)
+}
 
 func (m *Manager) Switch(ctx context.Context, closure string) error {
 	return m.ctl.Switch(ctx, closure)

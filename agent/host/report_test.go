@@ -61,6 +61,8 @@ type fakeUpgrader struct {
 	spec           model.ServiceSpec
 	oldImg, newImg string
 	target         string // Upgrade's system closure (whole-OS)
+	certCert       string // WriteCert's cert PEM
+	certKey        string // WriteCert's key PEM
 	err            error
 	called         bool
 	sysCalled      bool
@@ -74,6 +76,11 @@ func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec,
 func (f *fakeUpgrader) Upgrade(_ context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error) {
 	f.sysCalled, f.spec, f.target = true, spec, target
 	return guest.SnapshotRef{}, f.err
+}
+
+func (f *fakeUpgrader) WriteCert(_ context.Context, cert, key string) error {
+	f.certCert, f.certKey = cert, key
+	return f.err
 }
 
 func TestApplyDirective(t *testing.T) {
@@ -141,6 +148,16 @@ func TestApplyDirectiveUpgradeEscalates(t *testing.T) {
 	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up2, spec, "briard-dummy:v0", fn2, func(string, ...any) {})
 	if len(fn2.alerts) != 0 {
 		t.Errorf("a successful upgrade must not escalate, got %+v", fn2.alerts)
+	}
+}
+
+// A cert directive (V1.6b) writes the pushed-down cert/key to the volume via the guest.
+func TestApplyDirectiveCert(t *testing.T) {
+	up := &fakeUpgrader{}
+	bundle, _ := json.Marshal(api.CertBundle{Name: "briard.test", Cert: "CERTPEM", Key: "KEYPEM"})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCert, Payload: string(bundle)}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, func(string, ...any) {})
+	if up.certCert != "CERTPEM" || up.certKey != "KEYPEM" {
+		t.Errorf("WriteCert got cert=%q key=%q, want the pushed bundle", up.certCert, up.certKey)
 	}
 }
 

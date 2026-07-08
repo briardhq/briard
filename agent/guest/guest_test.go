@@ -28,6 +28,7 @@ type fakeControl struct {
 	startErr                error // PayloadStart returns this (to trigger a rollback)
 	restoreHangs            bool  // Restore blocks until ctx expires (a wedged guest, B.9)
 	syspins                 []string // closures passed to SystemPin, in order
+	certs                   []string // cert|key pairs passed to WriteCert, in order
 	gcDir, gcPrefix         string
 	gcKeep                  int
 	ops                     []string // ordered log of maintenance/lifecycle ops (for sequencing)
@@ -61,6 +62,11 @@ func (f *fakeControl) PayloadPin(_ context.Context, ref string) error {
 func (f *fakeControl) SystemPin(_ context.Context, closure string) error {
 	f.syspins = append(f.syspins, closure)
 	f.ops = append(f.ops, "syspin")
+	return nil
+}
+func (f *fakeControl) WriteCert(_ context.Context, cert, key string) error {
+	f.certs = append(f.certs, cert+"|"+key)
+	f.ops = append(f.ops, "cert")
 	return nil
 }
 func (f *fakeControl) Snapshot(_ context.Context, dataDir, dest string) error {

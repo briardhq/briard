@@ -79,7 +79,20 @@ const (
 	DirectiveUpgradeSystem = "upgrade-system" // Payload = target system closure store path; the
 	//                              agent runs guest.Manager.Upgrade (whole-OS switch, health-gated,
 	//                              auto-rollback), pinning it so a failover converges (V1.2).
+	DirectiveCert = "cert" // Payload = a JSON CertBundle; the agent writes it to the DRBD volume
+	//                        where the TLS terminator hot-reloads it (V1.6b renewal, cloud-scheduled).
 )
+
+// CertBundle is a renewed cert + key the controller pushes down (JSON-encoded into a
+// DirectiveCert's Payload). The cloud/controller schedules + issues (it holds the DNS
+// token — [[cloud-issues-certs-not-node]]); the node just applies it to the replicated
+// volume. (Product refinement: the key should be node-generated via a CSR so it never
+// leaves home; v1's controller runs on L0 = home, so it may generate it here.)
+type CertBundle struct {
+	Name string `json:"name"`
+	Cert string `json:"cert"` // full chain PEM
+	Key  string `json:"key"`  // private key PEM
+}
 
 // The north-bound control seam (V1.1d). A node POSTs its status up and gets any
 // pending directives back in the same response -- poll-based + node-initiated, so it

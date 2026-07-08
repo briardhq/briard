@@ -270,6 +270,26 @@ func TestSystemPinRefusesUnstaged(t *testing.T) {
 	}
 }
 
+// WriteCert lands a renewed cert/key on the DRBD volume (key first, then cert, then
+// flush) -- so a torn write never leaves a mismatched pair the terminator would serve.
+func TestWriteCert(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.WriteCert(context.Background(), "CERTPEM\n", "KEYPEM\n"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"mkdir", "-p", "/var/lib/briard/tls"},
+		{"sync", "-f", "/var/lib/briard/tls/fullchain.pem"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+	if f.files["/var/lib/briard/tls/key.pem"] != "KEYPEM\n" || f.files["/var/lib/briard/tls/fullchain.pem"] != "CERTPEM\n" {
+		t.Errorf("cert/key not written: %v", f.files)
+	}
+}
+
 // SetHostname renames the guest so DRBD's `on <name>` matching works.
 func TestSetHostname(t *testing.T) {
 	f := &fakeExec{}

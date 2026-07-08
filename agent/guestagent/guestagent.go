@@ -85,6 +85,11 @@ const (
 	// codePinPath is the whole-OS analog (§7.7): the system closure a promoting peer must
 	// converge to, on the replicated volume. Pairs with the guest image's codeIdFile.
 	codePinPath = "/var/lib/briard/.code-system"
+	// TLS cert/key on the DRBD volume (V1.6): replicated, so a failover serves the same
+	// cert; the terminator hot-reloads them. Pairs with the guest image's tlsDir.
+	tlsDir      = "/var/lib/briard/tls"
+	tlsCertPath = tlsDir + "/fullchain.pem"
+	tlsKeyPath  = tlsDir + "/key.pem"
 )
 
 // Maintenance-mode verbs (M3.4): a planned upgrade must hold drbd-reactor's promoter
@@ -97,6 +102,7 @@ const (
 	verbReactorPause  = "reactor.pause"  // systemctl stop drbd-reactor.service
 	verbReactorResume = "reactor.resume" // systemctl start drbd-reactor.service
 	verbHello         = "hello"          // protocol handshake: version + capabilities (B.8)
+	verbCertWrite     = "cert.write"     // write a renewed cert/key to the DRBD volume (V1.6b)
 )
 
 // guestCapabilities is the verb set the guest advertises in its handshake -- the honest
@@ -109,6 +115,7 @@ var guestCapabilities = []string{
 	verbDataSnapshot, verbDataRestore, verbDataGC,
 	verbOSSystem, verbOSSwitch, verbOSPin,
 	verbReactorPause, verbReactorResume,
+	verbCertWrite,
 }
 
 const (
@@ -153,6 +160,12 @@ type systemRequest struct {
 // payloadPinRequest names the payload OCI image ref to pin (payload.pin).
 type payloadPinRequest struct {
 	Ref string `json:"ref"`
+}
+
+// certWriteRequest carries a renewed cert + key to land on the DRBD volume (cert.write).
+type certWriteRequest struct {
+	Cert string `json:"cert"`
+	Key  string `json:"key"`
 }
 
 // gcRequest prunes old snapshots: keep the newest Keep matching Dir/Prefix* (data.gc).
@@ -302,6 +315,26 @@ func dispatch(x Executor) dispatchFunc {
 				return "", nil
 			}
 			return strings.TrimSpace(string(out)), nil
+		case verbCertWrite:
+			var req certWriteRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			// Land the renewed cert/key on the DRBD volume (replicated). A torn write (cert
+			// updated, key not yet) is safe: the terminator's LoadX509KeyPair fails on a
+			// mismatched pair and keeps the last good cert until both land, then hot-reloads.
+			if err := run("mkdir", "-p", tlsDir); err != nil {
+				return nil, err
+			}
+			if err := x.WriteFile(tlsKeyPath, []byte(req.Key)); err != nil {
+				return nil, err
+			}
+			if err := x.WriteFile(tlsCertPath, []byte(req.Cert)); err != nil {
+				return nil, err
+			}
+			// Flush so the cert replicates before a failover relies on it (as payload.pin).
+			_, err := x.Run(ctx, "sync", "-f", tlsCertPath)
+			return nil, err
 		case verbPayloadStart:
 			req, err := unitReq(payload)
 			if err != nil {
@@ -601,6 +634,13 @@ func (g *Client) PayloadImage(ctx context.Context) (string, error) {
 	var image string
 	err := g.c.call(ctx, verbPayloadImage, nil, &image)
 	return image, err
+}
+
+// WriteCert lands a renewed cert/key on the DRBD volume (V1.6b), where the TLS terminator
+// hot-reloads it -- so a cloud-scheduled renewal is applied with no restart. Replicated +
+// synced, so a failover serves the same cert.
+func (g *Client) WriteCert(ctx context.Context, cert, key string) error {
+	return g.c.call(ctx, verbCertWrite, certWriteRequest{Cert: cert, Key: key}, nil)
 }
 
 // GCSnapshots prunes old pre-upgrade snapshots under dir matching prefix*, keeping the

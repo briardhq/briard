@@ -62,6 +62,7 @@ func (r *reporter) report(ctx context.Context, st api.NodeStatus) ([]api.Directi
 type upgrader interface {
 	UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error)
 	Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error)
+	WriteCert(ctx context.Context, cert, key string) error // V1.6b: apply a renewed cert to the vol
 }
 
 // applyDirective acts on a directive from the controller (V1.1d down-channel). The
@@ -109,6 +110,24 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			return
 		}
 		logf("directive upgrade-system applied: now running %s", d.Payload)
+	case api.DirectiveCert:
+		if up == nil || d.Payload == "" {
+			logf("directive kind=cert ignored (no payload/target on this node)")
+			return
+		}
+		var b api.CertBundle
+		if err := json.Unmarshal([]byte(d.Payload), &b); err != nil {
+			logf("directive cert: bad payload: %v", err)
+			return
+		}
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := up.WriteCert(cctx, b.Cert, b.Key); err != nil {
+			logf("directive cert (%s) failed: %v", b.Name, err)
+			escalate(ctx, n, b.Name, "cert renewal", b.Name, err)
+			return
+		}
+		logf("directive cert applied: renewed cert for %s written to the volume", b.Name)
 	default:
 		logf("directive kind=%q unhandled", d.Kind)
 	}
