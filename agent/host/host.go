@@ -21,6 +21,7 @@ import (
 	"briard.io/agent/drbd"
 	"briard.io/agent/guest"
 	"briard.io/agent/guestagent"
+	"briard.io/agent/notify"
 	"briard.io/agent/platform"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
@@ -74,6 +75,7 @@ type Config struct {
 	StatusEvery   time.Duration // observe cadence
 	BringUpBudget time.Duration // bounds the launch -> converge phase
 	ControllerURL string        // fleet controller base URL; "" -> don't report up (standalone)
+	NotifyURL     string        // alert endpoint (ntfy topic URL, V1.3); "" -> log-only notifier
 
 	// Payload upgrade (V1.2): what an `upgrade` directive acts on. Service names the
 	// payload + its data subvolume; ReactorSnippet enables promoter-coordinated quiesce
@@ -180,12 +182,27 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 			SnapshotRetention: cfg.SnapshotRetention,
 		})
 	}
-	return cfg.observe(ctx, client, mgr, logf)
+	// Redundancy alerting (V1.3): a data node warns when it loses a replica connection
+	// while still serving. Ntfy if a topic URL is configured, else a log-only notifier
+	// (the standalone fallback). A witness / single-node cluster has no redundancy signal.
+	var alerter *redundancyAlerter
+	if cfg.Role != model.RoleWitness {
+		if peers := len(cfg.Resource.Peers) - 1; peers > 0 {
+			var n notify.Notifier
+			if cfg.NotifyURL != "" {
+				n = notify.Ntfy(cfg.NotifyURL)
+			} else {
+				n = notify.Log(logf)
+			}
+			alerter = newRedundancyAlerter(n, cfg.Node, peers, logf)
+		}
+	}
+	return cfg.observe(ctx, client, mgr, alerter, logf)
 }
 
 // observe reads the node's status on a fixed cadence until ctx is cancelled. A
 // cancelled ctx is a clean shutdown, not an error.
-func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, logf func(string, ...any)) error {
+func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, logf func(string, ...any)) error {
 	var rep *reporter // report status up + apply directives down (V1.1d); nil = standalone
 	if cfg.ControllerURL != "" {
 		rep = newReporter(cfg.ControllerURL)
@@ -201,6 +218,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, logf 
 		st := cfg.snapshot(ctx, r, img, sys)
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image)
+		alerter.observe(ctx, st) // V1.3: edge-triggered redundancy warning (nil-safe on witness/single-node)
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			directives, err := rep.report(rctx, st)
