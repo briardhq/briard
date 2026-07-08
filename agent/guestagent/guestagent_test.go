@@ -209,6 +209,30 @@ func TestCompatibleGuest(t *testing.T) {
 	}
 }
 
+// The pin is ref-agnostic (§7.7): an immutable content digest works exactly like a
+// name:tag -- the verb passes it through to podman verbatim, so the registry-pull future
+// (pin by @sha256:digest) drops in with no agent change. v0's warm-standby uses local
+// image IDs; both are content-addressed identities.
+func TestPayloadPinAcceptsDigest(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	digest := "briard-dummy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if err := g.PayloadPin(context.Background(), digest); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"podman", "image", "exists", digest},
+		{"podman", "tag", digest, "briard-payload:serve"},
+		{"sync", "-f", "/var/lib/briard/.payload-image"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want the digest passed through verbatim %v", f.runs, want)
+	}
+	if got := f.files["/var/lib/briard/.payload-image"]; got != digest+"\n" {
+		t.Errorf("pin file = %q, want the digest %q", got, digest)
+	}
+}
+
 // SystemPin verifies the closure is staged, records it on the replicated volume, and
 // flushes -- so a promoting peer converges to the pinned OS (§7.7, whole-OS).
 func TestSystemPin(t *testing.T) {
