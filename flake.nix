@@ -44,6 +44,16 @@
         stageImages = [ demoV1Image ];
       };
       fleetArgsDemo = fleetArgs // { guestDisk = demoGuestDisk; };
+      # The whole-OS rolling-update demo: a guest disk that bakes a second, distinct system
+      # generation (running system + a marker) as a warm-standby upgrade target. Its store
+      # path is `.v1System`; `rollout -system <that>` pins it, the primary switches in place,
+      # and a failover converges a survivor to the same closure (converge-at-promotion, §7.7).
+      osDemoGuestDisk = import ./guest-image/disk-image.nix {
+        inherit nixpkgs;
+        pkgs = pkgsX;
+        overlay = self.overlays.default;
+        stageSystemModule = { environment.etc."briard-os-version".text = "v1\n"; };
+      };
       # A minimal L0 host wrapping a fleet module (the default or the upgrade-demo
       # variant) — proves the module composes into a real host + is the reference wiring.
       mkFleetDemoHost = fleetModule: nixpkgs.lib.nixosSystem {
@@ -124,8 +134,11 @@
       # (`nix build .#heavy`) kept off GitHub nightly. See that file / DESIGN §9.2.
       checks.x86_64-linux = tests.checks;
       haChecks.x86_64-linux = tests.haChecks;
-      # integration + the V1.2 demo guest disk (default disk with a v1 payload pre-staged).
-      integration = tests.integration // { guest-disk-upgrade-demo = demoGuestDisk; };
+      # integration + the V1.2 demo guest disks (payload v1 pre-staged; a v1 system staged).
+      integration = tests.integration // {
+        guest-disk-upgrade-demo = demoGuestDisk;
+        guest-disk-os-demo = osDemoGuestDisk;
+      };
       heavy = tests.heavy;
 
       # V1.1a(iv): declarative L1 container fleet. `nixosModules.fleet` is imported by
@@ -141,6 +154,7 @@
       # so the V1.2 rolling-update demo can pin it end-to-end through the controller.
       nixosConfigurations.fleet-demo = mkFleetDemoHost self.nixosModules.fleet;
       nixosConfigurations.fleet-demo-upgrade = mkFleetDemoHost (import ./deploy/fleet.nix fleetArgsDemo);
+      nixosConfigurations.fleet-demo-os-upgrade = mkFleetDemoHost (import ./deploy/fleet.nix (fleetArgs // { guestDisk = osDemoGuestDisk; }));
 
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,

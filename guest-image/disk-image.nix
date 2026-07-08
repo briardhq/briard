@@ -13,7 +13,13 @@
 # them into podman at boot (briard.payload.stagedImages) — warm-standby upgrade targets a
 # rolling update can pin without a pull on the failover path (V1.2/§7.7). Used by the
 # fleet upgrade demo to pre-stage a v1 payload.
-{ nixpkgs, pkgs, overlay, stageImages ? [ ] }:
+#
+# stageSystemModule (default null) bakes a *second, distinct* guest system generation into
+# the disk (the running system + this delta module) — a warm-standby whole-OS upgrade
+# target. Its store path is exposed as the `.v1System` passthru so the OS rolling-update
+# demo can pin it (`rollout -system`). Content-addressed => identical across the fleet, so
+# a survivor can switch to the primary's exact closure (converge-at-promotion, §7.7).
+{ nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null }:
 let
   lib = nixpkgs.lib;
   briardAgent = pkgs.callPackage ../agent/package.nix { };
@@ -89,12 +95,18 @@ let
   ];
   brokenSystem = brokenSys.config.system.build.toplevel;
 
-  # The good (running) generation, with the broken closure kept in its closure so it
-  # is present on the disk for an offline `os.switch` (no substituter in the guest), and
-  # any pre-staged upgrade-target payload images baked in + warmed at boot (V1.2).
+  # An optional distinct upgrade-target generation (the running system + a delta), staged
+  # for the whole-OS rolling-update demo. Content-addressed => identical fleet-wide.
+  v1System =
+    if stageSystemModule == null then null else (mkGuest [ stageSystemModule ]).config.system.build.toplevel;
+
+  # The good (running) generation, with the broken + any staged upgrade-target closures
+  # kept in its closure so they're present on the disk for an offline `os.switch` (no
+  # substituter in the guest), and any pre-staged upgrade-target payload images baked in +
+  # warmed at boot (V1.2).
   sys = mkGuest [
     {
-      system.extraDependencies = [ brokenSystem ];
+      system.extraDependencies = [ brokenSystem ] ++ lib.optional (v1System != null) v1System;
       briard.payload.stagedImages = stageImages;
     }
   ];
@@ -111,4 +123,4 @@ in
 # Surface the broken generation's store path alongside the image (a passthru attr on
 # the derivation, via //, so `${guestDisk}/nixos.qcow2` and `nix build` still work)
 # for the managed-upgrade test to pass as os.switch's target.
-image // { inherit brokenSystem; }
+image // { inherit brokenSystem; } // lib.optionalAttrs (v1System != null) { inherit v1System; }
