@@ -55,16 +55,23 @@ func TestReporterServerError(t *testing.T) {
 	}
 }
 
-// fakeUpgrader records the UpgradePayload call the upgrade directive drives.
+// fakeUpgrader records the upgrade call a directive drives.
 type fakeUpgrader struct {
 	spec           model.ServiceSpec
 	oldImg, newImg string
+	target         string // Upgrade's system closure (whole-OS)
 	err            error
 	called         bool
+	sysCalled      bool
 }
 
 func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error) {
 	f.called, f.spec, f.oldImg, f.newImg = true, spec, oldImage, newImage
+	return guest.SnapshotRef{}, f.err
+}
+
+func (f *fakeUpgrader) Upgrade(_ context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error) {
+	f.sysCalled, f.spec, f.target = true, spec, target
 	return guest.SnapshotRef{}, f.err
 }
 
@@ -104,6 +111,17 @@ func TestApplyDirectiveUpgradeBaselineIsCurrent(t *testing.T) {
 	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v2"}, up, spec, "briard-dummy:v1", func(string, ...any) {})
 	if up.oldImg != "briard-dummy:v1" || up.newImg != "briard-dummy:v2" {
 		t.Errorf("upgrade baseline = %q->%q, want the current v1->v2", up.oldImg, up.newImg)
+	}
+}
+
+// An upgrade-system directive drives Manager.Upgrade with the target system closure
+// (the whole-OS switch); Upgrade derives its own rollback point from the guest.
+func TestApplyDirectiveUpgradeSystem(t *testing.T) {
+	up := &fakeUpgrader{}
+	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/var/lib/briard/dummy"}
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", func(string, ...any) {})
+	if !up.sysCalled || up.target != "/nix/store/abc-nixos-system" || up.called {
+		t.Errorf("Upgrade call = %+v, want the OS switch to the target closure (not UpgradePayload)", up)
 	}
 }
 

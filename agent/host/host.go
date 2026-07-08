@@ -90,13 +90,15 @@ type statusReader interface {
 	Status(ctx context.Context, resource string) (model.QuorumState, error)
 }
 
-// guestReader is what the observe loop reads each cycle: quorum state + the payload
-// image the guest actually serves (the replicated pin). Reading the image from the guest
-// -- not tracking it in-memory -- is what makes it correct across a failover, where a
-// survivor converges to the pinned image without ever applying the upgrade directive.
+// guestReader is what the observe loop reads each cycle: quorum state, the payload image
+// the guest actually serves (the replicated pin), and the running system closure. Reading
+// image + system from the guest -- not tracking them in-memory -- is what makes them
+// correct across a failover, where a survivor converges to the pinned code without ever
+// applying the upgrade directive.
 type guestReader interface {
 	statusReader
 	PayloadImage(ctx context.Context) (string, error)
+	SystemPath(ctx context.Context) (string, error)
 }
 
 // Run boots the guest, drives bring-up to quorate primary (a witness just comes
@@ -183,12 +185,12 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, logf 
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
 	for {
-		// The served image is read from the guest each cycle (the replicated pin, or the
-		// baked default), so it's correct even on a survivor that converged-at-promotion.
-		// It's both the version reported up (rollout observability) and the upgrade
-		// baseline (the rollback target) passed to a directive.
+		// The served image + running system are read from the guest each cycle (the
+		// replicated pin / current-system), so they're correct even on a survivor that
+		// converged-at-promotion. The image is also the payload-upgrade baseline.
 		img := cfg.currentImage(ctx, r)
-		st := cfg.snapshot(ctx, r, img)
+		sys := cfg.currentSystem(ctx, r)
+		st := cfg.snapshot(ctx, r, img, sys)
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image)
 		if rep != nil {
@@ -215,8 +217,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, logf 
 // V1.1d will report up the shared/api seam). A failed Status read surfaces as a
 // non-quorate, unhealthy snapshot rather than a hard error -- the observe loop
 // must ride out transient control-channel hiccups.
-func (cfg Config) snapshot(ctx context.Context, r statusReader, served string) api.NodeStatus {
-	st := api.NodeStatus{NodeName: cfg.Node, Role: cfg.Role, Image: served}
+func (cfg Config) snapshot(ctx context.Context, r statusReader, served, system string) api.NodeStatus {
+	st := api.NodeStatus{NodeName: cfg.Node, Role: cfg.Role, Image: served, System: system}
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	qs, err := r.Status(rctx, cfg.Resource.Name)
@@ -247,6 +249,23 @@ func (cfg Config) currentImage(ctx context.Context, r guestReader) string {
 		return cfg.Service.Image // no pin set (yet), or a transient read hiccup
 	}
 	return pin
+}
+
+// currentSystem reports the NixOS system closure this node is running (readlink -f
+// /run/current-system, via the guest) -- ground truth for the whole-OS rollout, correct
+// across a failover (a converged survivor reports the switched-to closure). Empty for a
+// witness (no payload/upgrade) or on a read hiccup; the rollout just re-reads next cycle.
+func (cfg Config) currentSystem(ctx context.Context, r guestReader) string {
+	if cfg.Service.Name == "" {
+		return "" // witness / no payload
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sys, err := r.SystemPath(rctx)
+	if err != nil {
+		return ""
+	}
+	return sys
 }
 
 // probeHealth GETs the payload health endpoint; a 200 is healthy, anything else

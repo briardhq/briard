@@ -18,6 +18,8 @@ type fakeStatus struct {
 	err    error
 	image  string // PayloadImage return (the guest's pin)
 	imgErr error
+	system string // SystemPath return (running system closure)
+	sysErr error
 }
 
 func (f fakeStatus) Status(context.Context, string) (model.QuorumState, error) {
@@ -26,6 +28,10 @@ func (f fakeStatus) Status(context.Context, string) (model.QuorumState, error) {
 
 func (f fakeStatus) PayloadImage(context.Context) (string, error) {
 	return f.image, f.imgErr
+}
+
+func (f fakeStatus) SystemPath(context.Context) (string, error) {
+	return f.system, f.sysErr
 }
 
 func TestConfigFromEnv_DefaultsAndAnchor(t *testing.T) {
@@ -195,7 +201,7 @@ func TestSnapshot_HealthFollowsQuorumWhenNoURL(t *testing.T) {
 	cfg.Resource.Name = "r0"
 
 	qs := model.QuorumState{Primary: true, Quorate: true, Connected: 2}
-	st := cfg.snapshot(context.Background(), fakeStatus{qs: qs}, "briard-dummy:v1")
+	st := cfg.snapshot(context.Background(), fakeStatus{qs: qs}, "briard-dummy:v1", "/nix/store/sys")
 	if st.NodeName != "n1" || st.Role != model.RoleAnchor {
 		t.Errorf("identity not preserved: %+v", st)
 	}
@@ -207,6 +213,25 @@ func TestSnapshot_HealthFollowsQuorumWhenNoURL(t *testing.T) {
 	}
 	if st.Image != "briard-dummy:v1" {
 		t.Errorf("Image = %q, want the served image reported through the seam", st.Image)
+	}
+	if st.System != "/nix/store/sys" {
+		t.Errorf("System = %q, want the running system reported through the seam", st.System)
+	}
+}
+
+// currentSystem reports the guest's running closure, and "" for a witness or a read
+// error -- ground truth for the whole-OS rollout across a failover.
+func TestCurrentSystem(t *testing.T) {
+	cfg := Config{Service: model.ServiceSpec{Name: "dummy"}}
+	if got := cfg.currentSystem(context.Background(), fakeStatus{system: "/nix/store/v1"}); got != "/nix/store/v1" {
+		t.Errorf("currentSystem = %q, want the running /nix/store/v1", got)
+	}
+	if got := cfg.currentSystem(context.Background(), fakeStatus{sysErr: errors.New("down")}); got != "" {
+		t.Errorf("read error: currentSystem = %q, want empty", got)
+	}
+	witness := Config{Service: model.ServiceSpec{}}
+	if got := witness.currentSystem(context.Background(), fakeStatus{system: "/nix/store/v1"}); got != "" {
+		t.Errorf("witness currentSystem = %q, want empty", got)
 	}
 }
 
@@ -232,7 +257,7 @@ func TestCurrentImage(t *testing.T) {
 
 func TestSnapshot_StatusErrorIsUnhealthy(t *testing.T) {
 	cfg := Config{Node: "n1", Role: model.RoleAnchor}
-	st := cfg.snapshot(context.Background(), fakeStatus{err: errors.New("channel down")}, "")
+	st := cfg.snapshot(context.Background(), fakeStatus{err: errors.New("channel down")}, "", "")
 	if st.NodeName != "n1" {
 		t.Errorf("identity must survive a status error, got %+v", st)
 	}
@@ -250,7 +275,7 @@ func TestSnapshot_HealthURLProbedNotQuorum(t *testing.T) {
 	defer sick.Close()
 
 	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: sick.URL}
-	st := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}}, "")
+	st := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}}, "", "")
 	if !st.Quorum.Quorate {
 		t.Fatal("precondition: node is quorate")
 	}
@@ -263,7 +288,7 @@ func TestSnapshot_HealthURLProbedNotQuorum(t *testing.T) {
 	}))
 	defer ok.Close()
 	cfg.HealthURL = ok.URL
-	st = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: false}}, "")
+	st = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: false}}, "", "")
 	if !st.Healthy {
 		t.Error("200 from the payload must read healthy")
 	}

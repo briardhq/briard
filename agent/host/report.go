@@ -54,10 +54,13 @@ func (r *reporter) report(ctx context.Context, st api.NodeStatus) ([]api.Directi
 	return rr.Directives, nil
 }
 
-// upgrader is the slice of guest.Manager the upgrade directive drives -- narrow so the
-// dispatch is unit-testable without a live control channel.
+// upgrader is the slice of guest.Manager the upgrade directives drive -- narrow so the
+// dispatch is unit-testable without a live control channel. UpgradePayload is the payload
+// re-pin (§7.7 primary case); Upgrade is the whole-OS system-closure switch (the rarer,
+// heavier case). Both pin so a failover converges.
 type upgrader interface {
 	UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error)
+	Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error)
 }
 
 // applyDirective acts on a directive from the controller (V1.1d down-channel). The
@@ -88,6 +91,21 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			return
 		}
 		logf("directive upgrade applied: now serving %s", d.Payload)
+	case api.DirectiveUpgradeSystem:
+		if up == nil || spec.Name == "" || d.Payload == "" {
+			logf("directive kind=upgrade-system ignored (no target/upgrader on this node)")
+			return
+		}
+		// The whole-OS switch is heavier than a payload re-pin (activation, service
+		// restarts), so give it a longer bound.
+		uctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		defer cancel()
+		logf("directive kind=upgrade-system: switch to %s", d.Payload)
+		if _, err := up.Upgrade(uctx, spec, d.Payload); err != nil {
+			logf("directive upgrade-system failed (rolled back): %v", err)
+			return
+		}
+		logf("directive upgrade-system applied: now running %s", d.Payload)
 	default:
 		logf("directive kind=%q unhandled", d.Kind)
 	}

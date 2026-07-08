@@ -37,6 +37,11 @@ type NodeStatus struct {
 	// rolling update observable through the seam: the controller confirms convergence
 	// to the new image, not just a health blip. Empty on a witness (no payload).
 	Image string `json:"image,omitempty"`
+	// System is the NixOS system closure this node is currently running (V1.2, whole-OS
+	// rolling update): the store path of /run/current-system. Ground truth for the OS
+	// rollout -- the controller confirms the serving node switched to the target closure.
+	// Empty on a witness (or when unread).
+	System string `json:"system,omitempty"`
 }
 
 // Directive is an instruction the controller sends down (upgrade, config, role change).
@@ -53,6 +58,9 @@ const (
 	DirectiveUpgrade = "upgrade" // Payload = the new payload OCI image ref; the agent runs
 	//                              guest.Manager.UpgradePayload (health-gated, auto-rollback),
 	//                              which pins it so a failover converges (V1.2 rolling update).
+	DirectiveUpgradeSystem = "upgrade-system" // Payload = target system closure store path; the
+	//                              agent runs guest.Manager.Upgrade (whole-OS switch, health-gated,
+	//                              auto-rollback), pinning it so a failover converges (V1.2).
 )
 
 // The north-bound control seam (V1.1d). A node POSTs its status up and gets any
