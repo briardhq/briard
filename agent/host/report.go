@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"briard.io/agent/guest"
 	"briard.io/shared/api"
+	"briard.io/shared/model"
 )
 
 // reporter POSTs this node's NodeStatus up to the fleet controller and returns any
@@ -52,15 +54,37 @@ func (r *reporter) report(ctx context.Context, st api.NodeStatus) ([]api.Directi
 	return rr.Directives, nil
 }
 
-// applyDirective acts on a directive from the controller. V1.1d handles the cheap,
-// safe kinds that prove the down-channel; the switch is the extension point where
-// V1.2 adds "upgrade" (routed to guest.Manager). Unknown kinds are logged, not fatal.
-func applyDirective(d api.Directive, logf func(string, ...any)) {
+// upgrader is the slice of guest.Manager the upgrade directive drives -- narrow so the
+// dispatch is unit-testable without a live control channel.
+type upgrader interface {
+	UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error)
+}
+
+// applyDirective acts on a directive from the controller (V1.1d down-channel). The
+// `upgrade` directive (V1.2) drives guest.Manager.UpgradePayload -- health-gated with
+// auto-rollback, and it pins the image so a failover mid-window converges. Runs
+// synchronously in the observe loop: an upgrading node is legitimately "busy" and its
+// status stalls until it finishes (the controller then reads it degraded, which it is).
+// Unknown kinds are logged, not fatal.
+func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, logf func(string, ...any)) {
 	switch d.Kind {
 	case api.DirectiveNoop:
 		logf("directive kind=noop acked")
 	case api.DirectiveLog:
 		logf("directive kind=log payload=%q", d.Payload)
+	case api.DirectiveUpgrade:
+		if up == nil || spec.Name == "" || d.Payload == "" {
+			logf("directive kind=upgrade ignored (no payload/upgrader/target on this node)")
+			return
+		}
+		uctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		logf("directive kind=upgrade: payload %s -> %s", spec.Image, d.Payload)
+		if _, err := up.UpgradePayload(uctx, spec, spec.Image, d.Payload); err != nil {
+			logf("directive upgrade failed (rolled back): %v", err)
+		} else {
+			logf("directive upgrade applied: now serving %s", d.Payload)
+		}
 	default:
 		logf("directive kind=%q unhandled", d.Kind)
 	}

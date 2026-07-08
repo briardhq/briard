@@ -62,6 +62,14 @@ func ConfigFromEnv() Config {
 		StatusEvery:   durEnv("STATUS_EVERY", 10*time.Second),
 		BringUpBudget: durEnv("BRINGUP_BUDGET", 5*time.Minute),
 		ControllerURL: os.Getenv("CONTROLLER_URL"), // "" -> standalone, no north-bound report
+		// Payload upgrade target (V1.2); on a witness the payload fields stay empty.
+		Service: witnessOrSpec(role, model.ServiceSpec{
+			Name:    env("SERVICE_NAME", "dummy"),
+			Image:   env("SERVICE_IMAGE", "briard-dummy:v0"),
+			DataDir: env("SERVICE_DATADIR", "/var/lib/briard/dummy"),
+		}),
+		ReactorSnippet:    os.Getenv("REACTOR_SNIPPET"),
+		SnapshotRetention: atoi(os.Getenv("SNAPSHOT_RETENTION"), 0),
 	}
 	if role == model.RoleWitness {
 		cfg.Diskless = true // witness: no metadata, no promoter (M5.2c)
@@ -105,6 +113,14 @@ func witnessOr(role model.Role, w, d string) string {
 		return w
 	}
 	return d
+}
+
+// witnessOrSpec zeroes the payload spec on a witness (it runs no payload to upgrade).
+func witnessOrSpec(role model.Role, s model.ServiceSpec) model.ServiceSpec {
+	if role == model.RoleWitness {
+		return model.ServiceSpec{}
+	}
+	return s
 }
 
 func env(k, def string) string {

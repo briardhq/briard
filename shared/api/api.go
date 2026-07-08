@@ -44,8 +44,11 @@ type Directive struct {
 // Directive kinds the agent understands. V1.1d proves the down-channel with cheap,
 // safe directives; V1.2 adds "upgrade" (routed to guest.Manager).
 const (
-	DirectiveNoop = "noop" // acknowledge only -- proves the round-trip
-	DirectiveLog  = "log"  // agent logs Payload -- push a marker/instruction to a node
+	DirectiveNoop    = "noop"    // acknowledge only -- proves the round-trip
+	DirectiveLog     = "log"     // agent logs Payload -- push a marker/instruction to a node
+	DirectiveUpgrade = "upgrade" // Payload = the new payload OCI image ref; the agent runs
+	//                              guest.Manager.UpgradePayload (health-gated, auto-rollback),
+	//                              which pins it so a failover converges (V1.2 rolling update).
 )
 
 // The north-bound control seam (V1.1d). A node POSTs its status up and gets any

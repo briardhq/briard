@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"briard.io/agent/drbd"
+	"briard.io/agent/guest"
 	"briard.io/agent/guestagent"
 	"briard.io/agent/platform"
 	"briard.io/shared/api"
@@ -73,6 +74,14 @@ type Config struct {
 	StatusEvery   time.Duration // observe cadence
 	BringUpBudget time.Duration // bounds the launch -> converge phase
 	ControllerURL string        // fleet controller base URL; "" -> don't report up (standalone)
+
+	// Payload upgrade (V1.2): what an `upgrade` directive acts on. Service names the
+	// payload + its data subvolume; ReactorSnippet enables promoter-coordinated quiesce
+	// (M3.4); SnapshotRetention bounds pre-upgrade snapshots (V1.2b). Empty Service.Name
+	// -> the node doesn't drive upgrades (witness / no payload).
+	Service           model.ServiceSpec
+	ReactorSnippet    string
+	SnapshotRetention int
 }
 
 // statusReader is the slice of the guest client the observe loop needs -- kept
@@ -142,12 +151,22 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	}
 	logf("CONVERGED node=%s role=%s", cfg.Node, cfg.Role)
 
-	return cfg.observe(ctx, client, logf)
+	// A guest.Manager so an `upgrade` directive can drive a health-gated payload
+	// upgrade (V1.2). nil-safe: a witness / payload-less node just won't act on it.
+	var mgr *guest.Manager
+	if cfg.Service.Name != "" {
+		mgr = guest.NewManager(client, guest.Config{
+			HealthURL:         cfg.HealthURL,
+			ReactorSnippet:    cfg.ReactorSnippet,
+			SnapshotRetention: cfg.SnapshotRetention,
+		})
+	}
+	return cfg.observe(ctx, client, mgr, logf)
 }
 
 // observe reads the node's status on a fixed cadence until ctx is cancelled. A
 // cancelled ctx is a clean shutdown, not an error.
-func (cfg Config) observe(ctx context.Context, r statusReader, logf func(string, ...any)) error {
+func (cfg Config) observe(ctx context.Context, r statusReader, up upgrader, logf func(string, ...any)) error {
 	var rep *reporter // report status up + apply directives down (V1.1d); nil = standalone
 	if cfg.ControllerURL != "" {
 		rep = newReporter(cfg.ControllerURL)
@@ -166,7 +185,7 @@ func (cfg Config) observe(ctx context.Context, r statusReader, logf func(string,
 				logf("report to controller failed: %v", err) // transient: keep observing
 			} else {
 				for _, d := range directives {
-					applyDirective(d, logf)
+					applyDirective(ctx, d, up, cfg.Service, logf)
 				}
 			}
 		}

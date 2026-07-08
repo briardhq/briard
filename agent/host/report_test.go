@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"briard.io/agent/guest"
 	"briard.io/shared/api"
+	"briard.io/shared/model"
 )
 
 // The reporter POSTs a well-formed report to ReportPath and applies the directives
@@ -53,16 +55,50 @@ func TestReporterServerError(t *testing.T) {
 	}
 }
 
+// fakeUpgrader records the UpgradePayload call the upgrade directive drives.
+type fakeUpgrader struct {
+	spec           model.ServiceSpec
+	oldImg, newImg string
+	err            error
+	called         bool
+}
+
+func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error) {
+	f.called, f.spec, f.oldImg, f.newImg = true, spec, oldImage, newImage
+	return guest.SnapshotRef{}, f.err
+}
+
 func TestApplyDirective(t *testing.T) {
 	var logs []string
 	logf := func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
-	applyDirective(api.Directive{Kind: api.DirectiveLog, Payload: "x"}, logf)
-	applyDirective(api.Directive{Kind: api.DirectiveNoop}, logf)
-	applyDirective(api.Directive{Kind: "weird"}, logf)
+	spec := model.ServiceSpec{Name: "dummy", Image: "img:v0"}
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveLog, Payload: "x"}, nil, spec, logf)
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveNoop}, nil, spec, logf)
+	applyDirective(context.Background(), api.Directive{Kind: "weird"}, nil, spec, logf)
 	joined := strings.Join(logs, "\n")
 	for _, want := range []string{"kind=log payload=\"x\"", "kind=noop acked", `kind="weird" unhandled`} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("logs missing %q\ngot:\n%s", want, joined)
 		}
+	}
+}
+
+// An upgrade directive drives Manager.UpgradePayload with the node's spec + current
+// image as the baseline and the directive payload as the new image.
+func TestApplyDirectiveUpgrade(t *testing.T) {
+	up := &fakeUpgrader{}
+	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/var/lib/briard/dummy"}
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, func(string, ...any) {})
+	if !up.called || up.oldImg != "briard-dummy:v0" || up.newImg != "briard-dummy:v1" || up.spec.Name != "dummy" {
+		t.Errorf("UpgradePayload call = %+v (called=%v), want dummy v0->v1", up, up.called)
+	}
+}
+
+// A node with no payload (witness / empty spec) ignores an upgrade directive.
+func TestApplyDirectiveUpgradeIgnoredWithoutTarget(t *testing.T) {
+	up := &fakeUpgrader{}
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "x"}, up, model.ServiceSpec{}, func(string, ...any) {})
+	if up.called {
+		t.Error("must not upgrade when the node has no payload spec")
 	}
 }
