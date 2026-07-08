@@ -4,14 +4,20 @@
 # guest VM to serve the host over the virtio-serial channel (§8.7).
 #
 # vendorHash: regenerate on go.mod/go.sum changes (set to lib.fakeHash, build,
-# copy the reported "got:" hash). Not on a live build path yet -- the flake
-# doesn't wire the agent package, so nothing rebuilds this until it does.
-{ buildGoModule }:
+# copy the reported "got:" hash). vendorHash is module-wide, so it's unaffected by
+# build tags (the vendor dir carries every dep; tags only change what the binary links).
+#
+# tags: pass [ "guest" ] to build the guest-only binary (B.8) -- it excludes the host
+# subsystems (platform/QEMU launcher, net/http, crypto/tls), roughly halving the binary
+# and shedding the TLS CVE surface the guest never uses. The guest VM runs `agent
+# --guest`; the L1 host runs the untagged (full) binary.
+{ buildGoModule, tags ? [ ] }:
 buildGoModule {
-  pname = "briard-agent";
+  pname = "briard-agent" + (if tags == [ ] then "" else "-" + builtins.concatStringsSep "-" tags);
   version = "0.0.0";
   src = ../.;
   vendorHash = "sha256-y3RmvSGSujH3EuZrXM+b0ErDjLeU8dsqmtvf8/pTsMM=";
   subPackages = [ "agent/cmd/agent" ];
+  inherit tags;
   meta.description = "Briard host/guest agent";
 }

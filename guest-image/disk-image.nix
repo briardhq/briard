@@ -22,7 +22,9 @@
 { nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null }:
 let
   lib = nixpkgs.lib;
-  briardAgent = pkgs.callPackage ../agent/package.nix { };
+  # The guest VM only ever runs `agent --guest`, so build the trimmed guest-only binary
+  # (B.8): no host subsystems / net/http / TLS in the shipped guest closure.
+  briardAgent = pkgs.callPackage ../agent/package.nix { tags = [ "guest" ]; };
 
   # Common bootable-guest modules, shared by the good and broken generations so the
   # broken one is a minimal, honest delta (only the payload env differs).
