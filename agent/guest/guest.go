@@ -50,6 +50,7 @@ type SnapshotRef struct {
 	DataDir   string // the live subvolume this snapshot restores over
 	Subvolume string // the RO snapshot subvolume path in the guest
 	System    string // system closure store path at snapshot time (the code↔data pin)
+	Image     string // payload OCI image ref at snapshot time (the per-service pin, §7.7)
 }
 
 // control is the guest-side surface Manager drives — satisfied by *guestagent.Client
@@ -62,6 +63,7 @@ type control interface {
 	Restore(ctx context.Context, dataDir, src string) error
 	SystemPath(ctx context.Context) (string, error)
 	Switch(ctx context.Context, closure string) error
+	PayloadPin(ctx context.Context, ref string) error
 	ReactorPause(ctx context.Context, snippet string) error
 	ReactorResume(ctx context.Context, snippet string) error
 }
@@ -219,6 +221,70 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 	}
 	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
 	return ref, nil
+}
+
+// UpgradePayload runs the single-node *payload* upgrade (§7.7): the payload writes the
+// service data, so a payload version change is an OCI image re-pin, not an OS switch.
+// Same bracketing as Upgrade (maintenance → quiesce → snapshot → apply → start →
+// health-gate → auto-rollback), but the code half is `pin(newImage)` instead of
+// `switch(closure)`. Crucially the pin lands on the replicated volume, so a failover
+// mid-window safely converges to the same image (converge-at-promotion). newImage /
+// oldImage must be pre-staged on this node (warm-standby); the pin is a selector.
+func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (ref SnapshotRef, err error) {
+	m.cfg.Logf("upgrade %s -> %s: enter maintenance", spec.Name, newImage)
+	if e := m.enterMaintenance(ctx); e != nil {
+		return SnapshotRef{}, fmt.Errorf("enter maintenance: %w", e)
+	}
+	defer func() {
+		if e := m.exitMaintenance(ctx); e != nil {
+			err = errors.Join(err, fmt.Errorf("exit maintenance: %w", e))
+		}
+	}()
+
+	m.cfg.Logf("upgrade %s: quiesce", spec.Name)
+	if e := m.Stop(ctx, spec); e != nil {
+		return SnapshotRef{}, fmt.Errorf("quiesce: %w", e)
+	}
+	ref, e := m.Snapshot(ctx, spec)
+	if e != nil {
+		return SnapshotRef{}, fmt.Errorf("snapshot: %w", e)
+	}
+	ref.Image = oldImage // the rollback pin
+	m.cfg.Logf("upgrade %s: pin image %s (from %s)", spec.Name, newImage, oldImage)
+	if e := m.ctl.PayloadPin(ctx, newImage); e != nil {
+		return ref, m.rollbackPayload(ctx, spec, ref, fmt.Errorf("pin %s: %w", newImage, e))
+	}
+	m.cfg.Logf("upgrade %s: start + health-gate", spec.Name)
+	if e := m.Start(ctx, spec); e != nil {
+		return ref, m.rollbackPayload(ctx, spec, ref, fmt.Errorf("start: %w", e))
+	}
+	if e := m.awaitReady(ctx, spec); e != nil {
+		m.cfg.Logf("upgrade %s: health-gate tripped (%v) -> rollback", spec.Name, e)
+		return ref, m.rollbackPayload(ctx, spec, ref, e)
+	}
+	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
+	return ref, nil
+}
+
+// rollbackPayload reverts {image + data} together to ref (§7.4), detached-context like
+// rollback: re-pin the old image, restore the data snapshot, re-raise the payload.
+func (m *Manager) rollbackPayload(ctx context.Context, spec model.ServiceSpec, ref SnapshotRef, cause error) error {
+	rb := context.WithoutCancel(ctx)
+	m.cfg.Logf("rollback %s: re-pin %s + restore %s", spec.Name, ref.Image, ref.Subvolume)
+	errs := []error{cause}
+	if err := m.ctl.PayloadPin(rb, ref.Image); err != nil { // revert code (image)
+		errs = append(errs, fmt.Errorf("rollback pin: %w", err))
+	}
+	if err := m.Stop(rb, spec); err != nil {
+		errs = append(errs, fmt.Errorf("rollback stop: %w", err))
+	}
+	if err := m.Restore(rb, ref); err != nil { // revert data (per-subvolume)
+		errs = append(errs, fmt.Errorf("rollback restore: %w", err))
+	}
+	if err := m.Start(rb, spec); err != nil {
+		errs = append(errs, fmt.Errorf("rollback start: %w", err))
+	}
+	return fmt.Errorf("payload upgrade rolled back: %w", errors.Join(errs...))
 }
 
 // enterMaintenance holds the promoter for the payload's resource, if configured.

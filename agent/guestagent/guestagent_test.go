@@ -94,6 +94,26 @@ func TestConfigureNet(t *testing.T) {
 	}
 }
 
+// PayloadPin retags the serve image to the pinned ref (image must be staged) and
+// records the ref on the volume so a failover converges to it.
+func TestPayloadPin(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.PayloadPin(context.Background(), "briard-dummy:v1"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"podman", "image", "exists", "briard-dummy:v1"},
+		{"podman", "tag", "briard-dummy:v1", "briard-payload:serve"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+	if got := f.files["/var/lib/briard/.payload-image"]; got != "briard-dummy:v1\n" {
+		t.Errorf("pin file = %q, want briard-dummy:v1", got)
+	}
+}
+
 // SetHostname renames the guest so DRBD's `on <name>` matching works.
 func TestSetHostname(t *testing.T) {
 	f := &fakeExec{}

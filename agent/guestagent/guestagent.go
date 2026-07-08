@@ -65,6 +65,18 @@ const (
 	verbDataRestore   = "data.restore"   // replace the live subvolume with a snapshot
 	verbOSSystem      = "os.system"      // readlink -f /run/current-system -> closure store path
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
+	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
+)
+
+// Payload-image identity (§7.7 per-service OCI digest), the primary code↔data pin: the
+// payload writes the service data, so its image is the data-format identity. payload.pin
+// records the image on the replicated volume (so a failover converges to it) AND points
+// the serve tag at it (so this node runs it). Content-addressed => node-independent; the
+// image must be pre-staged (select, never pull on the hot path). Paths pair with the
+// guest image's `serveImage`/`imagePinFile` (guest-image/configuration.nix).
+const (
+	payloadServeTag = "briard-payload:serve"
+	payloadPinPath  = "/var/lib/briard/.payload-image"
 )
 
 // Maintenance-mode verbs (M3.4): a planned upgrade must hold drbd-reactor's promoter
@@ -115,6 +127,11 @@ type snapshotRequest struct {
 // systemRequest names a closure store path to switch the system to (os.switch).
 type systemRequest struct {
 	Path string `json:"path"`
+}
+
+// payloadPinRequest names the payload OCI image ref to pin (payload.pin).
+type payloadPinRequest struct {
+	Ref string `json:"ref"`
 }
 
 // reactorRequest names a drbd-reactor promoter snippet to pause/resume.
@@ -216,6 +233,24 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			return drbd.ParseStatus(out, req.Resource)
+		case verbPayloadPin:
+			var req payloadPinRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			if req.Ref == "" {
+				return nil, fmt.Errorf("payload.pin: empty image ref")
+			}
+			// The image must already be staged (warm-standby / pre-pull); pinning is a
+			// selector, never a pull on the failover path (§7.7).
+			if err := run("podman", "image", "exists", req.Ref); err != nil {
+				return nil, fmt.Errorf("payload.pin: image %s not staged: %w", req.Ref, err)
+			}
+			if err := run("podman", "tag", req.Ref, payloadServeTag); err != nil {
+				return nil, err
+			}
+			// Record it on the replicated volume so a failover converges to the same image.
+			return nil, x.WriteFile(payloadPinPath, []byte(req.Ref+"\n"))
 		case verbPayloadStart:
 			req, err := unitReq(payload)
 			if err != nil {
@@ -402,6 +437,13 @@ func (g *Client) Status(ctx context.Context, resource string) (model.QuorumState
 // PayloadStart starts the payload's systemd unit inside the guest.
 func (g *Client) PayloadStart(ctx context.Context, unit string) error {
 	return g.c.call(ctx, verbPayloadStart, unitRequest{Unit: unit}, nil)
+}
+
+// PayloadPin pins the payload OCI image ref (§7.7): records it on the replicated volume
+// and points the serve tag at it, so a subsequent (re)start of the payload runs it and
+// a failover converges to it. The image must be pre-staged.
+func (g *Client) PayloadPin(ctx context.Context, ref string) error {
+	return g.c.call(ctx, verbPayloadPin, payloadPinRequest{Ref: ref}, nil)
 }
 
 // PayloadStop stops the payload's unit -- the quiesce step before a snapshot (§7.4).

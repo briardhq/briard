@@ -23,6 +23,8 @@ type fakeControl struct {
 	snapErr                 error
 	restoreFrom, restoreDir string
 	restored                bool
+	pins                    []string // image refs passed to PayloadPin, in order
+	pinErr                  error
 	ops                     []string // ordered log of maintenance/lifecycle ops (for sequencing)
 	paused, resumed         int
 }
@@ -45,6 +47,11 @@ func (f *fakeControl) Switch(_ context.Context, closure string) error {
 	f.switches = append(f.switches, closure)
 	f.ops = append(f.ops, "switch")
 	return nil
+}
+func (f *fakeControl) PayloadPin(_ context.Context, ref string) error {
+	f.pins = append(f.pins, ref)
+	f.ops = append(f.ops, "pin")
+	return f.pinErr
 }
 func (f *fakeControl) Snapshot(_ context.Context, dataDir, dest string) error {
 	f.snapDataDir, f.snapTo = dataDir, dest
@@ -303,5 +310,69 @@ func TestUpgradeAbortsIfSnapshotFails(t *testing.T) {
 	}
 	if len(f.switches) != 0 {
 		t.Errorf("must not switch when snapshot failed, switches = %v", f.switches)
+	}
+}
+
+// A healthy payload upgrade re-pins the new image and keeps it (no rollback). The pin
+// is the code half (no OS switch); the pre-upgrade image is the rollback point.
+func TestUpgradePayloadSuccessKeepsNewImage(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true}
+	m := newManager(f, srv.URL)
+	ref, err := m.UpgradePayload(context.Background(), haSpec, "img:v0", "img:v1")
+	if err != nil {
+		t.Fatalf("UpgradePayload: %v", err)
+	}
+	if !reflect.DeepEqual(f.pins, []string{"img:v1"}) {
+		t.Errorf("pins = %v, want [img:v1] (no rollback)", f.pins)
+	}
+	if f.restored {
+		t.Error("success must not restore data")
+	}
+	if len(f.switches) != 0 {
+		t.Errorf("a payload upgrade must not switch the system, got %v", f.switches)
+	}
+	if ref.Image != "img:v0" {
+		t.Errorf("ref.Image = %q, want the pre-upgrade image", ref.Image)
+	}
+}
+
+// A broken payload upgrade trips the health-gate: re-pin the new image, never ready,
+// then revert {image + data} together — re-pin the old image AND restore the snapshot.
+func TestUpgradePayloadRollsBackOnHealthGate(t *testing.T) {
+	srv := codeServer(t, http.StatusServiceUnavailable) // never ready
+	f := &fakeControl{active: true}
+	m := newManager(f, srv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	ref, err := m.UpgradePayload(ctx, haSpec, "img:v0", "img:v1")
+	if err == nil {
+		t.Fatal("expected a rollback error")
+	}
+	if !reflect.DeepEqual(f.pins, []string{"img:v1", "img:v0"}) {
+		t.Errorf("pins = %v, want [v1, v0] (forward then revert)", f.pins)
+	}
+	if !f.restored || f.restoreFrom != ref.Subvolume {
+		t.Errorf("data not restored to ref subvolume (restored=%v from=%q)", f.restored, f.restoreFrom)
+	}
+}
+
+// Under promoter coordination, a broken payload upgrade rolls back {image + data} AND
+// still resumes the promoter — recovery must never leave the resource unmanaged.
+func TestUpgradePayloadPromoterRollbackAlwaysResumes(t *testing.T) {
+	srv := codeServer(t, http.StatusServiceUnavailable)
+	f := &fakeControl{active: true}
+	m := newPromoterManager(f, srv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := m.UpgradePayload(ctx, haSpec, "img:v0", "img:v1"); err == nil {
+		t.Fatal("expected a rollback error")
+	}
+	want := []string{"pause", "stop", "snapshot", "pin", "start", "pin", "stop", "restore", "start", "resume"}
+	if !reflect.DeepEqual(f.ops, want) {
+		t.Errorf("ops = %v, want %v", f.ops, want)
+	}
+	if f.resumed != 1 {
+		t.Errorf("promoter must resume exactly once even on rollback, got %d", f.resumed)
 	}
 }

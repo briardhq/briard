@@ -56,6 +56,7 @@ let
           pkgs.coreutils # readlink, for os.system
           pkgs.btrfs-progs # btrfs, for data.snapshot/restore
           pkgs.iproute2 # ip, for net.configure (the system/DRBD NIC)
+          pkgs.podman # podman, for payload.pin (retag the serve image — §7.7)
         ];
         serviceConfig = {
           ExecStart = "${briardAgent}/bin/agent --guest";
