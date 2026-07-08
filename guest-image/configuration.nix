@@ -11,6 +11,11 @@
 let
   btrfsRoot = "/var/lib/briard"; # the DRBD btrfs volume mount
   snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume (§7.4)
+  # The node's required *code* identity, stored on the replicated volume so it travels
+  # with the data (§7.7): the system closure store path the data's on-disk format was
+  # written by. A promoting node converges to it (or refuses) before serving. Empty /
+  # absent => no pin (the pre-V1.2 single-node path is unchanged).
+  codeIdFile = "${btrfsRoot}/.code-system";
   vip = "192.168.1.100"; # v0 fixed service VIP (baked, not a knob — AGENTS §3)
   # The VIP's *device* is agent-determined in prod (net.configure writes VIP_DEV
   # to vipEnvPath — DESIGN §3). This baked default is the fallback: the nixosTest
@@ -185,14 +190,54 @@ in
       };
     };
 
+    # Converge-at-promotion (§7.7): before the payload serves, reconcile this node's
+    # running code to the code identity the data carries (codeIdFile, replicated). The
+    # data is ground truth for "what code should run here" — same reconcile-from-DRBD
+    # pattern as the reactor reading role. Ordered after the volume mount (must read
+    # the file) and required by the payload, so on a mismatch the payload can't serve
+    # until this converges — or, if the required bits aren't staged, this REFUSES (exit
+    # non-zero) so the node defers instead of serving old code against new-format data.
+    # Empty/absent codeIdFile or an already-matching system => proceed (no-op) — the
+    # single-node/pre-V1.2 path is unchanged.
+    systemd.services.briard-converge = {
+      description = "Converge code to the data's replicated code identity (DESIGN §7.7)";
+      wantedBy = [ ];
+      after = [ "briard-data.service" ];
+      requires = [ "briard-data.service" ];
+      path = [ pkgs.nix pkgs.coreutils ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkgs.writeShellScript "briard-converge" ''
+          set -eu
+          req=$(cat ${codeIdFile} 2>/dev/null || true)
+          cur=$(readlink -f /run/current-system)
+          if [ -z "$req" ] || [ "$req" = "$cur" ]; then
+            exit 0 # no pin, or the running system already matches -> serve
+          fi
+          if [ -e "$req" ]; then
+            # Bits are pre-staged (selector, never build/fetch on the failover path):
+            # switch to the already-realized generation the data expects, then serve.
+            nix-env -p /nix/var/nix/profiles/system --set "$req"
+            "$req"/bin/switch-to-configuration switch
+            exit 0
+          fi
+          echo "briard-converge: required system $req is not staged on this node; refusing to promote" >&2
+          exit 1 # fail-safe: defer rather than serve stale code against new-format data
+        '';
+      };
+    };
+
     # Promoter-driven (runs only on the primary), but ordered after the warm-load so
     # a promotion can't race it into a cold load — on an already-warm survivor this
     # is instant, so it costs nothing at failover; on a node's first-ever boot it
-    # waits for the one load that has to happen sometime anyway.
+    # waits for the one load that has to happen sometime anyway. Also gated on
+    # briard-converge: the payload must not serve until the code matches the data (§7.7).
     systemd.services.podman-briard-payload = {
       wantedBy = lib.mkForce [ ];
-      after = [ "briard-payload-warm.service" ];
+      after = [ "briard-payload-warm.service" "briard-converge.service" ];
       wants = [ "briard-payload-warm.service" ];
+      requires = [ "briard-converge.service" ];
     };
 
     # 3. vip — claim the service address and gratuitous-ARP it so the L2 segment
