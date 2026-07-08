@@ -191,7 +191,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		if cfg.NotifyURL != "" {
 			n = notify.Ntfy(cfg.NotifyURL)
 		} else {
-			n = notify.Log(logf)
+			n = notify.Nop() // no endpoint: the fire() logf is the local trail, don't double-log
 		}
 		if peers := len(cfg.Resource.Peers) - 1; peers > 0 {
 			alerter = newRedundancyAlerter(n, cfg.Node, peers, logf)
