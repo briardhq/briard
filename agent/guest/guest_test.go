@@ -25,6 +25,7 @@ type fakeControl struct {
 	restored                bool
 	pins                    []string // image refs passed to PayloadPin, in order
 	pinErr                  error
+	syspins                 []string // closures passed to SystemPin, in order
 	gcDir, gcPrefix         string
 	gcKeep                  int
 	ops                     []string // ordered log of maintenance/lifecycle ops (for sequencing)
@@ -54,6 +55,11 @@ func (f *fakeControl) PayloadPin(_ context.Context, ref string) error {
 	f.pins = append(f.pins, ref)
 	f.ops = append(f.ops, "pin")
 	return f.pinErr
+}
+func (f *fakeControl) SystemPin(_ context.Context, closure string) error {
+	f.syspins = append(f.syspins, closure)
+	f.ops = append(f.ops, "syspin")
+	return nil
 }
 func (f *fakeControl) Snapshot(_ context.Context, dataDir, dest string) error {
 	f.snapDataDir, f.snapTo = dataDir, dest
@@ -276,9 +282,12 @@ func TestUpgradePromoterSuccessSequence(t *testing.T) {
 	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
 		t.Fatalf("Upgrade: %v", err)
 	}
-	want := []string{"pause", "stop", "snapshot", "switch", "start", "resume"}
+	want := []string{"pause", "stop", "snapshot", "syspin", "switch", "start", "resume"}
 	if !reflect.DeepEqual(f.ops, want) {
 		t.Errorf("ops = %v, want %v", f.ops, want)
+	}
+	if !reflect.DeepEqual(f.syspins, []string{"/nix/store/new"}) {
+		t.Errorf("syspins = %v, want [/nix/store/new] (the target pinned so a failover converges)", f.syspins)
 	}
 	if f.paused != 1 || f.resumed != 1 {
 		t.Errorf("pause/resume = %d/%d, want 1/1", f.paused, f.resumed)
@@ -296,7 +305,7 @@ func TestUpgradePromoterRollbackAlwaysResumes(t *testing.T) {
 	if _, err := m.Upgrade(ctx, haSpec, "/nix/store/new"); err == nil {
 		t.Fatal("expected a rollback error")
 	}
-	want := []string{"pause", "stop", "snapshot", "switch", "start", "switch", "stop", "restore", "start", "resume"}
+	want := []string{"pause", "stop", "snapshot", "syspin", "switch", "start", "syspin", "switch", "stop", "restore", "start", "resume"}
 	if !reflect.DeepEqual(f.ops, want) {
 		t.Errorf("ops = %v, want %v", f.ops, want)
 	}
@@ -305,6 +314,9 @@ func TestUpgradePromoterRollbackAlwaysResumes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new", "/nix/store/old"}) {
 		t.Errorf("switches = %v, want [new, old]", f.switches)
+	}
+	if !reflect.DeepEqual(f.syspins, []string{"/nix/store/new", "/nix/store/old"}) {
+		t.Errorf("syspins = %v, want [new, old] (rollback re-pins old so a failover converges back)", f.syspins)
 	}
 }
 

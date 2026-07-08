@@ -164,6 +164,43 @@ func TestPayloadImage(t *testing.T) {
 	}
 }
 
+// SystemPin verifies the closure is staged, records it on the replicated volume, and
+// flushes -- so a promoting peer converges to the pinned OS (§7.7, whole-OS).
+func TestSystemPin(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.SystemPin(context.Background(), "/nix/store/abc-nixos-system"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"test", "-e", "/nix/store/abc-nixos-system"},
+		{"sync", "-f", "/var/lib/briard/.code-system"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+	if got := f.files["/var/lib/briard/.code-system"]; got != "/nix/store/abc-nixos-system\n" {
+		t.Errorf("pin file = %q, want the closure path", got)
+	}
+}
+
+// An unstaged closure is refused (fail-safe): no pin is written, so a peer can't be told
+// to converge to a system it can't switch to on the failover path.
+func TestSystemPinRefusesUnstaged(t *testing.T) {
+	f := &fakeExec{runFn: func(name string, _ []string) ([]byte, error) {
+		if name == "test" {
+			return nil, errors.New("not found")
+		}
+		return nil, nil
+	}}
+	if err := dial(t, f).SystemPin(context.Background(), "/nix/store/missing"); err == nil {
+		t.Fatal("expected a refusal for an unstaged closure")
+	}
+	if _, ok := f.files["/var/lib/briard/.code-system"]; ok {
+		t.Error("must not write the pin when the closure is unstaged")
+	}
+}
+
 // SetHostname renames the guest so DRBD's `on <name>` matching works.
 func TestSetHostname(t *testing.T) {
 	f := &fakeExec{}

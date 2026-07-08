@@ -64,6 +64,7 @@ type control interface {
 	GCSnapshots(ctx context.Context, dir, prefix string, keep int) error
 	SystemPath(ctx context.Context) (string, error)
 	Switch(ctx context.Context, closure string) error
+	SystemPin(ctx context.Context, closure string) error
 	PayloadPin(ctx context.Context, ref string) error
 	ReactorPause(ctx context.Context, snippet string) error
 	ReactorResume(ctx context.Context, snippet string) error
@@ -225,6 +226,15 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 	if e != nil {
 		return SnapshotRef{}, fmt.Errorf("snapshot: %w", e)
 	}
+	// Pin the target system on the replicated volume first, so a failover mid-window
+	// converges the survivor to the *new* code (§7.7 -- the cluster-safety the single-node
+	// M3.2/M3.3 path lacked). Then switch this node locally. The pin verifies the closure
+	// is staged (never build/fetch on the failover path); a survivor switches to it or,
+	// if absent, refuses to promote (converge-at-promotion).
+	m.cfg.Logf("upgrade %s: pin system %s (from %s)", spec.Name, target, ref.System)
+	if e := m.ctl.SystemPin(ctx, target); e != nil {
+		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("pin system %s: %w", target, e))
+	}
 	m.cfg.Logf("upgrade %s: switch to target (from %s)", spec.Name, ref.System)
 	if e := m.Switch(ctx, target); e != nil {
 		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("switch to %s: %w", target, e))
@@ -346,6 +356,9 @@ func (m *Manager) rollback(ctx context.Context, spec model.ServiceSpec, ref Snap
 	rb := context.WithoutCancel(ctx)
 	m.cfg.Logf("rollback %s: switch back to %s + restore %s", spec.Name, ref.System, ref.Subvolume)
 	errs := []error{cause}
+	if err := m.ctl.SystemPin(rb, ref.System); err != nil { // re-pin old code (so a failover converges back)
+		errs = append(errs, fmt.Errorf("rollback pin: %w", err))
+	}
 	if err := m.Switch(rb, ref.System); err != nil { // revert code (whole-VM)
 		errs = append(errs, fmt.Errorf("rollback switch: %w", err))
 	}

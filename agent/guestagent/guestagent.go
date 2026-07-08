@@ -67,6 +67,7 @@ const (
 	verbDataGC        = "data.gc"        // prune old pre-upgrade snapshots (retention, V1.2b)
 	verbOSSystem      = "os.system"      // readlink -f /run/current-system -> closure store path
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
+	verbOSPin         = "os.pin"         // pin the system closure the data expects (§7.7, whole-OS)
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
 	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
 )
@@ -80,6 +81,9 @@ const (
 const (
 	payloadServeTag = "briard-payload:serve"
 	payloadPinPath  = "/var/lib/briard/.payload-image"
+	// codePinPath is the whole-OS analog (§7.7): the system closure a promoting peer must
+	// converge to, on the replicated volume. Pairs with the guest image's codeIdFile.
+	codePinPath = "/var/lib/briard/.code-system"
 )
 
 // Maintenance-mode verbs (M3.4): a planned upgrade must hold drbd-reactor's promoter
@@ -346,6 +350,26 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			return nil, run(req.Path+"/bin/switch-to-configuration", "switch")
+		case verbOSPin:
+			req, err := systemReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			if req.Path == "" {
+				return nil, fmt.Errorf("os.pin: empty system closure")
+			}
+			// The closure must already be staged (warm-standby); a promoting peer switches
+			// to it or refuses -- never build/substitute on the failover path (§7.7). Verify
+			// it's present before recording it as the target.
+			if err := run("test", "-e", req.Path); err != nil {
+				return nil, fmt.Errorf("os.pin: system %s not staged: %w", req.Path, err)
+			}
+			if err := x.WriteFile(codePinPath, []byte(req.Path+"\n")); err != nil {
+				return nil, err
+			}
+			// Flush so the pin replicates before a failover relies on it (as payload.pin).
+			_, err = x.Run(ctx, "sync", "-f", codePinPath)
+			return nil, err
 		case verbReactorPause:
 			// Pause the promoter by stopping the drbd-reactor daemon: stop-services-on-exit
 			// defaults false, so the promoted services + DRBD Primary stay up while it is
@@ -562,6 +586,14 @@ func (g *Client) SystemPath(ctx context.Context) (string, error) {
 // earlier closure (a roll-forward). The closure must already be in the store.
 func (g *Client) Switch(ctx context.Context, closure string) error {
 	return g.c.call(ctx, verbOSSwitch, systemRequest{Path: closure}, nil)
+}
+
+// SystemPin records the system closure a promoting peer must converge to -- the whole-OS
+// analog of PayloadPin (§7.7). It writes the closure to the replicated volume (synced,
+// after checking it's staged); the converge-at-promotion service reads it and switches to
+// it, or refuses if absent. This is what makes an OS upgrade cluster-safe, not single-node.
+func (g *Client) SystemPin(ctx context.Context, closure string) error {
+	return g.c.call(ctx, verbOSPin, systemRequest{Path: closure}, nil)
 }
 
 // ReactorPause suspends drbd-reactor's promoter for a snippet (maintenance mode):
