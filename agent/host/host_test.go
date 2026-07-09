@@ -8,8 +8,48 @@ import (
 	"testing"
 
 	"briard.io/agent/drbd"
+	"briard.io/agent/overlay"
+	"briard.io/shared/api"
 	"briard.io/shared/model"
 )
+
+// fakeOverlay is an overlay.OverlayProvider stand-in for the observe-loop wiring.
+type fakeOverlay struct {
+	health   overlay.Health
+	healthEr error
+}
+
+func (f fakeOverlay) EnrollNode(context.Context, api.EnrollRequest) (api.NodeIdentity, error) {
+	return api.NodeIdentity{}, nil
+}
+func (fakeOverlay) NodeName(context.Context) (string, error) { return "", nil }
+func (fakeOverlay) Up(context.Context) error                 { return nil }
+func (f fakeOverlay) Health(context.Context) (overlay.Health, error) {
+	return f.health, f.healthEr
+}
+func (fakeOverlay) Teardown(context.Context) error { return nil }
+
+func TestOverlayStatus_nilWhenUnconfigured(t *testing.T) {
+	if got := (Config{}).overlayStatus(context.Background()); got != nil {
+		t.Errorf("no overlay configured -> want nil, got %+v", got)
+	}
+}
+
+func TestOverlayStatus_mirrorsHealth(t *testing.T) {
+	cfg := Config{Overlay: fakeOverlay{health: overlay.Health{Up: true, Relayed: true, PeersUp: 2}}}
+	got := cfg.overlayStatus(context.Background())
+	if got == nil || !got.Up || !got.Relayed || got.PeersUp != 2 {
+		t.Errorf("overlayStatus = %+v, want Up+Relayed+PeersUp=2", got)
+	}
+}
+
+func TestOverlayStatus_downOnError(t *testing.T) {
+	cfg := Config{Overlay: fakeOverlay{healthEr: errors.New("daemon down")}}
+	got := cfg.overlayStatus(context.Background())
+	if got == nil || got.Up {
+		t.Errorf("read error -> want non-nil Up=false signal, got %+v", got)
+	}
+}
 
 // fakeStatus is a guestReader stand-in so snapshot()/currentImage() are testable without
 // a live control channel.

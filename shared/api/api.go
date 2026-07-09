@@ -60,6 +60,17 @@ type NodeStatus struct {
 	// rollout -- the controller confirms the serving node switched to the target closure.
 	// Empty on a witness (or when unread).
 	System string `json:"system,omitempty"`
+	// Overlay is this node's remote-reach state (V1.5). Nil when the node runs no
+	// overlay (standalone / LAN-only, the default) -- the overlay is off the failover
+	// critical path, so it reports as a signal, never a gate.
+	Overlay *OverlayStatus `json:"overlay,omitempty"`
+}
+
+// OverlayStatus is a node's remote-reach health, mirrored from overlay.Health (V1.5).
+type OverlayStatus struct {
+	Up      bool `json:"up"`
+	Relayed bool `json:"relayed,omitempty"` // peer connectivity is via relay, not direct
+	PeersUp int  `json:"peers_up,omitempty"`
 }
 
 // Directive is an instruction the controller sends down (upgrade, config, role change).

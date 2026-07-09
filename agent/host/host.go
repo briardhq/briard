@@ -22,6 +22,7 @@ import (
 	"briard.io/agent/guest"
 	"briard.io/agent/guestagent"
 	"briard.io/agent/notify"
+	"briard.io/agent/overlay"
 	"briard.io/agent/platform"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
@@ -84,6 +85,13 @@ type Config struct {
 	Service           model.ServiceSpec
 	ReactorSnippet    string
 	SnapshotRetention int
+
+	// Overlay remote-reach (V1.5); nil = LAN-only/standalone (the default). The agent
+	// brings it up *after* the guest converges -- it's parallel to the failover path, so
+	// a failure warns but never fails bring-up -- and reports its health through
+	// NodeStatus.Overlay. Enrollment is coordinator-mediated: the setup key lives in the
+	// provider's own config, minted by the controller (the node never holds the token).
+	Overlay overlay.OverlayProvider
 }
 
 // statusReader is the DRBD/quorum slice of the guest client the snapshot needs -- kept
@@ -172,6 +180,18 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	}
 	logf("CONVERGED node=%s role=%s", cfg.Node, cfg.Role)
 
+	// Remote reach (V1.5): bring the overlay up after convergence. It's off the
+	// failover-critical path, so a failure warns but never fails bring-up -- LAN
+	// operation is unaffected. Enrollment is idempotent (netbird `up` on an already-
+	// enrolled node just reconnects).
+	if cfg.Overlay != nil {
+		if id, err := cfg.Overlay.EnrollNode(ctx, api.EnrollRequest{NodeName: cfg.Node}); err != nil {
+			logf("overlay bring-up failed (non-fatal): %v", err)
+		} else {
+			logf("overlay up: name=%s addr=%s", id.Name, id.Address)
+		}
+	}
+
 	// A guest.Manager so an `upgrade` directive can drive a health-gated payload
 	// upgrade (V1.2). nil-safe: a witness / payload-less node just won't act on it.
 	var mgr *guest.Manager
@@ -216,6 +236,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		img := cfg.currentImage(ctx, r)
 		sys := cfg.currentSystem(ctx, r)
 		st := cfg.snapshot(ctx, r, img, sys)
+		st.Overlay = cfg.overlayStatus(ctx) // V1.5: remote-reach signal (nil when no overlay)
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image)
 		alerter.observe(ctx, st) // V1.3: edge-triggered redundancy warning (nil-safe on witness/single-node)
@@ -237,6 +258,23 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		case <-t.C:
 		}
 	}
+}
+
+// overlayStatus reads the overlay's health for the status snapshot. Nil when no
+// overlay is configured; on a read error it reports Up=false (a signal) rather
+// than nil -- a transient overlay hiccup must not break the observe loop, since
+// the overlay is off the failover-critical path.
+func (cfg Config) overlayStatus(ctx context.Context) *api.OverlayStatus {
+	if cfg.Overlay == nil {
+		return nil
+	}
+	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	h, err := cfg.Overlay.Health(hctx)
+	if err != nil {
+		return &api.OverlayStatus{Up: false}
+	}
+	return &api.OverlayStatus{Up: h.Up, Relayed: h.Relayed, PeersUp: h.PeersUp}
 }
 
 // snapshot reads the node's current state into an api.NodeStatus (the payload
