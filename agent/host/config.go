@@ -62,7 +62,7 @@ func ConfigFromEnv() Config {
 		StatusEvery:   durEnv("STATUS_EVERY", 10*time.Second),
 		BringUpBudget: durEnv("BRINGUP_BUDGET", 5*time.Minute),
 		ControllerURL: os.Getenv("CONTROLLER_URL"), // "" -> standalone, no north-bound report
-		NotifyURL:     os.Getenv("NOTIFY_URL"),    // ntfy topic URL for alerts (V1.3); "" -> log-only
+		NotifyURL:     os.Getenv("NOTIFY_URL"),     // ntfy topic URL for alerts (V1.3); "" -> log-only
 		// Payload upgrade target (V1.2); on a witness the payload fields stay empty.
 		// Name defaults to the guest's fixed payload unit slug (podman-briard-payload
 		// .service): configuration.nix keeps the unit name payload-agnostic (dummy or

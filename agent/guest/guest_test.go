@@ -25,8 +25,8 @@ type fakeControl struct {
 	restored                bool
 	pins                    []string // image refs passed to PayloadPin, in order
 	pinErr                  error
-	startErr                error // PayloadStart returns this (to trigger a rollback)
-	restoreHangs            bool  // Restore blocks until ctx expires (a wedged guest, B.9)
+	startErr                error    // PayloadStart returns this (to trigger a rollback)
+	restoreHangs            bool     // Restore blocks until ctx expires (a wedged guest, B.9)
 	syspins                 []string // closures passed to SystemPin, in order
 	certs                   []string // cert|key pairs passed to WriteCert, in order
 	gcDir, gcPrefix         string
