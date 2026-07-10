@@ -64,6 +64,34 @@ type NodeStatus struct {
 	// overlay (standalone / LAN-only, the default) -- the overlay is off the failover
 	// critical path, so it reports as a signal, never a gate.
 	Overlay *OverlayStatus `json:"overlay,omitempty"`
+	// Resources is the node's appliance + agent resource telemetry (V1.7b): the numeric
+	// input to the soak's *trend* oracle. Nil until first measured; best-effort per field.
+	Resources *NodeResources `json:"resources,omitempty"`
+}
+
+// NodeResources is the resource telemetry a node reports up each observe cycle (V1.7b) --
+// the numeric input to the soak's *trend* oracle (V1.md §5): a leak or unbounded growth
+// shows as a rising post-warmup slope or a crossed ceiling across a run, on a build aged
+// this way. Product-honest beyond the soak: a managed service wants appliance disk/mem
+// health regardless. It is a *signal*, never a gate -- every field is best-effort (0 means
+// unread this cycle, never a hard failure of the observe loop). Distinct from
+// NodeStatus.Image, which identifies the payload, not its footprint.
+//
+// Two scopes in one struct: the Agent* fields are the host-side product daemon's own
+// footprint (measured in-process via /proc/self on every node, witness included -- the "does
+// the agent leak over days" surface); the rest are the appliance (guest), read via the
+// sys.resources verb (zero on a witness / payload-less node, which has no payload or volume).
+type NodeResources struct {
+	AgentRSSKB int64 `json:"agent_rss_kb,omitempty"` // host agent (product daemon) resident set
+	AgentFDs   int   `json:"agent_fds,omitempty"`    // host agent open file descriptors
+
+	PayloadRSSKB  int64   `json:"payload_rss_kb,omitempty"`  // payload container resident set
+	PayloadFDs    int     `json:"payload_fds,omitempty"`     // payload open fds (leaks earlier than RSS)
+	Load1         float64 `json:"load1,omitempty"`           // 1-min load average = cpu-at-rest
+	VolumeUsedKB  int64   `json:"volume_used_kb,omitempty"`  // used space on the DRBD data volume
+	SnapshotCount int     `json:"snapshot_count,omitempty"`  // btrfs snapshots on the volume (V1.2 GC)
+	LogSizeKB     int64   `json:"log_size_kb,omitempty"`     // systemd journal on-disk size
+	PodmanStoreKB int64   `json:"podman_store_kb,omitempty"` // container/code store size
 }
 
 // OverlayStatus is a node's remote-reach health, mirrored from overlay.Health (V1.5).

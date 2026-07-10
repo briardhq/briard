@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -103,6 +104,7 @@ const (
 	verbReactorResume = "reactor.resume" // systemctl start drbd-reactor.service
 	verbHello         = "hello"          // protocol handshake: version + capabilities (B.8)
 	verbCertWrite     = "cert.write"     // write a renewed cert/key to the DRBD volume (V1.6b)
+	verbResources     = "sys.resources"  // read appliance resource telemetry (V1.7b, soak trends)
 )
 
 // guestCapabilities is the verb set the guest advertises in its handshake -- the honest
@@ -116,6 +118,7 @@ var guestCapabilities = []string{
 	verbOSSystem, verbOSSwitch, verbOSPin,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
+	verbResources,
 }
 
 const (
@@ -123,6 +126,11 @@ const (
 	currentSystem = "/run/current-system"
 	// systemProfile is the profile os.switch repoints to roll the whole-VM generation.
 	systemProfile = "/nix/var/nix/profiles/system"
+	// journalDir + containerStore are the appliance growth surfaces the resource telemetry
+	// measures (V1.7b): the systemd journal and the podman code/layer store. Both are the
+	// unmanaged-growth suspects the soak's disk trend names (V1.md §5).
+	journalDir     = "/var/log/journal"
+	containerStore = "/var/lib/containers"
 )
 
 // ProvisionRequest carries the host-rendered configs (drbd.Resource.Config and
@@ -194,6 +202,14 @@ type netConfigureRequest struct {
 // hostnameRequest carries this node's name (sys.hostname).
 type hostnameRequest struct {
 	Name string `json:"name"`
+}
+
+// resourcesRequest is what the host must tell the guest to measure the appliance (V1.7b):
+// the payload's systemd unit (for its pid -> RSS/fds) and the data volume (for used space +
+// snapshot count). Both empty on a witness -> only the volume-independent metrics come back.
+type resourcesRequest struct {
+	Unit    string `json:"unit,omitempty"`     // payload unit, e.g. podman-home-assistant.service
+	DataDir string `json:"data_dir,omitempty"` // the DRBD data volume mount
 }
 
 // Executor runs commands and writes files inside the guest. The real impl shells
@@ -421,6 +437,15 @@ func dispatch(x Executor) dispatchFunc {
 			// Flush so the pin replicates before a failover relies on it (as payload.pin).
 			_, err = x.Run(ctx, "sync", "-f", codePinPath)
 			return nil, err
+		case verbResources:
+			var req resourcesRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			// Best-effort: telemetry is a signal, never a gate, so a failed sub-read leaves
+			// its field zero rather than failing the verb (which would break the host's
+			// observe loop). The struct always comes back; nil error.
+			return gatherResources(ctx, x, req), nil
 		case verbReactorPause:
 			// Pause the promoter by stopping the drbd-reactor daemon: stop-services-on-exit
 			// defaults false, so the promoted services + DRBD Primary stay up while it is
@@ -495,6 +520,108 @@ func gcSnapshots(ctx context.Context, x Executor, req gcRequest) error {
 	}
 	return nil
 }
+
+// gatherResources measures the appliance's resource footprint for the soak trend oracle
+// (V1.7b). Every sub-metric is best-effort: a failed read leaves its field zero (the host
+// reads 0 as "unread this cycle"), so a hiccup in one probe never sinks the whole report or
+// the observe loop. It fills only the appliance (guest) fields; the host adds its own
+// Agent* footprint on top. Zero DataDir/Unit (a witness) simply skips the volume/payload
+// metrics.
+func gatherResources(ctx context.Context, x Executor, req resourcesRequest) api.NodeResources {
+	var r api.NodeResources
+	if req.Unit != "" {
+		// MainPID=0 means the unit isn't running; skip rather than read /proc/0.
+		if out, err := x.Run(ctx, "systemctl", "show", "-p", "MainPID", "--value", req.Unit); err == nil {
+			if pid := strings.TrimSpace(string(out)); pid != "" && pid != "0" {
+				if st, err := x.Run(ctx, "cat", "/proc/"+pid+"/status"); err == nil {
+					r.PayloadRSSKB = parseVmRSSKB(st)
+				}
+				if fds, err := x.Run(ctx, "ls", "/proc/"+pid+"/fd"); err == nil {
+					r.PayloadFDs = countLines(fds)
+				}
+			}
+		}
+	}
+	if out, err := x.Run(ctx, "cat", "/proc/loadavg"); err == nil {
+		r.Load1 = parseLoad1(out)
+	}
+	if req.DataDir != "" {
+		if out, err := x.Run(ctx, "df", "-kP", req.DataDir); err == nil {
+			r.VolumeUsedKB = parseDfUsedKB(out)
+		}
+		// -s: snapshots only (the pre-upgrade RO subvolumes V1.2 accumulates), so this
+		// tracks snapshot growth, not the live subvolume set.
+		if out, err := x.Run(ctx, "btrfs", "subvolume", "list", "-s", req.DataDir); err == nil {
+			r.SnapshotCount = countLines(out)
+		}
+	}
+	// -x: stay on one filesystem, so the number is the surface itself, not whatever is
+	// mounted beneath it.
+	if out, err := x.Run(ctx, "du", "-skx", journalDir); err == nil {
+		r.LogSizeKB = parseDuKB(out)
+	}
+	if out, err := x.Run(ctx, "du", "-skx", containerStore); err == nil {
+		r.PodmanStoreKB = parseDuKB(out)
+	}
+	return r
+}
+
+// parseVmRSSKB pulls the "VmRSS:\t   N kB" line out of /proc/<pid>/status. 0 if absent.
+func parseVmRSSKB(status []byte) int64 {
+	for _, line := range strings.Split(string(status), "\n") {
+		if rest, ok := strings.CutPrefix(line, "VmRSS:"); ok {
+			if f := strings.Fields(rest); len(f) > 0 {
+				n, _ := strconv.ParseInt(f[0], 10, 64)
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// parseLoad1 reads the 1-minute load average (the first field of /proc/loadavg). 0 on junk.
+func parseLoad1(loadavg []byte) float64 {
+	if f := strings.Fields(string(loadavg)); len(f) > 0 {
+		n, _ := strconv.ParseFloat(f[0], 64)
+		return n
+	}
+	return 0
+}
+
+// parseDfUsedKB takes the Used column (index 2) from `df -kP` output: a header line then a
+// single POSIX-guaranteed-unwrapped data line. 0 if the shape is unexpected.
+func parseDfUsedKB(df []byte) int64 {
+	lines := nonEmptyLines(df)
+	if len(lines) < 2 {
+		return 0
+	}
+	if f := strings.Fields(lines[len(lines)-1]); len(f) >= 3 {
+		n, _ := strconv.ParseInt(f[2], 10, 64)
+		return n
+	}
+	return 0
+}
+
+// parseDuKB takes the size (first field, KB under `du -sk`) from du's summary line. 0 on junk.
+func parseDuKB(du []byte) int64 {
+	if f := strings.Fields(string(du)); len(f) > 0 {
+		n, _ := strconv.ParseInt(f[0], 10, 64)
+		return n
+	}
+	return 0
+}
+
+func nonEmptyLines(b []byte) []string {
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(l) != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func countLines(b []byte) int { return len(nonEmptyLines(b)) }
 
 func resourceReq(payload json.RawMessage) (resourceRequest, error) {
 	var req resourceRequest
@@ -634,6 +761,16 @@ func (g *Client) PayloadImage(ctx context.Context) (string, error) {
 	var image string
 	err := g.c.call(ctx, verbPayloadImage, nil, &image)
 	return image, err
+}
+
+// Resources reads the appliance's resource telemetry (V1.7b) -- payload RSS/fds, load, and
+// the disk sub-series -- for the soak's trend oracle. unit is the payload's systemd unit
+// (for its pid) and dataDir the DRBD volume; both empty on a witness. Best-effort on the
+// guest, so a partial read comes back as a struct with the unread fields zero, not an error.
+func (g *Client) Resources(ctx context.Context, unit, dataDir string) (api.NodeResources, error) {
+	var r api.NodeResources
+	err := g.c.call(ctx, verbResources, resourcesRequest{Unit: unit, DataDir: dataDir}, &r)
+	return r, err
 }
 
 // WriteCert lands a renewed cert/key on the DRBD volume (V1.6b), where the TLS terminator

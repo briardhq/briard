@@ -16,6 +16,9 @@ import (
 	"hash/fnv"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"briard.io/agent/drbd"
@@ -109,6 +112,7 @@ type guestReader interface {
 	statusReader
 	PayloadImage(ctx context.Context) (string, error)
 	SystemPath(ctx context.Context) (string, error)
+	Resources(ctx context.Context, unit, dataDir string) (api.NodeResources, error)
 }
 
 // Run boots the guest, drives bring-up to quorate primary (a witness just comes
@@ -236,9 +240,11 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		img := cfg.currentImage(ctx, r)
 		sys := cfg.currentSystem(ctx, r)
 		st := cfg.snapshot(ctx, r, img, sys)
-		st.Overlay = cfg.overlayStatus(ctx) // V1.5: remote-reach signal (nil when no overlay)
-		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s",
-			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image)
+		st.Overlay = cfg.overlayStatus(ctx)  // V1.5: remote-reach signal (nil when no overlay)
+		st.Resources = cfg.resources(ctx, r) // V1.7b: resource telemetry for the soak trend oracle
+		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s%s",
+			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image,
+			resourceLog(st.Resources))
 		alerter.observe(ctx, st) // V1.3: edge-triggered redundancy warning (nil-safe on witness/single-node)
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -275,6 +281,62 @@ func (cfg Config) overlayStatus(ctx context.Context) *api.OverlayStatus {
 		return &api.OverlayStatus{Up: false}
 	}
 	return &api.OverlayStatus{Up: h.Up, Relayed: h.Relayed, PeersUp: h.PeersUp}
+}
+
+// resourceLog renders the trend inputs for the status line so a soak's own logs carry the
+// growth signals at a glance (V1.md §3 "observable"). Empty when unmeasured.
+func resourceLog(r *api.NodeResources) string {
+	if r == nil {
+		return ""
+	}
+	return fmt.Sprintf(" agentRSS=%dk payloadRSS=%dk fds=%d/%d vol=%dk snaps=%d load1=%.2f",
+		r.AgentRSSKB, r.PayloadRSSKB, r.AgentFDs, r.PayloadFDs, r.VolumeUsedKB, r.SnapshotCount, r.Load1)
+}
+
+// resources gathers the node's resource telemetry for the soak trend oracle (V1.7b): the
+// host agent's own footprint (measured in-process, so it's present on every node -- witness
+// included -- as the "does the product daemon leak" surface) plus the appliance's, read from
+// the guest via the sys.resources verb. Best-effort throughout: a witness or payload-less
+// node reports agent-only telemetry, and a guest read hiccup degrades to agent-only rather
+// than blanking the report or breaking the observe loop. Never nil (the agent footprint
+// always measures), so the trend oracle always has a numeric sample.
+func (cfg Config) resources(ctx context.Context, r guestReader) *api.NodeResources {
+	var res api.NodeResources
+	if cfg.Service.Name != "" {
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if app, err := r.Resources(rctx, "podman-"+cfg.Service.Name+".service", cfg.Service.DataDir); err == nil {
+			res = app // appliance fields; agent fields (zero here) filled below
+		}
+		cancel()
+	}
+	res.AgentRSSKB, res.AgentFDs = selfResources()
+	return &res
+}
+
+// selfResources measures this agent process's own resident set (KB) and open fd count from
+// /proc/self -- the host-side half of the leak signal. Both best-effort: a read miss leaves
+// the field zero (read as "unmeasured"), never an error on the observe path.
+func selfResources() (rssKB int64, fds int) {
+	if b, err := os.ReadFile("/proc/self/status"); err == nil {
+		rssKB = parseSelfVmRSSKB(b)
+	}
+	if ents, err := os.ReadDir("/proc/self/fd"); err == nil {
+		fds = len(ents)
+	}
+	return
+}
+
+// parseSelfVmRSSKB pulls the VmRSS kB value out of /proc/self/status. 0 if absent.
+func parseSelfVmRSSKB(status []byte) int64 {
+	for _, line := range strings.Split(string(status), "\n") {
+		if rest, ok := strings.CutPrefix(line, "VmRSS:"); ok {
+			if f := strings.Fields(rest); len(f) > 0 {
+				n, _ := strconv.ParseInt(f[0], 10, 64)
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 // snapshot reads the node's current state into an api.NodeStatus (the payload

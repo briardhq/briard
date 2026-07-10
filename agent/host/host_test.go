@@ -60,6 +60,8 @@ type fakeStatus struct {
 	imgErr error
 	system string // SystemPath return (running system closure)
 	sysErr error
+	res    api.NodeResources // Resources return (appliance telemetry)
+	resErr error
 }
 
 func (f fakeStatus) Status(context.Context, string) (model.QuorumState, error) {
@@ -72,6 +74,10 @@ func (f fakeStatus) PayloadImage(context.Context) (string, error) {
 
 func (f fakeStatus) SystemPath(context.Context) (string, error) {
 	return f.system, f.sysErr
+}
+
+func (f fakeStatus) Resources(context.Context, string, string) (api.NodeResources, error) {
+	return f.res, f.resErr
 }
 
 func TestConfigFromEnv_DefaultsAndAnchor(t *testing.T) {
