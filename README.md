@@ -28,7 +28,7 @@ shared/       types shared by agent & cloud (api = wire, model = domain)
 cloud/        cloud control plane (stubbed in v0)
 internal/arch executable architecture guards (go test)
 guest-image/   the NixOS VM image (DRBD 9 + drbd-reactor + payload) and in-repo packages
-dummy-service test fixture · test-harness nixosTest topologies · deploy real-hw configs
+dummy-service test fixture · nixosTest hermetic topologies · lab fleet harness + soak (was deploy/)
 ```
 
 ## Build & develop
