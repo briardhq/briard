@@ -1,0 +1,129 @@
+// Command driver is the M5.3b nixosTest host driver -- NOT the product agent.
+// It boots the real guest disk via QEMU and drives DRBD bring-up over the
+// virtio-serial channel, exercising the SAME platform + guestagent code the agent
+// uses (only the config source differs: env here, cloud enrollment in prod). The
+// nixosTest testScript sets the env and prepares the (writable) disks.
+//
+// It launches the guest, brings up a single-node resource, waits for the reactor
+// to promote it, prints CONVERGED, then holds the guest alive until signalled.
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"briard.io/agent/drbd"
+	"briard.io/agent/guest"
+	"briard.io/agent/guestagent"
+	"briard.io/agent/platform"
+	"briard.io/shared/model"
+)
+
+// vipHealth is where the payload answers on the harness L2 (guest-image bakes the VIP).
+const vipHealth = "http://192.168.1.100:8080/healthz"
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func atoi(s string, def int) int {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	return def
+}
+
+func main() {
+	log.SetFlags(0)
+	// Guest lifetime: killed when the testScript stops us (SIGTERM/SIGINT).
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	sock := env("CONTROL_SOCK", "/run/briard-ctl.sock")
+	guest, err := platform.Launch(ctx, platform.QEMUSpec{
+		Binary:      env("QEMU", "qemu-system-x86_64"),
+		Accel:       env("ACCEL", "kvm:tcg"),
+		MemoryMB:    atoi(os.Getenv("MEMORY_MB"), 2048),
+		Cores:       atoi(os.Getenv("CORES"), 2),
+		DiskImage:   os.Getenv("GUEST_DISK"), // writable overlay, prepared by the testScript
+		DataDisk:    os.Getenv("DATA_DISK"),  // raw backing for the DRBD volume -> guest /dev/vdb
+		ControlSock: sock,
+		ServiceTap:  os.Getenv("SERVICE_TAP"),  // host tap -> guest eth1 (the VIP NIC)
+		SerialLog:   os.Getenv("GUEST_SERIAL"), // capture guest console for debugging (empty = discard)
+	})
+	if err != nil {
+		log.Fatalf("launch: %v", err)
+	}
+	defer guest.Stop()
+
+	spec := guestagent.BringUpSpec{
+		Resource: drbd.Resource{
+			Name: "r0", Device: "/dev/drbd0",
+			// Single node: majority-of-1 is quorate, so the reactor promotes.
+			Peers: []drbd.Peer{{Name: env("NODE", "guest"), NodeID: 0, Address: "127.0.0.1:7789", Disk: "/dev/vdb"}},
+		},
+		FreshInit: true, // the test always starts from a blank data disk
+		// The full ordered unit: data mount -> payload container -> VIP claim.
+		Promoter: []string{"briard-data.service", "podman-briard-payload.service", "briard-vip.service"},
+	}
+
+	bringup, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if err := guestagent.BringUpGuest(bringup, sock, spec); err != nil {
+		log.Fatalf("bring-up: %v", err)
+	}
+	fmt.Println("CONVERGED") // the testScript waits for this marker
+
+	// M3.3: if handed a broken target generation, drive a managed upgrade and expect
+	// the health-gate to trip and auto-roll-back {code + data} (DESIGN §7.4).
+	if broken := os.Getenv("BROKEN_SYSTEM"); broken != "" {
+		runBrokenUpgrade(ctx, sock, broken)
+	}
+
+	<-ctx.Done() // hold the guest alive until signalled
+}
+
+// runBrokenUpgrade exercises guest.Manager.Upgrade against a deliberately-broken
+// target generation, with promoter-coordinated quiesce (M3.4). A correct run trips
+// the health-gate and rolls back, surfacing as an error here — that is success,
+// printed as ROLLED_BACK for the testScript.
+func runBrokenUpgrade(ctx context.Context, sock, target string) {
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		log.Fatalf("upgrade dial: %v", err)
+	}
+	mgr := guest.NewManager(guestagent.NewClient(conn), guest.Config{
+		HealthURL:      vipHealth,
+		ReactorSnippet: "briard", // pause/resume the promoter around the swap (M3.4)
+		Logf:           log.Printf,
+	})
+	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/var/lib/briard/dummy"}
+
+	up, cancel := context.WithTimeout(ctx, 120*time.Second) // bound the whole upgrade + health-gate wait
+	defer cancel()
+	ref, err := mgr.Upgrade(up, spec, target)
+	if err != nil {
+		if ref.System == "" {
+			// Failed before the snapshot (e.g. enter-maintenance) -- NOT a real rollback;
+			// nothing was switched/restored, so this must not read as success.
+			log.Printf("UPGRADE FAILED before the rollback point: %v", err)
+			fmt.Println("UPGRADE_FAILED_EARLY")
+			return
+		}
+		// Expected: the broken payload never becomes ready, the gate trips, rollback runs.
+		log.Printf("upgrade rolled back (expected): %v", err)
+		fmt.Printf("ROLLED_BACK system=%s\n", ref.System)
+		return
+	}
+	fmt.Println("UPGRADE_UNEXPECTED_SUCCESS") // a broken upgrade should never pass the gate
+}

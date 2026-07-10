@@ -13,7 +13,7 @@
         system = "x86_64-linux";
         overlays = [ self.overlays.default ];
       };
-      tests = import ./test-harness/outputs.nix {
+      tests = import ./nixosTest/outputs.nix {
         inherit nixpkgs;
         pkgs = pkgsX;
         overlay = self.overlays.default;
@@ -129,7 +129,7 @@
         ];
       };
 
-      # nixosTests + the nested integration harness live in test-harness/outputs.nix.
+      # nixosTests + the nested integration harness live in nixosTest/outputs.nix.
       # checks = the DRBD net (nightly + local pre-merge gate). haChecks + integration
       # are heavy custom outputs, aggregated into `heavy` — the manual/dev-machine tier
       # (`nix build .#heavy`) kept off GitHub nightly. See that file / DESIGN §9.2.

@@ -19,7 +19,7 @@ type Peer struct {
 // fixed, not configurable — they are the mandatory arbiter config (DESIGN §2):
 // quorum majority, on-no-quorum=io-error, force-secondary on outdated primary,
 // no auto-promote (drbd-reactor promotes). This is the production form of what
-// test-harness/lib.nix bakes for the nixosTests.
+// nixosTest/lib.nix bakes for the nixosTests.
 type Resource struct {
 	Name   string // e.g. "r0"
 	Device string // e.g. "/dev/drbd0"
