@@ -28,7 +28,7 @@
       # V1.2 fleet upgrade demo: a distinct "v1" payload image (a label makes it a
       # different digest from the baked v0) + a guest disk that pre-stages it as a
       # warm-standby target, and fleetArgsDemo builds the L1 fleet on that disk. The
-      # rollout CLI then pins v1 through the controller (deploy/fleet-spike/upgrade-demo.sh).
+      # rollout CLI then pins v1 through the controller (lab/scripts/upgrade-demo.sh).
       demoV1Image = pkgsX.dockerTools.buildImage {
         name = "briard-dummy";
         tag = "v1";
@@ -71,14 +71,14 @@
           })
         ];
       };
-      fleetNodes = import ./deploy/nodes.nix;
+      fleetNodes = import ./lab/nodes.nix;
       # A single container's L1 system closure, built standalone (boot.isContainer)
       # so it can be validated by nspawn without a full L0 host.
       mkFleetContainer = node: (nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         modules = [
           { nixpkgs.overlays = [ self.overlays.default ]; }
-          (import ./deploy/container.nix fleetArgs (node // { peers = fleetNodes.peers; }))
+          (import ./lab/container.nix fleetArgs (node // { peers = fleetNodes.peers; }))
         ];
       }).config.system.build.toplevel;
     in
@@ -143,9 +143,9 @@
       heavy = tests.heavy;
 
       # V1.1a(iv): declarative L1 container fleet. `nixosModules.fleet` is imported by
-      # the L0 host (see deploy/README.md); `fleetContainers.<name>` are the L1 system
+      # the L0 host (see lab/README.md); `fleetContainers.<name>` are the L1 system
       # closures, buildable/nspawn-able standalone for validation.
-      nixosModules.fleet = import ./deploy/fleet.nix fleetArgs;
+      nixosModules.fleet = import ./lab/fleet.nix fleetArgs;
       fleetContainers = builtins.listToAttrs (
         map (n: { name = n.name; value = mkFleetContainer n; }) fleetNodes.nodes
       );
@@ -154,8 +154,8 @@
       # fleet-demo-upgrade is the same host on a guest disk with a v1 payload pre-staged,
       # so the V1.2 rolling-update demo can pin it end-to-end through the controller.
       nixosConfigurations.fleet-demo = mkFleetDemoHost self.nixosModules.fleet;
-      nixosConfigurations.fleet-demo-upgrade = mkFleetDemoHost (import ./deploy/fleet.nix fleetArgsDemo);
-      nixosConfigurations.fleet-demo-os-upgrade = mkFleetDemoHost (import ./deploy/fleet.nix (fleetArgs // { guestDisk = osDemoGuestDisk; }));
+      nixosConfigurations.fleet-demo-upgrade = mkFleetDemoHost (import ./lab/fleet.nix fleetArgsDemo);
+      nixosConfigurations.fleet-demo-os-upgrade = mkFleetDemoHost (import ./lab/fleet.nix (fleetArgs // { guestDisk = osDemoGuestDisk; }));
 
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
