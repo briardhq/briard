@@ -167,6 +167,14 @@
             gotools # goimports, etc.
             go-tools # staticcheck
           ];
+          # Install the tracked git hooks on shell entry. Symlink (not copy)
+          # so edits to scripts/hooks/ take effect without re-running install.
+          # Skip if .git is absent (e.g. a nix build of the source tree).
+          shellHook = ''
+            if [ -d .git/hooks ] && [ ! -L .git/hooks/pre-commit ]; then
+              ln -sf ../../scripts/hooks/pre-commit .git/hooks/pre-commit
+            fi
+          '';
         };
       });
     };
