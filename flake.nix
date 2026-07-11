@@ -18,11 +18,18 @@
         pkgs = pkgsX;
         overlay = self.overlays.default;
       };
+      lib = nixpkgs.lib;
+      # Flatten the tag groups into the full test set, and a helper to turn a group
+      # into one buildable aggregate (linkFarm) — building it forces each test to run.
+      allTests = tests.tags.drbd // tests.tags.upgrade // tests.tags.ha // tests.tags.integration;
+      mkTag = name: group:
+        pkgsX.linkFarm "briard-tests-${name}"
+          (lib.mapAttrsToList (n: p: { name = n; path = p; }) group);
       # V1.1a(iv): the declarative container fleet, built from the flake's pinned
       # agent + guest disk + qemu (so L1/L2 are version-locked to the repo).
       fleetArgs = {
-        agent = tests.integration.agent;
-        guestDisk = tests.integration.guest-disk;
+        agent = tests.artifacts.agent;
+        guestDisk = tests.artifacts.guest-disk;
         qemu = pkgsX.qemu;
       };
       # V1.2 fleet upgrade demo: a distinct "v1" payload image (a label makes it a
@@ -129,20 +136,26 @@
         ];
       };
 
-      # nixosTests + the nested integration harness live in nixosTest/outputs.nix.
-      # checks = the DRBD net (nightly + local pre-merge gate). upgradeChecks + haChecks
-      # + integration are heavy custom outputs, aggregated into `heavy` — the manual/
-      # dev-machine tier (`nix build .#heavy`) kept off GitHub nightly. See that file /
-      # DESIGN §9.2; the scheduled dev-nightly for `heavy` is tracked as B.16.
-      checks.x86_64-linux = tests.checks;
-      upgradeChecks.x86_64-linux = tests.upgradeChecks;
-      haChecks.x86_64-linux = tests.haChecks;
-      # integration + the V1.2 demo guest disks (payload v1 pre-staged; a v1 system staged).
-      integration = tests.integration // {
+      # Hermetic nixosTest mechanism tests (nixosTest/outputs.nix), exposed as tags you
+      # build on demand:
+      #   nix build .#drbd | .#upgrade | .#ha | .#integration   (a slice)
+      #   nix build .#all                                        (every test — the nightly, B.16)
+      #   nix build .#tests.<name> -L                            (one test, e.g. drbd-fence)
+      # `nix flake check` stays light: it evaluates the flake + builds the config
+      # closures, but boots no VM tests — use a tag for that. These are Tier-1 hermetic
+      # tests, NOT the lab/ soak fleet (cmd/soak, never `nix build`). DESIGN §9.2.
+      drbd = mkTag "drbd" tests.tags.drbd;
+      upgrade = mkTag "upgrade" tests.tags.upgrade;
+      ha = mkTag "ha" tests.tags.ha;
+      integration = mkTag "integration" tests.tags.integration;
+      all = mkTag "all" allTests;
+      tests = allTests;
+      # Build artifacts + the V1.2 demo guest disks (payload v1 pre-staged; a v1 system
+      # staged) — consumed by the fleet + lab/scripts demos, reachable by name.
+      artifacts = tests.artifacts // {
         guest-disk-upgrade-demo = demoGuestDisk;
         guest-disk-os-demo = osDemoGuestDisk;
       };
-      heavy = tests.heavy;
 
       # V1.1a(iv): declarative L1 container fleet. `nixosModules.fleet` is imported by
       # the L0 host (see lab/README.md); `fleetContainers.<name>` are the L1 system

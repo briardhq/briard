@@ -99,25 +99,35 @@ the real DRBD + drbd-reactor stack:
 | `drbd-witness` | diskless tiebreaker → a 2-node home survives one failure |
 
 ```sh
-nix build .#checks.x86_64-linux.drbd-fence   # one topology
-nix log   .#checks.x86_64-linux.drbd-fence   # its output
+nix build .#tests.drbd-fence -L   # one test
+nix log   .#tests.drbd-fence      # its output
 ```
 
-### The regression gate — three tiers
+### The regression gate — two tiers
 
-Tests are tiered by cost so the fast signal stays fast (DESIGN §9.2):
+The hermetic nixosTests are grouped into **tags** you build on demand (DESIGN §9.2):
+
+| tag | what |
+|---|---|
+| `nix build .#drbd` | the DRBD failover net (bring-up, promote, failover, fence, witness, quorum) |
+| `nix build .#upgrade` | OS/payload rolling upgrade + TLS serving (V1.2/V1.6) |
+| `nix build .#ha` | real Home Assistant in the payload slot + its failover |
+| `nix build .#integration` | the agent driving a *nested* guest (needs nested KVM) |
+| `nix build .#all` | **every test** — all four tags in one build |
+| `nix build .#tests.<name> -L` | a single test by name (e.g. `drbd-fence`) |
+
+CI runs in two tiers (DESIGN §9.2, B.16):
 
 | tier | what | when |
 |---|---|---|
-| **commit** (`ci.yml`) | Go checks + `nix flake check --no-build` (flake eval) + `nix eval .#heavy.drvPath` (eval-guard the heavy tier) | every push — no VM builds |
-| **nightly** (`nightly.yml`) | `nix flake check` — the six DRBD nixosTests boot for real | daily on GitHub |
-| **heavy** (`nix build .#heavy`) | HA-payload boot + the nested-KVM agent integration | manual / daily on a dev machine (KVM + warm store) |
+| **commit** (`ci.yml`) | Go checks (fmt/vet/test) + a parse-only `*.nix` check — no VM builds | every push, cloud/hosted |
+| **nightly** (`nightly.yml`) | `nix flake check` (flake eval integrity) + `nix build .#all` (every VM test) | daily, self-hosted L0 box (real KVM + warm store) |
 
-Locally, run the pre-merge gate before merging anything that touches `*.nix`, and the heavy tier when
-you've touched the payload/agent/upgrade path:
+Locally, before merging anything that touches `*.nix`, run a tag for the area you touched (and the
+Go guards); `nix flake check` stays light (flake eval — it boots no VM tests):
 
 ```sh
-nix flake check                                          # the six nixosTests + flake eval (pre-merge)
-go test ./... && go vet ./... && gofmt -l .              # logic + arch guards (in `nix develop`)
-nix build .#heavy -L                                     # HA boot + nested-KVM integration (dev box)
+go test ./... && go vet ./... && gofmt -l .   # logic + arch guards (in `nix develop`)
+nix build .#drbd -L                           # the failover net (or another tag)
+nix flake check                               # flake eval integrity (no VM boots)
 ```

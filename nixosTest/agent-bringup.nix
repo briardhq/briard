@@ -3,9 +3,8 @@
 # quorate Primary, then holds it in its observe loop. This is the integration test the
 # net.Pipe unit tests stand in for, and (V1.0) the end-to-end proof that the host path
 # promoted out of the driver actually works. Heavy (a nested VM + a multi-GB guest
-# disk), so it is a custom `integration` flake output, NOT a `check` -- `nix flake
-# check` (CI) never runs it. Run on demand:
-#   nix build .#integration.agent-bringup -L
+# disk), so it rides the `integration` tag; `nix flake check` boots no VM tests. Run:
+#   nix build .#tests.agent-bringup -L   (or the whole tag: nix build .#integration)
 { pkgs, guestDisk, agent }:
 pkgs.testers.runNixOSTest {
   name = "agent-bringup";
