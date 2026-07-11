@@ -1,10 +1,12 @@
 # Per-commit gate: fast. Go decision-logic + architecture invariants (AGENTS §4/§10),
-# plus a no-build flake eval that catches a broken flake / bad *.nix without building
-# a single VM. The failover chaos net (the six DRBD nixosTests) is heavy (QEMU VMs),
-# so it runs in the nightly workflow, not on every push -- run `nix flake check`
-# locally before merging anything that touches *.nix. The heaviest, rarely-changing
-# tests (HA boot, nested-KVM integration) are the manual/dev-machine `heavy` tier
-# (DESIGN §9.2), off GitHub nightly; here we only eval-guard them.
+# plus a parse-only *.nix syntax check. It deliberately does NOT run
+# `nix flake check --no-build`: --no-build skips the VM *builds* but still evaluates
+# the full NixOS module system for every nixosTest cluster in one process (multi-GB
+# eval -- it grew past the hosted runner's memory and OOM'd it). Semantic flake
+# evaluation and the failover chaos net (the six DRBD nixosTests, QEMU VMs) live in
+# the nightly workflow -- run `nix flake check` locally before merging anything that
+# touches *.nix. The heaviest, rarely-changing tests (HA boot, nested-KVM
+# integration) are the manual/dev-machine `heavy` tier (DESIGN §9.2).
 #
 # GitHub is assumed (the common default); the run steps are platform-agnostic.
 name: ci
@@ -16,6 +18,7 @@ on:
 jobs:
   fast:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -25,18 +28,15 @@ jobs:
             experimental-features = nix-command flakes
 
       # Decision logic tested exhaustively + the enforced invariants: core purity,
-      # failover observe-only, no force-promotion (AGENTS §4).
+      # failover observe-only, no force-promotion (AGENTS §4). This runs inside
+      # `nix develop`, so a broken flake.nix / devShell already fails here.
       - name: Go checks (fmt, vet, unit + architecture guards)
         run: nix develop --command bash -c 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'
 
-      # Evaluate the flake's standard outputs (checks, packages, guest images) to
-      # catch eval errors -- no VM builds, so this stays fast.
-      - name: Flake eval (no build)
-        run: nix flake check --no-build
-
-      # `nix flake check` ignores custom outputs (it warns "unknown flake output"
-      # for haChecks/integration), so eval-guard the heavy tier explicitly: this
-      # instantiates the HA + nested-KVM test derivations (catching a broken
-      # test .nix) without building or booting anything.
-      - name: Eval-guard the heavy tier (no build)
-        run: nix eval --raw .#heavy.drvPath
+      # A genuine syntax check: parse every *.nix to its AST, no evaluation.
+      # NOT `nix flake check --no-build` -- that still *evaluates* the whole
+      # NixOS module system for all ~11 nixosTest clusters in one process (multi-GB,
+      # it OOMs the hosted runner). Semantic flake eval + the VM builds live in the
+      # nightly workflow; here we only guard against a broken/unparseable .nix.
+      - name: Nix syntax check (parse only)
+        run: git ls-files '*.nix' | xargs -P4 -n1 nix-instantiate --parse >/dev/null
