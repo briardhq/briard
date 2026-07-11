@@ -1,14 +1,17 @@
 # Test outputs, factored out of flake.nix to keep the top-level flake lean. Given
 # the overlaid pkgs (so the nodes get our drbd/drbd-reactor), nixpkgs, and the
-# overlay, returns { checks; haChecks; integration; heavy; } for the flake.
+# overlay, returns { checks; haChecks; upgradeChecks; integration; heavy; }.
 #
-# Three tiers (DESIGN §9.2):
-#   checks       — the fast DRBD net; GitHub nightly + the local pre-merge gate.
-#   haChecks     — HA in the payload slot; heavy (2.4 GB image boot).
-#   integration  — the agent driving a nested QEMU guest; heavy + needs nested KVM.
-# haChecks + integration are aggregated into `heavy` — the manual/dev-machine tier
-# kept off GitHub nightly (which only grows); per-commit CI eval-guards them but
-# never builds them.
+# Tiers (DESIGN §9.2):
+#   checks        — the fast DRBD net (7 topologies); GitHub nightly + local gate.
+#   upgradeChecks — V1.2/V1.6 upgrade + TLS-serving nixosTests; hermetic but heavy
+#                   (multi-node, staged images) — too heavy for GitHub nightly's
+#                   shared runner (B.16), so off `checks`, in `heavy`.
+#   haChecks      — HA in the payload slot; heavy (2.4 GB image boot).
+#   integration   — the agent driving a nested QEMU guest; heavy + needs nested KVM.
+# upgradeChecks + haChecks + integration are aggregated into `heavy` — the manual/
+# dev-machine tier (`nix build .#heavy`) kept off GitHub nightly (which only grows).
+# A proper scheduled dev-nightly for `heavy` on a warm box is tracked (V2, B.16).
 { nixpkgs, pkgs, overlay }:
 let
   guestModule = ../guest-image/configuration.nix; # default guest: the deterministic dummy payload
@@ -32,6 +35,17 @@ let
   agentPkg = pkgs.callPackage ../agent/package.nix { }; # the product agent binary (host + --guest)
   agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk; agent = agentPkg; };
   managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; };
+
+  # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
+  # dummy guest (like the DRBD net), but each boots a multi-node cluster with
+  # pre-staged images — converge-payload alone runs ~6 min. Building all four on
+  # top of the DRBD net serially killed GitHub nightly's shared runner (mid-build,
+  # 2026-07-11 — B.16), so they live in `heavy`, not `checks`.
+  #   nix build .#upgradeChecks.x86_64-linux.rolling-update -L
+  convergeAtPromotion = import ./converge-at-promotion.nix { inherit pkgs guestModule; };
+  convergePayload = import ./converge-payload.nix { inherit pkgs guestModule; };
+  rollingUpdate = import ./rolling-update.nix { inherit pkgs guestModule; };
+  tlsServing = import ./tls-serving.nix { inherit pkgs guestModule; };
 in
 {
   # nixosTests (S0.6+): boot the real guest stack, drive DRBD chaos, assert
@@ -47,10 +61,17 @@ in
     drbd-fence = import ./drbd-fence.nix { inherit pkgs guestModule; };
     drbd-witness = import ./drbd-witness.nix { inherit pkgs guestModule; };
     drbd-witness-loss = import ./drbd-witness-loss.nix { inherit pkgs guestModule; };
-    converge-at-promotion = import ./converge-at-promotion.nix { inherit pkgs guestModule; };
-    converge-payload = import ./converge-payload.nix { inherit pkgs guestModule; };
-    rolling-update = import ./rolling-update.nix { inherit pkgs guestModule; };
-    tls-serving = import ./tls-serving.nix { inherit pkgs guestModule; };
+  };
+
+  # V1.2/V1.6 upgrade + TLS-serving tests. Custom output (not `check`s) so
+  # `nix flake check` / GitHub nightly never build them — run via `heavy`, or one
+  # at a time by name. Off the fast tier because they're multi-node + staged-image
+  # heavy (B.16); still hermetic on the dummy guest.
+  upgradeChecks = {
+    converge-at-promotion = convergeAtPromotion;
+    converge-payload = convergePayload;
+    rolling-update = rollingUpdate;
+    tls-serving = tlsServing;
   };
 
   # Real HA in the slot. Custom outputs (not `check`s) so the heavy image boot
@@ -73,11 +94,16 @@ in
   # The heavy tier as one buildable aggregate: a dev machine (KVM + a warm store,
   # so the 2.4 GB HA image and the nested guest disk are cheap after the first run)
   # runs them all daily via `nix build .#heavy`, e.g. from cron — deliberately off
-  # GitHub nightly. Building the linkFarm forces each nixosTest to run. Per-commit
-  # CI eval-guards this whole tree (`nix eval .#heavy.drvPath`) without building.
+  # GitHub nightly. Building the linkFarm forces each nixosTest to run. (Per-commit
+  # CI is parse-only now — ci.yml — so it no longer eval-guards this tree; the local
+  # `nix flake check` + this build are the guard. A scheduled dev-nightly is B.16.)
   heavy = pkgs.linkFarm "briard-heavy-tests" [
     { name = "ha-payload"; path = haPayload; }
     { name = "ha-failover"; path = haFailover; }
+    { name = "converge-at-promotion"; path = convergeAtPromotion; }
+    { name = "converge-payload"; path = convergePayload; }
+    { name = "rolling-update"; path = rollingUpdate; }
+    { name = "tls-serving"; path = tlsServing; }
     { name = "agent-bringup"; path = agentBringup; }
     { name = "managed-upgrade"; path = managedUpgrade; }
   ];

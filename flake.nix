@@ -130,10 +130,12 @@
       };
 
       # nixosTests + the nested integration harness live in nixosTest/outputs.nix.
-      # checks = the DRBD net (nightly + local pre-merge gate). haChecks + integration
-      # are heavy custom outputs, aggregated into `heavy` — the manual/dev-machine tier
-      # (`nix build .#heavy`) kept off GitHub nightly. See that file / DESIGN §9.2.
+      # checks = the DRBD net (nightly + local pre-merge gate). upgradeChecks + haChecks
+      # + integration are heavy custom outputs, aggregated into `heavy` — the manual/
+      # dev-machine tier (`nix build .#heavy`) kept off GitHub nightly. See that file /
+      # DESIGN §9.2; the scheduled dev-nightly for `heavy` is tracked as B.16.
       checks.x86_64-linux = tests.checks;
+      upgradeChecks.x86_64-linux = tests.upgradeChecks;
       haChecks.x86_64-linux = tests.haChecks;
       # integration + the V1.2 demo guest disks (payload v1 pre-staged; a v1 system staged).
       integration = tests.integration // {
