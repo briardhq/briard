@@ -92,6 +92,15 @@ type NodeResources struct {
 	SnapshotCount int     `json:"snapshot_count,omitempty"`  // btrfs snapshots on the volume (V1.2 GC)
 	LogSizeKB     int64   `json:"log_size_kb,omitempty"`     // systemd journal on-disk size
 	PodmanStoreKB int64   `json:"podman_store_kb,omitempty"` // container/code store size
+
+	// PayloadRestarts + KernelErrors are guest-internal soak signals (no-silent-restarts /
+	// no-bad-kernel-log) that ride the telemetry because the L2 guest is reachable only over
+	// the host↔guest channel -- not machinectl/journalctl, which hit the L1 container and its
+	// shared host kernel. The guest reports mechanism (the payload unit's NRestarts; recent
+	// warning+ kernel lines, normally empty); the oracle applies policy (a climb; a bad-pattern
+	// scan). Complements ShellSubstrate, which covers the host/L1 layer (qemu OOM, KVM).
+	PayloadRestarts uint64   `json:"payload_restarts,omitempty"` // payload unit NRestarts (crash-loop)
+	KernelErrors    []string `json:"kernel_errors,omitempty"`    // recent guest kernel warning+ lines
 }
 
 // OverlayStatus is a node's remote-reach health, mirrored from overlay.Health (V1.5).

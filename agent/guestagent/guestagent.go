@@ -541,6 +541,11 @@ func gatherResources(ctx context.Context, x Executor, req resourcesRequest) api.
 				}
 			}
 		}
+		// NRestarts is the crash-loop signal (no-silent-restarts): it climbs each time the
+		// unit died and was restarted, even though a between-restarts is-active reads green.
+		if out, err := x.Run(ctx, "systemctl", "show", "-p", "NRestarts", "--value", req.Unit); err == nil {
+			r.PayloadRestarts = parseUint(out)
+		}
 	}
 	if out, err := x.Run(ctx, "cat", "/proc/loadavg"); err == nil {
 		r.Load1 = parseLoad1(out)
@@ -563,7 +568,20 @@ func gatherResources(ctx context.Context, x Executor, req resourcesRequest) api.
 	if out, err := x.Run(ctx, "du", "-skx", containerStore); err == nil {
 		r.PodmanStoreKB = parseDuKB(out)
 	}
+	// The guest kernel log (no-bad-kernel-log): report recent warning+ lines -- where the
+	// guest-internal DRBD/btrfs/OOM signals land, unreachable from the L1 container (which
+	// shares the host kernel). Mechanism only: the guest returns the lines, the oracle scans
+	// for bad patterns. Normally near-empty; bounded so a spew can't bloat the report.
+	if out, err := x.Run(ctx, "journalctl", "-k", "-p", "warning", "--no-pager", "-n", "500"); err == nil {
+		r.KernelErrors = nonEmptyLines(out)
+	}
 	return r
+}
+
+// parseUint reads a non-negative integer (e.g. systemd's NRestarts value). 0 on empty/junk.
+func parseUint(b []byte) uint64 {
+	n, _ := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	return n
 }
 
 // parseVmRSSKB pulls the "VmRSS:\t   N kB" line out of /proc/<pid>/status. 0 if absent.

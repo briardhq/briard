@@ -289,8 +289,9 @@ func resourceLog(r *api.NodeResources) string {
 	if r == nil {
 		return ""
 	}
-	return fmt.Sprintf(" agentRSS=%dk payloadRSS=%dk fds=%d/%d vol=%dk snaps=%d load1=%.2f",
-		r.AgentRSSKB, r.PayloadRSSKB, r.AgentFDs, r.PayloadFDs, r.VolumeUsedKB, r.SnapshotCount, r.Load1)
+	return fmt.Sprintf(" agentRSS=%dk payloadRSS=%dk fds=%d/%d vol=%dk snaps=%d load1=%.2f restarts=%d kerr=%d",
+		r.AgentRSSKB, r.PayloadRSSKB, r.AgentFDs, r.PayloadFDs, r.VolumeUsedKB, r.SnapshotCount, r.Load1,
+		r.PayloadRestarts, len(r.KernelErrors))
 }
 
 // resources gathers the node's resource telemetry for the soak trend oracle (V1.7b): the

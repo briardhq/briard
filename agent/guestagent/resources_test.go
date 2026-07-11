@@ -75,6 +75,10 @@ func TestResourcesVerbGathers(t *testing.T) {
 			return []byte("2048\t/var/log/journal\n"), nil
 		case strings.HasPrefix(cmd, "du -skx /var/lib/containers"):
 			return []byte("500000\t/var/lib/containers\n"), nil
+		case strings.HasPrefix(cmd, "systemctl show -p NRestarts"):
+			return []byte("3\n"), nil
+		case strings.HasPrefix(cmd, "journalctl -k"):
+			return []byte("kernel: booting\nkernel: BTRFS error (device drbd1): bad tree block\n"), nil
 		default:
 			return nil, nil
 		}
@@ -104,6 +108,12 @@ func TestResourcesVerbGathers(t *testing.T) {
 	}
 	if r.PodmanStoreKB != 500000 {
 		t.Errorf("PodmanStoreKB = %d, want 500000", r.PodmanStoreKB)
+	}
+	if r.PayloadRestarts != 3 {
+		t.Errorf("PayloadRestarts = %d, want 3", r.PayloadRestarts)
+	}
+	if len(r.KernelErrors) != 2 { // both non-empty guest kernel lines reported (oracle scans them)
+		t.Errorf("KernelErrors = %v, want 2 lines", r.KernelErrors)
 	}
 	// The verb fills appliance fields only; the host adds the agent footprint separately.
 	if r.AgentRSSKB != 0 || r.AgentFDs != 0 {
