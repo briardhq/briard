@@ -1,11 +1,11 @@
 # Briard VM unit image.
 #
 # The workload + DRBD 9 + drbd-reactor run *inside* this VM; the host agent runs
-# outside it (the host/payload boundary, PROTOTYPE §5). drbd-reactor's promoter
+# outside it (the host/payload boundary, V0 §5). drbd-reactor's promoter
 # drives the ordered failover unit {DRBD-primary → data mount → payload → VIP}
 # on whichever node holds the DRBD primary role (DESIGN §2). The per-resource
 # promoter rules are supplied per-deployment as a snippet in /etc/drbd-reactor.d
-# (the agent writes them in prod, PROTOTYPE §6; the harness writes them in tests),
+# (the agent writes them in prod, V0 §6; the harness writes them in tests),
 # so this image stays generic and the daemon is idle until one appears.
 { config, pkgs, lib, ... }:
 let

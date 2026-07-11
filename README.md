@@ -7,18 +7,17 @@ the home keeps working with no internet and no dependency on our cloud. See
 [docs/OVERVIEW](docs/OVERVIEW.md) for the why/what.
 
 > **Status: early prototype (v0).** We're building the failover nucleus. Most of what's here is
-> scaffolding + enforced contracts — there's no runtime behavior yet. Track progress in
-> [TODO.md](TODO.md); the build plan is in [docs/PROTOTYPE.md](docs/PROTOTYPE.md).
+> scaffolding + enforced contracts — there's no runtime behavior yet. The build plan is in
+> [docs/V0.md](docs/V0.md); each epoch doc (V0/V1/V2) carries its own **TODO** section for progress.
 
 ## Docs
 
 | | |
 |---|---|
 | [docs/OVERVIEW.md](docs/OVERVIEW.md) | why / what / who (read first) |
-| [docs/PROTOTYPE.md](docs/PROTOTYPE.md) | the v0 build plan |
+| [docs/V0.md](docs/V0.md) · [docs/V1.md](docs/V1.md) · [docs/V2.md](docs/V2.md) | per-epoch build plans — each ends with a **TODO** + **Backlog** section (live progress) |
 | [docs/DESIGN.md](docs/DESIGN.md) | deep per-subsystem reference |
 | [AGENTS.md](AGENTS.md) | contract for contributors & AI agents |
-| [TODO.md](TODO.md) | live progress |
 
 ## Layout
 

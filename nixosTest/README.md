@@ -1,7 +1,7 @@
 # nixosTest — the tier-1 hermetic harness
 
 nixosTest topologies (M0a 3-node majority, M0b 2-node + diskless witness) and the
-kill-primary chaos test — the permanent regression net. See PROTOTYPE §4 / §6 and
+kill-primary chaos test — the permanent regression net. See V0 §4 / §6 and
 DESIGN §9.
 
 ## The soak invariant checklist, tier-1 side
