@@ -159,6 +159,26 @@
       nixosConfigurations.fleet-demo-upgrade = mkFleetDemoHost (import ./lab/fleet.nix fleetArgsDemo);
       nixosConfigurations.fleet-demo-os-upgrade = mkFleetDemoHost (import ./lab/fleet.nix (fleetArgs // { guestDisk = osDemoGuestDisk; }));
 
+      # B.16: the self-hosted nightly runner as a NixOS module the L0 host imports +
+      # `nixos-rebuild switch`es (no reboot). `runner-host` is the reference wiring --
+      # a minimal host importing + enabling the module, so `nix flake check` build-
+      # verifies it composes (the tokenFile is a placeholder; it's read at runtime).
+      nixosModules.githubRunner = import ./lab/github-runner.nix;
+      nixosConfigurations.runner-host = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          self.nixosModules.githubRunner
+          ({ ... }: {
+            briard.githubRunner.enable = true;
+            briard.githubRunner.url = "https://github.com/owner/briard";
+            # token read from GH_RUNNER_TOKEN in the repo .env at runtime (placeholder path)
+            boot.loader.grub.enable = false;
+            fileSystems."/" = { device = "/dev/vda"; fsType = "ext4"; };
+            system.stateVersion = "26.05";
+          })
+        ];
+      };
+
       devShells = forAllSystems (pkgs: {
         # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
         # drbd-utils, nixosTest plumbing) get added with S0.5/S0.6.
