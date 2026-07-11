@@ -11,7 +11,7 @@
 #   integration   — the agent driving a nested QEMU guest; heavy + needs nested KVM.
 # upgradeChecks + haChecks + integration are aggregated into `heavy` — the manual/
 # dev-machine tier (`nix build .#heavy`) kept off GitHub nightly (which only grows).
-# A proper scheduled dev-nightly for `heavy` on a warm box is tracked (V2, B.16).
+# A proper scheduled dev-nightly for `heavy` on a warm box is tracked (V1, B.16).
 { nixpkgs, pkgs, overlay }:
 let
   guestModule = ../guest-image/configuration.nix; # default guest: the deterministic dummy payload
