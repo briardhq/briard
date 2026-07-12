@@ -78,7 +78,8 @@ func TestResourcesVerbGathers(t *testing.T) {
 		case strings.HasPrefix(cmd, "systemctl show -p NRestarts"):
 			return []byte("3\n"), nil
 		case strings.HasPrefix(cmd, "journalctl -k"):
-			return []byte("kernel: booting\nkernel: BTRFS error (device drbd1): bad tree block\n"), nil
+			// --show-cursor appends a trailing "-- cursor: <c>" marker (stripped by the guest).
+			return []byte("kernel: booting\nkernel: BTRFS error (device drbd1): bad tree block\n-- cursor: s=abc123\n"), nil
 		default:
 			return nil, nil
 		}

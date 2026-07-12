@@ -131,6 +131,9 @@ const (
 	// unmanaged-growth suspects the soak's disk trend names (V1.md §5).
 	journalDir     = "/var/log/journal"
 	containerStore = "/var/lib/containers"
+	// kmsgCursorPath tracks how far the kernel-error report has read, so each poll returns only
+	// NEW warning+ lines (V1.7b). In /run so a guest reboot re-baselines cleanly.
+	kmsgCursorPath = "/run/briard/.kmsg-cursor"
 )
 
 // ProvisionRequest carries the host-rendered configs (drbd.Resource.Config and
@@ -568,14 +571,52 @@ func gatherResources(ctx context.Context, x Executor, req resourcesRequest) api.
 	if out, err := x.Run(ctx, "du", "-skx", containerStore); err == nil {
 		r.PodmanStoreKB = parseDuKB(out)
 	}
-	// The guest kernel log (no-bad-kernel-log): report recent warning+ lines -- where the
-	// guest-internal DRBD/btrfs/OOM signals land, unreachable from the L1 container (which
-	// shares the host kernel). Mechanism only: the guest returns the lines, the oracle scans
-	// for bad patterns. Normally near-empty; bounded so a spew can't bloat the report.
-	if out, err := x.Run(ctx, "journalctl", "-k", "-p", "warning", "--no-pager", "-n", "500"); err == nil {
-		r.KernelErrors = nonEmptyLines(out)
-	}
+	// The guest kernel log (no-bad-kernel-log): where the guest-internal DRBD/btrfs/OOM signals
+	// land, unreachable from the L1 container (which shares the host kernel). Report only lines
+	// NEW since the last poll (a journal cursor), so a transient error from a past cycle ages
+	// out instead of re-failing every sample, and a fresh error is attributable to the current
+	// cycle. Mechanism only: the guest returns the lines, the oracle scans + scopes them.
+	r.KernelErrors = recentKernelErrors(ctx, x)
 	return r
+}
+
+// recentKernelErrors returns the guest kernel warning+ lines added since the last call,
+// advancing a stored journal cursor. The first call (no cursor) returns a bounded recent tail.
+// Best-effort: any failure yields no lines (never fatal to the observe loop).
+func recentKernelErrors(ctx context.Context, x Executor) []string {
+	base := []string{"-k", "-p", "warning", "--no-pager", "--show-cursor"}
+	args := append(base, "-n", "100") // first poll: a bounded recent tail
+	if cur, err := x.Run(ctx, "cat", kmsgCursorPath); err == nil {
+		if c := strings.TrimSpace(string(cur)); c != "" {
+			args = append(base, "--after-cursor", c)
+		}
+	}
+	out, err := x.Run(ctx, "journalctl", args...)
+	if err != nil {
+		return nil
+	}
+	lines, cursor := splitJournalCursor(out)
+	if cursor != "" {
+		_ = x.WriteFile(kmsgCursorPath, []byte(cursor+"\n"))
+	}
+	return lines
+}
+
+// splitJournalCursor separates journalctl --show-cursor output into the log lines and the
+// trailing "-- cursor: <c>" marker (absent when no entries were shown, e.g. nothing new).
+func splitJournalCursor(out []byte) (lines []string, cursor string) {
+	for _, raw := range strings.Split(string(out), "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(trimmed, "-- cursor:"); ok {
+			cursor = strings.TrimSpace(rest)
+			continue
+		}
+		lines = append(lines, raw)
+	}
+	return
 }
 
 // parseUint reads a non-negative integer (e.g. systemd's NRestarts value). 0 on empty/junk.
