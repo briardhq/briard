@@ -586,12 +586,19 @@ func TestReactorPauseResumeCommands(t *testing.T) {
 	if err := g.ReactorPause(context.Background(), "briard"); err != nil {
 		t.Fatal(err)
 	}
+	// Pause sets the node-local maintenance marker (so briard-converge defers, V2.0b)
+	// before stopping the daemon.
+	if _, ok := f.files[maintenanceMarker]; !ok {
+		t.Errorf("pause must set the maintenance marker %s; files=%v", maintenanceMarker, f.files)
+	}
 	if err := g.ReactorResume(context.Background(), "briard"); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{
-		// pause/resume the drbd-reactor daemon (stays Primary + services up on stop)
+		// pause: stop the daemon (stays Primary + services up); marker set via WriteFile.
 		{"systemctl", "stop", "drbd-reactor.service"},
+		// resume: clear the marker, then restart the daemon (re-adopts, no demote).
+		{"rm", "-f", maintenanceMarker},
 		{"systemctl", "start", "drbd-reactor.service"},
 	}
 	if !reflect.DeepEqual(f.runs, want) {
