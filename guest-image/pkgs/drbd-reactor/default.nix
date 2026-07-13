@@ -16,6 +16,13 @@ rustPlatform.buildRustPackage rec {
 
   cargoHash = "sha256-XoYRl5xRe3bPI3NWR3G5bPLqHD1MFfFYkNjfJm1KaSI=";
 
+  # Pending-upstream fix: on a peer-less (single-node) resource, `drbdsetup show
+  # --json` omits the `connections` key entirely, so the promoter's split-brain
+  # detector fails to deserialize it and IGNOREs the resource on every event (its
+  # reactive state goes stale — the V2.0a single-node bug). Mark the field
+  # #[serde(default)]. Submit upstream, then drop on the version bump that carries it.
+  patches = [ ./0001-drbdstatus-default-connections-peerless.patch ];
+
   # drbd-reactor hardcodes the drbd-utils shim at the FHS path /lib/drbd in its
   # secondary-force drop-in templates; on Nix there is no such path. Substitute
   # the store path — the same fix nixpkgs' own drbd derivation applies to that

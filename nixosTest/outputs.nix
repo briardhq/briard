@@ -55,6 +55,7 @@ in
       drbd-fence = import ./drbd-fence.nix { inherit pkgs guestModule; };
       drbd-witness = import ./drbd-witness.nix { inherit pkgs guestModule; };
       drbd-witness-loss = import ./drbd-witness-loss.nix { inherit pkgs guestModule; };
+      single-node-promoter = import ./single-node-promoter.nix { inherit pkgs guestModule; }; # V2.0a: peer-less mode
     };
 
     # V1.2/V1.6 OS/payload rolling upgrade + TLS-serving (multi-node, staged images).
