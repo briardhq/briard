@@ -77,17 +77,33 @@ func main() {
 		Promoter: []string{"briard-data.service", "podman-briard-payload.service", "briard-vip.service"},
 	}
 
+	// One persistent control connection for the whole guest session -- bring-up AND the
+	// managed upgrade -- matching the product host agent (agent/host dials once and reuses
+	// it for upgrades). The guest agent serves a single connection then exits on its EOF;
+	// the old pattern (BringUpGuest closes its conn, then the upgrade dials a fresh one)
+	// forced the agent to exit + restart and raced that under nested KVM, hanging the
+	// upgrade's reactor.pause (B.20 -- a test-harness artifact, not a product bug).
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		log.Fatalf("control dial: %v", err)
+	}
+	defer conn.Close()
+	g := guestagent.NewClient(conn)
+
 	bringup, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	if err := guestagent.BringUpGuest(bringup, sock, spec); err != nil {
+	if err := g.BringUp(bringup, spec); err != nil {
 		log.Fatalf("bring-up: %v", err)
 	}
+	if err := g.WaitPrimary(bringup, spec.Resource.Name, guestagent.DefaultPollInterval); err != nil {
+		log.Fatalf("bring-up wait-primary: %v", err)
+	}
+	cancel()
 	fmt.Println("CONVERGED") // the testScript waits for this marker
 
-	// M3.3: if handed a broken target generation, drive a managed upgrade and expect
-	// the health-gate to trip and auto-roll-back {code + data} (DESIGN §7.4).
+	// M3.3: if handed a broken target generation, drive a managed upgrade and expect the
+	// health-gate to trip and auto-roll-back {code + data} (DESIGN §7.4) -- same connection.
 	if broken := os.Getenv("BROKEN_SYSTEM"); broken != "" {
-		runBrokenUpgrade(ctx, sock, broken)
+		runBrokenUpgrade(ctx, g, broken)
 	}
 
 	<-ctx.Done() // hold the guest alive until signalled
@@ -97,12 +113,8 @@ func main() {
 // target generation, with promoter-coordinated quiesce (M3.4). A correct run trips
 // the health-gate and rolls back, surfacing as an error here — that is success,
 // printed as ROLLED_BACK for the testScript.
-func runBrokenUpgrade(ctx context.Context, sock, target string) {
-	conn, err := net.Dial("unix", sock)
-	if err != nil {
-		log.Fatalf("upgrade dial: %v", err)
-	}
-	mgr := guest.NewManager(guestagent.NewClient(conn), guest.Config{
+func runBrokenUpgrade(ctx context.Context, g *guestagent.Client, target string) {
+	mgr := guest.NewManager(g, guest.Config{
 		HealthURL:      vipHealth,
 		ReactorSnippet: "briard", // pause/resume the promoter around the swap (M3.4)
 		Logf:           log.Printf,
