@@ -118,6 +118,38 @@ in
     '';
     systemd.tmpfiles.rules = [ "d /etc/drbd-reactor.d 0755 root root -" ];
 
+    # DEBUG (B.20, temporary — REVERT): forward the journal to the serial console for
+    # systemd's own job messages, plus a watchdog that dumps the state needed to see the
+    # enter-maintenance hang: process wait-channels (what the reactor/systemctl block on),
+    # pending systemd jobs, the reactor cgroup, and unit state. Each probe is `timeout`ed
+    # so a wedged PID1 shows as TIMEOUT (a signal) instead of freezing the watchdog.
+    services.journald.extraConfig = "ForwardToConsole=yes\nMaxLevelConsole=info";
+    systemd.services.b20-watchdog = {
+      wantedBy = [ "multi-user.target" ];
+      path = [ pkgs.procps pkgs.coreutils pkgs.systemd pkgs.util-linux pkgs.drbd ];
+      serviceConfig.Type = "simple";
+      script = ''
+        exec > /dev/console 2>&1
+        while true; do
+          echo "===B20=== $(date +%s.%N)"
+          # Did reactor.pause even run? (its WriteFile marker) -- V2.0b paradox.
+          if [ -e /run/briard-maintenance ]; then echo "MARKER=PRESENT"; else echo "MARKER=ABSENT"; fi
+          # Is the reactor actually paused, and is the data mount's service up?
+          printf 'IS-ACTIVE reactor=%s data=%s payload=%s vip=%s\n' \
+            "$(systemctl is-active drbd-reactor.service 2>&1)" \
+            "$(systemctl is-active briard-data.service 2>&1)" \
+            "$(systemctl is-active podman-briard-payload.service 2>&1)" \
+            "$(systemctl is-active briard-vip.service 2>&1)"
+          # Is the DRBD volume mounted, did it demote, does the subvolume exist?
+          if mount | grep -q ' /var/lib/briard '; then echo "MOUNT=yes"; else echo "MOUNT=NO"; fi
+          echo "ROLE=$(timeout 5 drbdadm role r0 2>&1)"
+          echo "LS=$(ls -1 /var/lib/briard 2>&1 | tr '\n' ',')"
+          ps -eo pid,stat,wchan:24,args | grep -iE 'drbd-reactor|systemctl|drbdsetup' | grep -v grep || true
+          sleep 2
+        done
+      '';
+    };
+
     systemd.services.drbd-reactor = {
       description = "drbd-reactor — DRBD failover orchestrator";
       wantedBy = [ "multi-user.target" ];
