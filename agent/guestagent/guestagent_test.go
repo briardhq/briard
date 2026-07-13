@@ -595,8 +595,10 @@ func TestReactorPauseResumeCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := [][]string{
-		// pause: stop the daemon (stays Primary + services up); marker set via WriteFile.
-		{"systemctl", "stop", "drbd-reactor.service"},
+		// pause: stop ONLY the daemon (ignore-dependencies, so it can't deadlock on the
+		// reactor's in-flight target-start ordering, B.20); stays Primary + services up;
+		// marker set via WriteFile.
+		{"systemctl", "--job-mode=ignore-dependencies", "stop", "drbd-reactor.service"},
 		// resume: clear the marker, then restart the daemon (re-adopts, no demote).
 		{"rm", "-f", maintenanceMarker},
 		{"systemctl", "start", "drbd-reactor.service"},

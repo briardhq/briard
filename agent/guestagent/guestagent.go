@@ -470,7 +470,12 @@ func dispatch(x Executor) dispatchFunc {
 			if err := x.WriteFile(maintenanceMarker, nil); err != nil {
 				return nil, err
 			}
-			return nil, run("systemctl", "stop", "drbd-reactor.service")
+			// --job-mode=ignore-dependencies: stop ONLY the reactor, unordered against
+			// other units. Without it the stop job entangles with the reactor's own
+			// in-flight `systemctl start drbd-services@r0.target` via the promoter's
+			// `Before=drbd-reactor.service` drop-in and deadlocks systemd (B.20). Same
+			// discipline as the surgical payload stop below (verbPayloadStop).
+			return nil, run("systemctl", "--job-mode=ignore-dependencies", "stop", "drbd-reactor.service")
 		case verbReactorResume:
 			// Clear the maintenance marker first (rm -f can't fail on a missing file, so a
 			// reactor-start error never strands it -> briard-converge resumes), then restart
