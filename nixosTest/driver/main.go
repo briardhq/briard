@@ -106,7 +106,64 @@ func main() {
 		runBrokenUpgrade(ctx, g, broken)
 	}
 
+	// V2.0c: if handed a target generation, stage the code identity a peer's upgrade would
+	// have replicated, then drive the host-side converge (os.switch to the pin) and prove
+	// the node ends up running it and serving -- the converge-and-serve half of §7.7.
+	if target := os.Getenv("CONVERGE_SYSTEM"); target != "" {
+		runConverge(ctx, g, target)
+	}
+
 	<-ctx.Done() // hold the guest alive until signalled
+}
+
+// runConverge exercises the V2.0c host-driven converge-and-serve path against a real
+// guest. It stages the code identity an upgraded peer would have replicated (SystemPin),
+// reads it back through the exact verb the host's observe loop uses (os.reqsystem), then
+// drives Manager.Converge -- the whole-OS switch the host owns (Principle 8). Success =
+// the guest now runs the pinned closure (proven by a post-switch os.system read, so a
+// no-op can't satisfy it) AND still serves at the VIP; printed CONVERGED_SYSTEM.
+func runConverge(ctx context.Context, g *guestagent.Client, target string) {
+	call := func(d time.Duration, f func(context.Context) error) error {
+		c, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		return f(c)
+	}
+	// Stage the pin as an upgraded peer would (replicated .code-system); SystemPin verifies
+	// the closure is present, so the converge is a select, not a build on a failover path.
+	if err := call(30*time.Second, func(c context.Context) error { return g.SystemPin(c, target) }); err != nil {
+		log.Fatalf("stage data pin %s: %v", target, err)
+	}
+	// Read it back through the host's os.reqsystem verb -- ground truth for "what code the
+	// data demands".
+	var req, cur string
+	if err := call(30*time.Second, func(c context.Context) (err error) { req, err = g.RequiredSystem(c); return }); err != nil || req != target {
+		log.Fatalf("RequiredSystem = %q, err=%v; want %s", req, err, target)
+	}
+	// Confirm the node is genuinely cross-version first, so a passing test can't be a no-op.
+	if err := call(30*time.Second, func(c context.Context) (err error) { cur, err = g.SystemPath(c); return }); err != nil {
+		log.Fatalf("SystemPath: %v", err)
+	}
+	if cur == req {
+		log.Fatalf("already on the pinned system %s -- converge would be a no-op", req)
+	}
+
+	mgr := guest.NewManager(g, guest.Config{
+		HealthURL:      vipHealth,
+		ReactorSnippet: "briard", // pause/resume the promoter around the switch (M3.4)
+		Logf:           log.Printf,
+	})
+	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/var/lib/briard/dummy"}
+	cctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	if err := mgr.Converge(cctx, spec, req); err != nil {
+		log.Fatalf("converge to %s: %v", req, err)
+	}
+	// Prove the switch actually happened (not a no-op): the guest now runs the pin.
+	var sys string
+	if err := call(30*time.Second, func(c context.Context) (err error) { sys, err = g.SystemPath(c); return }); err != nil || sys != target {
+		log.Fatalf("post-converge SystemPath = %q, err=%v; want %s", sys, err, target)
+	}
+	fmt.Printf("CONVERGED_SYSTEM system=%s\n", sys)
 }
 
 // runBrokenUpgrade exercises guest.Manager.Upgrade against a deliberately-broken

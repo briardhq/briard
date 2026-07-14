@@ -26,12 +26,19 @@ let
   haFailover = import ./ha-failover.nix { inherit pkgs; guestModule = haGuestModule; };
 
   # The agent boots the real guest disk under nested QEMU and drives bring-up /
-  # managed upgrade. Heavy (nested VM + a multi-GB guest disk).
-  guestDisk = import ../guest-image/disk-image.nix { inherit nixpkgs pkgs overlay; };
+  # managed upgrade. Heavy (nested VM + a multi-GB guest disk). The disk also bakes a
+  # second, distinct-but-good generation (`.v1System`, via stageSystemModule) as a
+  # warm-standby whole-OS converge target for the V2.0c converge-system test — one shared
+  # disk build carries both it and the broken generation, so no second multi-GB image.
+  guestDisk = import ../guest-image/disk-image.nix {
+    inherit nixpkgs pkgs overlay;
+    stageSystemModule = { environment.etc."briard-generation".text = "v1"; };
+  };
   driverPkg = pkgs.callPackage ./driver/package.nix { };
   agentPkg = pkgs.callPackage ../agent/package.nix { }; # the product agent binary (host + --guest)
   agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk; agent = agentPkg; };
   managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; };
+  convergeSystem = import ./converge-system.nix { inherit pkgs guestDisk; driver = driverPkg; };
 
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
   # dummy guest (like the DRBD net), but each boots a multi-node cluster with
@@ -77,6 +84,7 @@ in
     integration = {
       agent-bringup = agentBringup;
       managed-upgrade = managedUpgrade;
+      converge-system = convergeSystem;
     };
   };
 

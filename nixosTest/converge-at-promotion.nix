@@ -6,11 +6,13 @@
 # carries the *code identity* it was written by (a store path on the replicated
 # volume), and a promoting node reconciles to it before serving.
 #
-# This proves the fail-safe half — "the real prize" (§7.7): a node whose data demands
-# a code identity it cannot satisfy (bits not staged) REFUSES to promote rather than
-# serve stale code against new-format data — turning a silent skew-break into a safe
-# deferral. (The converge-and-serve half, a real generation switch, is the fast-follow
-# that needs a second baked generation.)
+# This proves the fail-safe half — "the real prize" (§7.7): a node whose running code
+# differs from the identity its data demands REFUSES to serve rather than serve stale
+# code against new-format data — turning a silent skew-break into a safe deferral. Since
+# V2.0c the gate only *refuses* (the host agent owns the os.switch that would converge it);
+# with no host in this hermetic test, the refusal is terminal — exactly the safe deferral.
+# (The converge-and-serve half — the host driving the switch — is the nested `converge-system`
+# integration test, which needs a second baked generation + the driver.)
 #
 # Baseline first: with no identity pinned, promotion is unchanged (converge is a
 # no-op) — the pre-V1.2 path still works.
@@ -68,10 +70,10 @@ pkgs.testers.runNixOSTest {
     print(f"primary={primary.name} survivor={survivor.name}")
     primary.succeed("systemctl is-active briard-converge.service") # ran, succeeded (no-op)
 
-    # Arm the hazard: pin the data to a code identity this cluster cannot satisfy (a
-    # store path that isn't realized anywhere), simulating an upgrade whose bits the
-    # survivor never staged. It's a file on the DRBD volume, so it replicates (sync
-    # flushes it under protocol C) to the survivor.
+    # Arm the hazard: pin the data to a code identity the survivor isn't running (a
+    # store path that isn't this generation), simulating an upgrade whose code the
+    # survivor hasn't converged to. It's a file on the DRBD volume, so it replicates
+    # (sync flushes it under protocol C) to the survivor.
     primary.succeed("echo /nix/store/00000000000000000000000000000000-nixos-system-unstaged > /var/lib/briard/.code-system")
     primary.succeed("sync")
 
@@ -79,11 +81,12 @@ pkgs.testers.runNixOSTest {
     # *tries* to promote and serve.
     primary.crash()
 
-    # REFUSE: converge reads the un-staged identity and refuses — the survivor defers
-    # instead of serving old code against new-format data.
-    survivor.wait_until_succeeds("journalctl -u briard-converge.service | grep -q 'refusing to promote'")
+    # REFUSE: the gate reads a code identity != its running system and refuses (V2.0c: it
+    # never switches — the host would, but none is here). The survivor defers instead of
+    # serving old code against new-format data.
+    survivor.wait_until_succeeds("journalctl -u briard-converge.service | grep -q 'refusing to serve'")
     survivor.fail("systemctl is-active podman-briard-payload.service") # payload never came up
     survivor.fail("curl -fsS --max-time 3 http://192.168.1.100:8080/healthz") # VIP never served
-    print("survivor refused to promote against unstaged code — safe deferral")
+    print("survivor refused to serve against mismatched code — safe deferral")
   '';
 }
