@@ -263,16 +263,11 @@ in
         ExecStart = pkgs.writeShellScript "briard-converge" ''
           set -eu
 
-          # 0. Defer while the host is running a managed op (upgrade/rollback). The host
-          #    drives the generation switch itself (os.switch), so an autonomous converge
-          #    here would race it on the nix profile lock and can tear down the data mount
-          #    (V2.0b). The marker is node-local (/run), set/cleared by the host around the
-          #    op via reactor pause/resume (guestagent maintenanceMarker). §7.7 "coordinate
-          #    with the orchestrator, don't fight it" — the promoter already honours this.
-          if [ -e /run/briard-maintenance ]; then
-            echo "briard-converge: host-managed op in progress, deferring" >&2
-            exit 0
-          fi
+          # This gate never switches the OS generation (V2.0c): the host agent is the
+          # single owner of os.switch, so there is no autonomous nix-profile action here
+          # to race a host-managed op on the profile lock (the V2.0b class, now impossible
+          # by construction). The V2.0b /run/briard-maintenance defer marker is therefore
+          # gone — with nothing autonomous to coordinate, there is nothing to hold off.
 
           # 1. Payload image (§7.7 per-service OCI digest) — the PRIMARY data-format
           #    identity: the payload writes the service data, so a promoting node must

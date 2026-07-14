@@ -108,16 +108,6 @@ const (
 	verbResources     = "sys.resources"  // read appliance resource telemetry (V1.7b, soak trends)
 )
 
-// maintenanceMarker flags a host-managed op (upgrade/rollback) in progress. It is
-// node-local by design -- on /run (tmpfs), NEVER the replicated DRBD volume -- so it
-// reflects only this node's maintenance state and self-clears on a guest reboot. While
-// present, autonomous in-guest actors that would switch the OS generation on their own
-// (briard-converge, §7.7 failover self-heal) defer, so they can't race the host's own
-// os.switch on the nix profile lock and tear down the data mount (V2.0b). reactor.pause
-// sets it, reactor.resume clears it -- they bracket every managed op (Manager.enter/
-// exitMaintenance). Pairs with the guest image's briard-converge marker check.
-const maintenanceMarker = "/run/briard-maintenance"
-
 // guestCapabilities is the verb set the guest advertises in its handshake -- the honest
 // capability list a host negotiates against (Client.Supports). Keep in sync with the
 // dispatch switch; a verb absent here is invisible to a capability-checking host even if
@@ -477,19 +467,11 @@ func dispatch(x Executor) dispatchFunc {
 			// down -- deterministic maintenance mode. (v0 is single-resource; per-snippet
 			// `drbd-reactorctl disable` is deferred -- its systemctl reload proved flaky.
 			// The snippet arg is reserved for that future per-resource path.)
-			// Mark the managed-op window (V2.0b) so briard-converge defers for its whole
-			// duration; set before pausing so the flag is up throughout the op.
-			if err := x.WriteFile(maintenanceMarker, nil); err != nil {
-				return nil, err
-			}
 			return nil, run("systemctl", "stop", "drbd-reactor.service")
 		case verbReactorResume:
-			// Clear the maintenance marker first (rm -f can't fail on a missing file, so a
-			// reactor-start error never strands it -> briard-converge resumes), then restart
-			// the daemon; it re-reads config and adopts the already-Primary services, no
-			// restart/demote. (Resume runs no switch-to-configuration, so nothing converges
-			// in this window regardless of marker order.)
-			_ = run("rm", "-f", maintenanceMarker)
+			// Restart the daemon; it re-reads config and adopts the already-Primary services,
+			// with no restart/demote. (No V2.0b maintenance marker to clear -- briard-converge
+			// is a switch-free gate now, so nothing autonomous races a managed op; V2.0c.)
 			return nil, run("systemctl", "start", "drbd-reactor.service")
 		case verbNetConfigure:
 			var req netConfigureRequest
