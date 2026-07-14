@@ -18,6 +18,11 @@ import (
 
 const maxFrame = 8 << 20 // 8 MiB cap so a corrupt length prefix can't allocate wildly
 
+// maxResyncSkips bounds how many stale frames Handshake skips to resync a reconnected
+// channel (B.23). The protocol is synchronous (<=1 reply ever in flight), so 1 would do;
+// the slack tolerates buffering without letting a genuinely broken stream loop forever.
+const maxResyncSkips = 8
+
 type request struct {
 	ID      uint64          `json:"id"`
 	Verb    string          `json:"verb"`
@@ -38,12 +43,14 @@ func writeFrame(w io.Writer, v any) error {
 	if len(b) > maxFrame {
 		return fmt.Errorf("guestagent: frame too large (%d bytes)", len(b))
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(b)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err = w.Write(b)
+	// One Write for header+payload: two Writes could tear a frame if the ctx watcher
+	// closes the channel between them, byte-desyncing the peer (which frame-level resync
+	// can't recover, B.23). A single small write lands whole, so a dropped session leaves
+	// at most a *complete* stale frame -- skippable by id.
+	frame := make([]byte, 4+len(b))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(b)))
+	copy(frame[4:], b)
+	_, err = w.Write(frame)
 	return err
 }
 
@@ -72,6 +79,18 @@ type conn struct {
 }
 
 func (c *conn) call(ctx context.Context, verb string, arg, reply any) error {
+	return c.callResync(ctx, verb, arg, reply, false)
+}
+
+// callResync is call with an optional resync (B.23): when resync is set, it skips stale
+// reply frames -- ones whose id != our request id, left in the stream by a *previous*,
+// dropped session -- up to maxResyncSkips, until the matching reply arrives. Over
+// virtio-serial QEMU keeps the guest port open across a host reconnect, so a re-dial can
+// find the previous session's in-flight reply ahead of ours; every frame readFrame yields
+// is complete + well-framed (it ReadFulls the declared length), so the stale one is
+// skippable by id. Only Handshake -- the first call after a (re)connect -- sets resync; a
+// *mid-session* id mismatch stays a hard desync error (ErrChannelDown -> re-dial).
+func (c *conn) callResync(ctx context.Context, verb string, arg, reply any, resync bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -105,21 +124,27 @@ func (c *conn) call(ctx context.Context, verb string, arg, reply any) error {
 	if err := writeFrame(c.rw, request{ID: id, Verb: verb, Payload: payload}); err != nil {
 		return channelDown(ctx, err)
 	}
-	var resp response
-	if err := readFrame(c.rw, &resp); err != nil {
-		return channelDown(ctx, err)
+	for skips := 0; ; skips++ {
+		var resp response
+		if err := readFrame(c.rw, &resp); err != nil {
+			return channelDown(ctx, err)
+		}
+		if resp.ID == id {
+			if resp.Error != "" {
+				return errors.New(resp.Error)
+			}
+			if reply != nil && len(resp.Payload) > 0 {
+				return json.Unmarshal(resp.Payload, reply)
+			}
+			return nil
+		}
+		// Reply id doesn't match our request. Without resync (a mid-session call) the
+		// channel is desynced -- single-shot, re-dial (B.22a). With resync (Handshake),
+		// skip a bounded number of stale frames from the dropped session (B.23).
+		if !resync || skips >= maxResyncSkips {
+			return fmt.Errorf("%w: reply id %d != request id %d", ErrChannelDown, resp.ID, id)
+		}
 	}
-	if resp.ID != id {
-		// Framing desynced -- the channel is single-shot after this, re-dial (B.22a).
-		return fmt.Errorf("%w: reply id %d != request id %d", ErrChannelDown, resp.ID, id)
-	}
-	if resp.Error != "" {
-		return errors.New(resp.Error)
-	}
-	if reply != nil && len(resp.Payload) > 0 {
-		return json.Unmarshal(resp.Payload, reply)
-	}
-	return nil
 }
 
 func (c *conn) close() error { return c.rw.Close() }

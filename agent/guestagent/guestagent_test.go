@@ -2,6 +2,7 @@ package guestagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"path/filepath"
@@ -209,6 +210,35 @@ func TestHandshake(t *testing.T) {
 	}
 	if g.Supports("bogus.verb") {
 		t.Error("guest must not advertise a bogus verb")
+	}
+}
+
+// On a reconnect the still-open virtio-serial stream can carry a stale in-flight reply
+// from the *dropped* session ahead of the handshake reply (QEMU keeps the guest port open
+// across a host re-dial, B.23). Handshake must resync past such stale frames, not fail on
+// the id mismatch -- otherwise a reconnect never recovers (the observed agent-bringup
+// freeze/thaw failure).
+func TestHandshakeResyncsPastStaleFrame(t *testing.T) {
+	cc, sc := net.Pipe()
+	g := NewClient(cc)
+	t.Cleanup(func() { g.Close() })
+	go func() {
+		var req request
+		if err := readFrame(sc, &req); err != nil { // read the verbHello request
+			return
+		}
+		// A leftover reply from the previous session (unrelated high id), THEN the real
+		// handshake reply. The host must skip the first and match the second.
+		hello, _ := json.Marshal(api.GuestHello{Version: api.GuestProtocol, Capabilities: []string{verbHello}})
+		_ = writeFrame(sc, response{ID: req.ID + 42, Payload: json.RawMessage(`"stale reply from a dropped session"`)})
+		_ = writeFrame(sc, response{ID: req.ID, Payload: hello})
+	}()
+	h, err := g.Handshake(context.Background())
+	if err != nil {
+		t.Fatalf("Handshake must resync past a stale frame, got: %v", err)
+	}
+	if h.Version != api.GuestProtocol {
+		t.Errorf("version = %d, want %d (resynced to the real reply)", h.Version, api.GuestProtocol)
 	}
 }
 

@@ -2,8 +2,10 @@
 # NESTED QEMU and drives DRBD bring-up over the virtio-serial channel, converging to
 # quorate Primary, then holds it in its observe loop. This is the integration test the
 # net.Pipe unit tests stand in for, and (V1.0) the end-to-end proof that the host path
-# promoted out of the driver actually works. Heavy (a nested VM + a multi-GB guest
-# disk), so it rides the `integration` tag; `nix flake check` boots no VM tests. Run:
+# promoted out of the driver actually works. Also covers B.22a+B.23 reconnect: a frozen
+# guest drops the channel and the agent re-dials + resyncs past the stale in-flight reply
+# rather than going blind. Heavy (a nested VM + a multi-GB guest disk), so it rides the
+# `integration` tag; `nix flake check` boots no VM tests. Run:
 #   nix build .#tests.agent-bringup -L   (or the whole tag: nix build .#integration)
 { pkgs, guestDisk, agent }:
 pkgs.testers.runNixOSTest {
@@ -60,6 +62,30 @@ pkgs.testers.runNixOSTest {
         "journalctl -u briard-agent | grep -q 'status node=guest role=anchor primary=true quorate=true connected=0 healthy=true'",
         timeout=60,
     )
-    print(host.succeed("journalctl -u briard-agent | tail -20"))
+
+    # --- B.22a + B.23: the host recovers a dropped control channel ---
+    # Freeze the nested guest (SIGSTOP the guest QEMU) so the host's next control call
+    # blocks and hits its 5 s deadline; the wire watcher then closes the channel
+    # (ErrChannelDown) -- the event that, pre-B.22a, blinded the host to the guest
+    # *forever* (it dialed once and observe never re-dialed).
+    qemu = host.succeed("pgrep -f guest.qcow2").strip().splitlines()[0]
+    host.succeed(f"kill -STOP {qemu}")
+    host.wait_until_succeeds("journalctl -u briard-agent | grep -q 'control channel down'", timeout=60)
+
+    # Thaw it: the reconnect loop re-dials and re-handshakes. On thaw the guest flushes the
+    # reply it was frozen mid-computing (a stale frame from the dropped session) ahead of
+    # the handshake reply, since QEMU keeps the guest port open across the reconnect -- so
+    # the handshake must *resync* past it (B.23), not fail on the id mismatch. Proven by the
+    # reconnect log, the VIP serving again, and a fresh healthy status line after the thaw.
+    host.succeed(f"kill -CONT {qemu}")
+    host.wait_until_succeeds("journalctl -u briard-agent | grep -q 'control channel reconnected'", timeout=120)
+    host.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=90)
+    since = host.succeed("date +'%Y-%m-%d %H:%M:%S'").strip()
+    host.wait_until_succeeds(
+        f"journalctl -u briard-agent --since='{since}' | grep -q 'healthy=true'",
+        timeout=60,
+    )
+    print("host recovered a dropped control channel (B.22a re-dial + B.23 resync)")
+    print(host.succeed("journalctl -u briard-agent | tail -30"))
   '';
 }

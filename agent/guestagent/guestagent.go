@@ -737,7 +737,9 @@ func NewClient(rw io.ReadWriteCloser) *Client { return &Client{c: &conn{rw: rw}}
 // should call this once, right after connecting (and after any reconnect).
 func (g *Client) Handshake(ctx context.Context) (api.GuestHello, error) {
 	var h api.GuestHello
-	if err := g.c.call(ctx, verbHello, nil, &h); err != nil {
+	// resync=true: on a reconnect, a stale in-flight reply from the dropped session can sit
+	// ahead of ours in the still-open virtio-serial stream (B.23) -- skip it, don't fail.
+	if err := g.c.callResync(ctx, verbHello, nil, &h, true); err != nil {
 		return h, fmt.Errorf("guestagent: handshake: %w", err)
 	}
 	if !compatibleGuest(h.Version) {
