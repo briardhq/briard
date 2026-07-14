@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"briard.io/agent/drbd"
+	"briard.io/agent/guestagent"
 	"briard.io/agent/overlay"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
@@ -253,7 +255,7 @@ func TestSnapshot_HealthFollowsQuorumWhenNoURL(t *testing.T) {
 	cfg.Resource.Name = "r0"
 
 	qs := model.QuorumState{Primary: true, Quorate: true, Connected: 2}
-	st := cfg.snapshot(context.Background(), fakeStatus{qs: qs}, "briard-dummy:v1", "/nix/store/sys")
+	st, _ := cfg.snapshot(context.Background(), fakeStatus{qs: qs}, "briard-dummy:v1", "/nix/store/sys")
 	if st.NodeName != "n1" || st.Role != model.RoleAnchor {
 		t.Errorf("identity not preserved: %+v", st)
 	}
@@ -346,9 +348,40 @@ func TestCurrentImage(t *testing.T) {
 	}
 }
 
+// observe returns ErrChannelDown so Run re-dials (B.22a) — the fix for the pre-B.22a gap
+// where a single dropped channel blinded the host forever.
+func TestObserveReturnsOnChannelDown(t *testing.T) {
+	cfg := Config{Node: "n1", Role: model.RoleAnchor, StatusEvery: time.Millisecond}
+	cfg.Resource.Name = "r0"
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // safety net
+	defer cancel()
+	err := cfg.observe(ctx, fakeStatus{err: guestagent.ErrChannelDown}, nil, nil, nil, func(string, ...any) {})
+	if !errors.Is(err, guestagent.ErrChannelDown) {
+		t.Errorf("observe = %v, want ErrChannelDown (to trigger reconnect)", err)
+	}
+}
+
+// A verb-level read error (channel alive, guest degraded) must NOT trigger a reconnect —
+// observe keeps observing (reporting degraded) until ctx, so a cold DRBD can't spin the
+// reconnect loop.
+func TestObserveRidesOutVerbError(t *testing.T) {
+	cfg := Config{Node: "n1", Role: model.RoleAnchor, StatusEvery: time.Millisecond}
+	cfg.Resource.Name = "r0"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	r := fakeStatus{err: errors.New("drbdsetup: no such resource r0")} // verb error, channel fine
+	if err := cfg.observe(ctx, r, nil, nil, nil, func(string, ...any) {}); err != nil {
+		t.Errorf("observe on a verb error = %v, want nil (keep observing until ctx)", err)
+	}
+}
+
 func TestSnapshot_StatusErrorIsUnhealthy(t *testing.T) {
 	cfg := Config{Node: "n1", Role: model.RoleAnchor}
-	st := cfg.snapshot(context.Background(), fakeStatus{err: errors.New("channel down")}, "", "")
+	sentinel := errors.New("channel down")
+	st, err := cfg.snapshot(context.Background(), fakeStatus{err: sentinel}, "", "")
+	if !errors.Is(err, sentinel) {
+		t.Errorf("snapshot must return the read error (for the reconnect gate), got %v", err)
+	}
 	if st.NodeName != "n1" {
 		t.Errorf("identity must survive a status error, got %+v", st)
 	}
@@ -366,7 +399,7 @@ func TestSnapshot_HealthURLProbedNotQuorum(t *testing.T) {
 	defer sick.Close()
 
 	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: sick.URL}
-	st := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}}, "", "")
+	st, _ := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}}, "", "")
 	if !st.Quorum.Quorate {
 		t.Fatal("precondition: node is quorate")
 	}
@@ -379,7 +412,7 @@ func TestSnapshot_HealthURLProbedNotQuorum(t *testing.T) {
 	}))
 	defer ok.Close()
 	cfg.HealthURL = ok.URL
-	st = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: false}}, "", "")
+	st, _ = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: false}}, "", "")
 	if !st.Healthy {
 		t.Error("200 from the payload must read healthy")
 	}

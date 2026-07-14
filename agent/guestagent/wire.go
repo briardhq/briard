@@ -103,14 +103,15 @@ func (c *conn) call(ctx context.Context, verb string, arg, reply any) error {
 	}()
 
 	if err := writeFrame(c.rw, request{ID: id, Verb: verb, Payload: payload}); err != nil {
-		return ctxOr(ctx, err)
+		return channelDown(ctx, err)
 	}
 	var resp response
 	if err := readFrame(c.rw, &resp); err != nil {
-		return ctxOr(ctx, err)
+		return channelDown(ctx, err)
 	}
 	if resp.ID != id {
-		return fmt.Errorf("guestagent: reply id %d != request id %d", resp.ID, id)
+		// Framing desynced -- the channel is single-shot after this, re-dial (B.22a).
+		return fmt.Errorf("%w: reply id %d != request id %d", ErrChannelDown, resp.ID, id)
 	}
 	if resp.Error != "" {
 		return errors.New(resp.Error)
@@ -130,6 +131,20 @@ func ctxOr(ctx context.Context, err error) error {
 		return cerr
 	}
 	return err
+}
+
+// ErrChannelDown marks a transport-level failure of the control channel: a write/read
+// failed, or a per-call deadline closed it mid-frame. The channel is single-shot after
+// any of these (its framing is desynced), so the host re-dials (host.Run's reconnect
+// loop, B.22a). A *verb* error -- the guest ran the request and returned an error string
+// -- is NOT this: the round-trip completed, the channel is fine, so callers see the plain
+// error and keep using the connection. A mid-call deadline wraps *both* ErrChannelDown and
+// context.DeadlineExceeded, so a bounded op still detects its timeout while the observe
+// loop still detects the dead channel.
+var ErrChannelDown = errors.New("guestagent: control channel down")
+
+func channelDown(ctx context.Context, err error) error {
+	return fmt.Errorf("%w: %w", ErrChannelDown, ctxOr(ctx, err))
 }
 
 // serve is the guest end: read requests, dispatch to d, write responses, until

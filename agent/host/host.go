@@ -12,6 +12,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"net"
@@ -199,13 +200,16 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 
 	// A guest.Manager so an `upgrade` directive can drive a health-gated payload
 	// upgrade (V1.2). nil-safe: a witness / payload-less node just won't act on it.
+	// guestCfg is hoisted so the reconnect loop can rebuild the Manager on a fresh
+	// connection (B.22a).
+	guestCfg := guest.Config{
+		HealthURL:         cfg.HealthURL,
+		ReactorSnippet:    cfg.ReactorSnippet,
+		SnapshotRetention: cfg.SnapshotRetention,
+	}
 	var mgr *guest.Manager
 	if cfg.Service.Name != "" {
-		mgr = guest.NewManager(client, guest.Config{
-			HealthURL:         cfg.HealthURL,
-			ReactorSnippet:    cfg.ReactorSnippet,
-			SnapshotRetention: cfg.SnapshotRetention,
-		})
+		mgr = guest.NewManager(client, guestCfg)
 	}
 	// Redundancy alerting (V1.3): a data node warns when it loses a replica connection
 	// while still serving. Ntfy if a topic URL is configured, else a log-only notifier
@@ -222,11 +226,80 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 			alerter = newRedundancyAlerter(n, cfg.Node, peers, logf)
 		}
 	}
-	return cfg.observe(ctx, client, mgr, alerter, n, logf)
+	// Observe with reconnect (B.22a). The guest agent serves one connection then exits
+	// (systemd restarts it), and a per-call deadline also closes the channel — either way
+	// observe returns ErrChannelDown, and we re-dial + re-handshake rather than go blind
+	// forever (the pre-B.22a behaviour: one drop and the host never sees the guest again).
+	// A warm guest just re-attaches and observe resumes; a guest that stays unreachable
+	// keeps us retrying (escalating to a VM reboot is B.22b). A cancelled ctx is a clean
+	// shutdown.
+	for {
+		err := cfg.observe(ctx, client, mgr, alerter, n, logf)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !errors.Is(err, guestagent.ErrChannelDown) {
+			return err // observe only returns nil (handled above) or ErrChannelDown
+		}
+		logf("control channel down (%v); reconnecting", err)
+		_ = client.Close()
+		client, err = reconnect(ctx, cfg.ControlSock, logf)
+		if err != nil {
+			return nil // ctx cancelled while reconnecting — clean shutdown
+		}
+		if mgr != nil {
+			mgr = guest.NewManager(client, guestCfg) // rebind to the fresh connection
+		}
+	}
 }
 
-// observe reads the node's status on a fixed cadence until ctx is cancelled. A
-// cancelled ctx is a clean shutdown, not an error.
+// reconnect re-dials the control socket and re-handshakes, retrying with backoff until it
+// succeeds or ctx is cancelled (B.22a). It recovers a bounced guest agent (it serves one
+// connection then exits, and systemd restarts it) without disturbing a warm guest — the
+// host just re-attaches. The first attempt waits one backoff so systemd has a moment to
+// restart the agent. A guest that stays unreachable keeps us here; escalating to a VM
+// reboot is B.22b.
+func reconnect(ctx context.Context, sock string, logf func(string, ...any)) (*guestagent.Client, error) {
+	backoff := time.Second
+	for attempt := 1; ; attempt++ {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+		client, err := connectAndHandshake(ctx, sock)
+		if err == nil {
+			logf("control channel reconnected (attempt %d)", attempt)
+			return client, nil
+		}
+		logf("reconnect attempt %d failed: %v", attempt, err)
+		if backoff < 15*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+// connectAndHandshake dials the control socket and negotiates the protocol (B.8) — the
+// handshake both proves the channel is live and re-learns the (possibly restarted) guest's
+// capabilities. Bounded so a mute guest doesn't hang the dial.
+func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, error) {
+	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		return nil, err
+	}
+	client := guestagent.NewClient(conn)
+	if _, err := client.Handshake(dctx); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+// observe reads the node's status on a fixed cadence until ctx is cancelled or the control
+// channel drops. A cancelled ctx is a clean shutdown (nil); a dropped channel returns
+// ErrChannelDown so Run reconnects (B.22a).
 func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, logf func(string, ...any)) error {
 	var rep *reporter // report status up + apply directives down (V1.1d); nil = standalone
 	if cfg.ControllerURL != "" {
@@ -240,7 +313,10 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		// converged-at-promotion. The image is also the payload-upgrade baseline.
 		img := cfg.currentImage(ctx, r)
 		sys := cfg.currentSystem(ctx, r)
-		st := cfg.snapshot(ctx, r, img, sys)
+		st, err := cfg.snapshot(ctx, r, img, sys)
+		if errors.Is(err, guestagent.ErrChannelDown) {
+			return err // channel dead -> Run re-dials (B.22a); a verb error just reports degraded
+		}
 		st.Overlay = cfg.overlayStatus(ctx)  // V1.5: remote-reach signal (nil when no overlay)
 		st.Resources = cfg.resources(ctx, r) // V1.7b: resource telemetry for the soak trend oracle
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s%s",
@@ -377,14 +453,16 @@ func parseSelfVmRSSKB(status []byte) int64 {
 // snapshot reads the node's current state into an api.NodeStatus (the payload
 // V1.1d will report up the shared/api seam). A failed Status read surfaces as a
 // non-quorate, unhealthy snapshot rather than a hard error -- the observe loop
-// must ride out transient control-channel hiccups.
-func (cfg Config) snapshot(ctx context.Context, r statusReader, served, system string) api.NodeStatus {
+// must ride out transient control-channel hiccups. The read error is returned
+// alongside so the loop can tell a dead channel (ErrChannelDown -> reconnect,
+// B.22a) from a mere degraded read (verb error -> keep observing, report degraded).
+func (cfg Config) snapshot(ctx context.Context, r statusReader, served, system string) (api.NodeStatus, error) {
 	st := api.NodeStatus{NodeName: cfg.Node, Role: cfg.Role, Image: served, System: system}
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	qs, err := r.Status(rctx, cfg.Resource.Name)
 	if err != nil {
-		return st // zero QuorumState, Healthy=false
+		return st, err // zero QuorumState, Healthy=false
 	}
 	st.Quorum = qs
 	if cfg.HealthURL == "" {
@@ -392,7 +470,7 @@ func (cfg Config) snapshot(ctx context.Context, r statusReader, served, system s
 	} else {
 		st.Healthy = probeHealth(rctx, cfg.HealthURL)
 	}
-	return st
+	return st, nil
 }
 
 // currentImage reports the payload image this node actually serves: the replicated pin

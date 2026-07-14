@@ -52,13 +52,30 @@ func TestWireRoundTripAndSequentialIDs(t *testing.T) {
 
 func TestWireHandlerErrorPropagates(t *testing.T) {
 	c := wirePair(t)
-	if err := c.call(context.Background(), "boom", nil, nil); err == nil || err.Error() != "kaboom" {
+	err := c.call(context.Background(), "boom", nil, nil)
+	if err == nil || err.Error() != "kaboom" {
 		t.Errorf("err = %v, want kaboom", err)
+	}
+	// A verb error is NOT a dead channel — the round-trip completed, so the host must
+	// keep the connection (not reconnect, B.22a).
+	if errors.Is(err, ErrChannelDown) {
+		t.Error("a verb error must not be ErrChannelDown")
 	}
 	// The stream survives a handler error — the next call still works.
 	var out string
 	if err := c.call(context.Background(), "echo", "z", &out); err != nil || out != "zz" {
 		t.Errorf("post-error call: out=%q err=%v", out, err)
+	}
+}
+
+// A dead transport surfaces as ErrChannelDown so the host re-dials (B.22a), unlike a verb
+// error which leaves the channel usable.
+func TestWireChannelDownOnDeadConn(t *testing.T) {
+	cc, _ := net.Pipe()
+	c := &conn{rw: cc}
+	cc.Close()
+	if err := c.call(context.Background(), "echo", "a", nil); !errors.Is(err, ErrChannelDown) {
+		t.Errorf("call on a closed conn = %v, want ErrChannelDown", err)
 	}
 }
 
@@ -107,6 +124,11 @@ func TestCallHonorsContextOnStuckGuest(t *testing.T) {
 	case err := <-done:
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("err = %v, want DeadlineExceeded", err)
+		}
+		// The deadline closed the channel mid-frame, so it's also ErrChannelDown: a
+		// bounded op sees its timeout AND the observe loop reconnects (B.22a).
+		if !errors.Is(err, ErrChannelDown) {
+			t.Errorf("a mid-call deadline must also be ErrChannelDown, got %v", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("call hung despite a ctx deadline")
