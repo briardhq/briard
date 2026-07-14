@@ -165,6 +165,31 @@ func TestPayloadImage(t *testing.T) {
 	}
 }
 
+// RequiredSystem reads the whole-OS pin file (os.pin's write); the host compares it to
+// current-system and drives os.switch on a mismatch (V2.0c). No pin -> "" (nothing to
+// converge to), the pre-V1.2 / single-node path.
+func TestRequiredSystem(t *testing.T) {
+	f := &fakeExec{runFn: func(name string, args []string) ([]byte, error) {
+		if name == "cat" && len(args) == 1 && args[0] == "/var/lib/briard/.code-system" {
+			return []byte("/nix/store/abc-nixos-system\n"), nil
+		}
+		return nil, nil
+	}}
+	got, err := dial(t, f).RequiredSystem(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "/nix/store/abc-nixos-system" {
+		t.Errorf("RequiredSystem = %q, want /nix/store/abc-nixos-system (trimmed pin)", got)
+	}
+
+	// No pin: cat errors -> "".
+	f2 := &fakeExec{runFn: func(string, []string) ([]byte, error) { return nil, errors.New("No such file") }}
+	if got, err := dial(t, f2).RequiredSystem(context.Background()); err != nil || got != "" {
+		t.Errorf("absent pin: got (%q,%v), want (\"\",nil)", got, err)
+	}
+}
+
 // Handshake negotiates the protocol: version + the advertised capability set, which the
 // host checks with Supports (B.8).
 func TestHandshake(t *testing.T) {

@@ -240,17 +240,23 @@ in
     # running code to the code identity the data carries (codeIdFile, replicated). The
     # data is ground truth for "what code should run here" — same reconcile-from-DRBD
     # pattern as the reactor reading role. Ordered after the volume mount (must read
-    # the file) and required by the payload, so on a mismatch the payload can't serve
-    # until this converges — or, if the required bits aren't staged, this REFUSES (exit
-    # non-zero) so the node defers instead of serving old code against new-format data.
-    # Empty/absent codeIdFile or an already-matching system => proceed (no-op) — the
-    # single-node/pre-V1.2 path is unchanged.
+    # the file) and required by the payload, so on a mismatch the payload can't serve.
+    #
+    # V2.0c (DESIGN Principle 8): this is a *gate*, not a switcher. For the payload it
+    # still selects (a local `podman tag`, same-version-safe, off the nix lock). For the
+    # whole-OS closure it only ever REFUSES on a mismatch — the host agent owns every
+    # OS-generation switch (os.switch, serialized against upgrades) and converges this
+    # node over the control channel, so an autonomous in-guest switch can't race it on
+    # the nix profile lock or tear down the data mount (the V2.0b class). Either way, a
+    # node that can't satisfy the pin defers instead of serving old code against new-
+    # format data. Empty/absent codeIdFile or an already-matching system => proceed
+    # (no-op) — the single-node/pre-V1.2 path is unchanged.
     systemd.services.briard-converge = {
-      description = "Converge code to the data's replicated code identity (DESIGN §7.7)";
+      description = "Gate the payload on code↔data identity; refuse on OS mismatch (DESIGN §7.7, Principle 8)";
       wantedBy = [ ];
       after = [ "briard-data.service" "briard-payload-warm.service" ];
       requires = [ "briard-data.service" ];
-      path = [ pkgs.nix pkgs.coreutils pkgs.podman ];
+      path = [ pkgs.coreutils pkgs.podman ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -283,20 +289,19 @@ in
             fi
           fi
 
-          # 2. System closure (§7.7 global subvol) — the rare, heavy OS case. Switch to
-          #    the pre-staged generation the data expects, or refuse. (The switch branch
-          #    needs a hostname-independent image, so it's exercised on the fleet/disk
-          #    tier, not the framework; the refuse branch is proven hermetically.)
+          # 2. System closure (§7.7 global subvol) — the rare, heavy OS case. GATE ONLY
+          #    (V2.0c, DESIGN Principle 8): if the running code != the data's pin, REFUSE
+          #    — never nix-env --set / switch-to-configuration here. The host agent owns
+          #    every OS-generation switch (it already does for managed upgrades) and drives
+          #    the convergence over the control channel (os.switch), serialized against
+          #    upgrades, so an autonomous in-guest switch can't race it on the nix profile
+          #    lock or tear down the data mount (the V2.0b class). The host observes this
+          #    refusal (a Primary node not yet serving) and converges; then this re-passes.
           req=$(cat ${codeIdFile} 2>/dev/null || true)
           cur=$(readlink -f /run/current-system)
           if [ -n "$req" ] && [ "$req" != "$cur" ]; then
-            if [ -e "$req" ]; then
-              nix-env -p /nix/var/nix/profiles/system --set "$req"
-              "$req"/bin/switch-to-configuration switch
-            else
-              echo "briard-converge: required system $req is not staged; refusing to promote" >&2
-              exit 1
-            fi
+            echo "briard-converge: running code $cur != data pin $req; awaiting host converge; refusing to serve" >&2
+            exit 1 # fail-safe gate: defer until the host switches this node's OS generation
           fi
           exit 0 # code matches the data (or nothing pinned) -> serve
         '';

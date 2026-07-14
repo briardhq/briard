@@ -72,6 +72,7 @@ const (
 	verbOSPin         = "os.pin"         // pin the system closure the data expects (§7.7, whole-OS)
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
 	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
+	verbOSReqSystem   = "os.reqsystem"   // read the system closure the data pins (os.pin's write), or ""
 )
 
 // Payload-image identity (§7.7 per-service OCI digest), the primary code↔data pin: the
@@ -125,7 +126,7 @@ var guestCapabilities = []string{
 	verbSetHostname, verbProvision, verbUp, verbReactor, verbStatus, verbNetConfigure,
 	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
-	verbOSSystem, verbOSSwitch, verbOSPin,
+	verbOSSystem, verbOSSwitch, verbOSPin, verbOSReqSystem,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
 	verbResources,
@@ -340,6 +341,17 @@ func dispatch(x Executor) dispatchFunc {
 			// the pinned image though it never applied the upgrade itself. Absent pin => "";
 			// the host falls back to the baked default. `cat` errors (no file) => "".
 			out, err := x.Run(ctx, "cat", payloadPinPath)
+			if err != nil {
+				return "", nil
+			}
+			return strings.TrimSpace(string(out)), nil
+		case verbOSReqSystem:
+			// The whole-OS closure the data pins (§7.7, os.pin's replicated write) -- the
+			// read counterpart of os.pin, symmetric to payload.image reading payload.pin.
+			// The host compares it to os.system (current-system) and, on a mismatch after
+			// promotion, drives os.switch itself (V2.0c, Principle 8): the host owns every
+			// generation switch; briard-converge only gates. Absent pin / no file => "".
+			out, err := x.Run(ctx, "cat", codePinPath)
 			if err != nil {
 				return "", nil
 			}
@@ -911,6 +923,17 @@ func (g *Client) Switch(ctx context.Context, closure string) error {
 // it, or refuses if absent. This is what makes an OS upgrade cluster-safe, not single-node.
 func (g *Client) SystemPin(ctx context.Context, closure string) error {
 	return g.c.call(ctx, verbOSPin, systemRequest{Path: closure}, nil)
+}
+
+// RequiredSystem reads the system closure the data pins (§7.7) -- the read counterpart of
+// SystemPin's write, and the whole-OS analog of PayloadImage. Empty when nothing is
+// pinned. The host compares it against SystemPath and, on a mismatch after promotion,
+// drives os.switch itself (V2.0c, Principle 8): the host owns every generation switch;
+// the guest's briard-converge only gates (refuses) on the mismatch.
+func (g *Client) RequiredSystem(ctx context.Context) (string, error) {
+	var path string
+	err := g.c.call(ctx, verbOSReqSystem, nil, &path)
+	return path, err
 }
 
 // ReactorPause suspends drbd-reactor's promoter for a snippet (maintenance mode):
