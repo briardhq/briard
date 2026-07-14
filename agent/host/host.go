@@ -112,6 +112,7 @@ type guestReader interface {
 	statusReader
 	PayloadImage(ctx context.Context) (string, error)
 	SystemPath(ctx context.Context) (string, error)
+	RequiredSystem(ctx context.Context) (string, error) // V2.0c: the system closure the data pins ("" if none)
 	Resources(ctx context.Context, unit, dataDir string) (api.NodeResources, error)
 }
 
@@ -245,7 +246,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image,
 			resourceLog(st.Resources))
-		alerter.observe(ctx, st) // V1.3: edge-triggered redundancy warning (nil-safe on witness/single-node)
+		alerter.observe(ctx, st)                // V1.3: edge-triggered redundancy warning (nil-safe on witness/single-node)
+		cfg.converge(ctx, r, up, st, sys, logf) // V2.0c: host-driven code→data convergence on a promoted mismatch
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			directives, err := rep.report(rctx, st)
@@ -264,6 +266,38 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		case <-t.C:
 		}
 	}
+}
+
+// converge brings a promoted node's running code up to the identity its data demands
+// (§7.7) when they differ -- the host-driven half of V2.0c. briard-converge in the guest
+// only *gates* (refuses to serve on a mismatch); the host observes that refusal (this
+// node is Primary but its current-system != the data's pinned closure) and drives the
+// OS-generation switch itself. It runs in this one observe goroutine, so it's serialized
+// with the upgrade directives that also switch (applyDirective) by construction -- that
+// single owner is the Principle-8 guarantee the V2.0b converge/switch race can't recur.
+// Best-effort and forward-only: a failure leaves the node deferring (the gate still
+// refuses) and the next cycle retries -- never serving stale code against new-format data.
+func (cfg Config) converge(ctx context.Context, r guestReader, up upgrader, st api.NodeStatus, sys string, logf func(string, ...any)) {
+	if up == nil || cfg.Service.Name == "" || !st.Quorum.Primary || sys == "" {
+		return // payload-less / witness, not promoted, or current-system unread this cycle
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	req, err := r.RequiredSystem(rctx)
+	cancel()
+	if err != nil || req == "" || req == sys {
+		return // no pin, transient read error, or already converged -- nothing to do
+	}
+	logf("converge node=%s: running code %s != data pin %s; host driving os.switch", cfg.Node, sys, req)
+	// Bounded like the OS-upgrade directive (heavy: activation + service restarts). A
+	// failure is logged and the node keeps deferring; the degraded status the next cycle
+	// reports is the signal the controller reads -- no per-cycle escalation spam.
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	if err := up.Converge(cctx, cfg.Service, req); err != nil {
+		logf("converge node=%s failed (node still deferring): %v", cfg.Node, err)
+		return
+	}
+	logf("converge node=%s: now running %s", cfg.Node, req)
 }
 
 // overlayStatus reads the overlay's health for the status snapshot. Nil when no

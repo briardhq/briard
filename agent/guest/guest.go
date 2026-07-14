@@ -314,6 +314,45 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 	return ref, nil
 }
 
+// Converge brings a *promoted* node's running code up to the identity its data demands
+// (§7.7) when they differ -- the host-driven half of V2.0c. The guest's briard-converge
+// only *gates* (it refuses to serve when current-system != the data's pin); the host
+// reads that pin (Client.RequiredSystem) and drives the OS-generation switch here, so no
+// autonomous in-guest switch can race the orchestrator on the nix profile lock (Principle
+// 8, the V2.0b class). Bracketed by maintenance like Upgrade, so the paused promoter
+// doesn't fight the switch. target is the data's pinned closure, already staged (a
+// converge is select-not-build on the failover path, §7.7).
+//
+// Forward-only: NO snapshot / rollback. The data is already new-format, so old code can't
+// serve it -- reverting is not a recovery. On any failure the node keeps deferring (the
+// gate still refuses) and the caller retries next cycle; a peer with matching code serves
+// meanwhile. That deferral IS the safety, exactly as the gate's refuse branch.
+func (m *Manager) Converge(ctx context.Context, spec model.ServiceSpec, target string) (err error) {
+	m.cfg.Logf("converge %s: enter maintenance (code -> %s)", spec.Name, target)
+	if e := m.enterMaintenance(ctx); e != nil {
+		return fmt.Errorf("enter maintenance: %w", e)
+	}
+	defer func() {
+		if e := m.exitMaintenance(ctx); e != nil {
+			err = errors.Join(err, fmt.Errorf("exit maintenance: %w", e))
+		}
+	}()
+
+	m.cfg.Logf("converge %s: switch to data pin %s", spec.Name, target)
+	if e := m.Switch(ctx, target); e != nil {
+		return fmt.Errorf("switch to %s: %w", target, e)
+	}
+	// Start the payload: systemd pulls in briard-converge (requires=), whose gate now
+	// passes (current-system == target) and lets the payload serve. One start re-runs the
+	// gate that had refused -- no separate restart verb needed.
+	m.cfg.Logf("converge %s: start payload", spec.Name)
+	if e := m.Start(ctx, spec); e != nil {
+		return fmt.Errorf("start payload: %w", e)
+	}
+	m.cfg.Logf("converge %s: converged to %s", spec.Name, target)
+	return nil
+}
+
 // rollbackPayload reverts {image + data} together to ref (§7.4), detached-context like
 // rollback: re-pin the old image, restore the data snapshot, re-raise the payload.
 func (m *Manager) rollbackPayload(ctx context.Context, spec model.ServiceSpec, ref SnapshotRef, cause error) error {

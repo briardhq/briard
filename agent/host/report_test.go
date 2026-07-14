@@ -66,6 +66,7 @@ type fakeUpgrader struct {
 	err            error
 	called         bool
 	sysCalled      bool
+	convCalled     bool
 }
 
 func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error) {
@@ -76,6 +77,11 @@ func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec,
 func (f *fakeUpgrader) Upgrade(_ context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error) {
 	f.sysCalled, f.spec, f.target = true, spec, target
 	return guest.SnapshotRef{}, f.err
+}
+
+func (f *fakeUpgrader) Converge(_ context.Context, spec model.ServiceSpec, target string) error {
+	f.convCalled, f.spec, f.target = true, spec, target
+	return f.err
 }
 
 func (f *fakeUpgrader) WriteCert(_ context.Context, cert, key string) error {

@@ -62,7 +62,8 @@ func (r *reporter) report(ctx context.Context, st api.NodeStatus) ([]api.Directi
 type upgrader interface {
 	UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error)
 	Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error)
-	WriteCert(ctx context.Context, cert, key string) error // V1.6b: apply a renewed cert to the vol
+	Converge(ctx context.Context, spec model.ServiceSpec, target string) error // V2.0c: host-driven failover code↔data converge
+	WriteCert(ctx context.Context, cert, key string) error                     // V1.6b: apply a renewed cert to the vol
 }
 
 // applyDirective acts on a directive from the controller (V1.1d down-channel). The

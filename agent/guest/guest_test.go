@@ -19,6 +19,7 @@ type fakeControl struct {
 	activeErr               error
 	system                  string   // current system path (SystemPath)
 	switches                []string // closures passed to Switch, in order
+	switchErr               error    // Switch returns this (converge can't reach the staged closure)
 	snapDataDir, snapTo     string
 	snapErr                 error
 	restoreFrom, restoreDir string
@@ -52,7 +53,7 @@ func (f *fakeControl) SystemPath(context.Context) (string, error) { return f.sys
 func (f *fakeControl) Switch(_ context.Context, closure string) error {
 	f.switches = append(f.switches, closure)
 	f.ops = append(f.ops, "switch")
-	return nil
+	return f.switchErr
 }
 func (f *fakeControl) PayloadPin(_ context.Context, ref string) error {
 	f.pins = append(f.pins, ref)
@@ -329,6 +330,48 @@ func TestUpgradePromoterRollbackAlwaysResumes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(f.syspins, []string{"/nix/store/new", "/nix/store/old"}) {
 		t.Errorf("syspins = %v, want [new, old] (rollback re-pins old so a failover converges back)", f.syspins)
+	}
+}
+
+// Converge (V2.0c) is the host-driven failover switch: pause the promoter, switch code
+// to the data's pin, start the payload (the gate then passes), resume. Forward-only —
+// no snapshot / syspin / rollback, unlike Upgrade.
+func TestConvergePromoterSequence(t *testing.T) {
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	m := newPromoterManager(f, "")
+	if err := m.Converge(context.Background(), haSpec, "/nix/store/new"); err != nil {
+		t.Fatalf("Converge: %v", err)
+	}
+	want := []string{"pause", "switch", "start", "resume"}
+	if !reflect.DeepEqual(f.ops, want) {
+		t.Errorf("ops = %v, want %v (no snapshot/syspin/rollback — forward-only)", f.ops, want)
+	}
+	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new"}) {
+		t.Errorf("switches = %v, want [/nix/store/new] (converge to the data pin)", f.switches)
+	}
+	if len(f.syspins) != 0 || f.snapDataDir != "" {
+		t.Errorf("converge must not pin or snapshot: syspins=%v snap=%q", f.syspins, f.snapDataDir)
+	}
+}
+
+// A converge that can't switch (e.g. the closure isn't staged) still resumes the promoter
+// — recovery must never leave the resource unmanaged — and does not start the payload, so
+// the node keeps deferring behind the still-refusing gate.
+func TestConvergeAlwaysResumesAndDefersOnSwitchError(t *testing.T) {
+	f := &fakeControl{active: true, system: "/nix/store/old", switchErr: errors.New("closure not staged")}
+	m := newPromoterManager(f, "")
+	if err := m.Converge(context.Background(), haSpec, "/nix/store/new"); err == nil {
+		t.Fatal("expected a switch error")
+	}
+	want := []string{"pause", "switch", "resume"}
+	if !reflect.DeepEqual(f.ops, want) {
+		t.Errorf("ops = %v, want %v (no start — the node defers)", f.ops, want)
+	}
+	if f.resumed != 1 {
+		t.Errorf("promoter must resume exactly once even on failure, got %d", f.resumed)
+	}
+	if len(f.started) != 0 {
+		t.Errorf("must not start the payload after a failed switch, started = %v", f.started)
 	}
 }
 
