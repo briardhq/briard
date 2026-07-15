@@ -31,7 +31,7 @@ func TestReportRoundTrip(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ds, err := NewHTTP(srv.URL).Report(context.Background(), api.NodeStatus{NodeName: "n1"})
+	ds, err := NewHTTP(srv.URL, "").Report(context.Background(), api.NodeStatus{NodeName: "n1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestRegisterRoundTrip(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a, err := NewHTTP(srv.URL).Register(context.Background(), api.NodeInfo{NodeName: "n1", Role: model.RoleAnchor})
+	a, err := NewHTTP(srv.URL, "").Register(context.Background(), api.NodeInfo{NodeName: "n1", Role: model.RoleAnchor})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,32 @@ func TestReportServerError(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	if _, err := NewHTTP(srv.URL).Report(context.Background(), api.NodeStatus{NodeName: "n1"}); err == nil {
+	if _, err := NewHTTP(srv.URL, "").Report(context.Background(), api.NodeStatus{NodeName: "n1"}); err == nil {
 		t.Error("expected an error on 500")
+	}
+}
+
+// A configured token is presented as a bearer on every call; "" sends no auth header.
+func TestReportPresentsBearer(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		json.NewEncoder(w).Encode(api.ReportResponse{})
+	}))
+	defer srv.Close()
+
+	if _, err := NewHTTP(srv.URL, "sekret").Report(context.Background(), api.NodeStatus{NodeName: "n1"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer sekret" {
+		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer sekret")
+	}
+
+	gotAuth = "unset"
+	if _, err := NewHTTP(srv.URL, "").Report(context.Background(), api.NodeStatus{NodeName: "n1"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "" {
+		t.Errorf("empty token must send no Authorization header, got %q", gotAuth)
 	}
 }

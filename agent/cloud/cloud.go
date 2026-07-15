@@ -26,16 +26,26 @@ type CloudClient interface {
 type HTTP struct {
 	reportURL   string
 	registerURL string
+	token       string // bearer presented on every call (V2.0g); "" -> none
 	hc          *http.Client
 }
 
-// NewHTTP builds a client that talks to base (the controller/cloud root URL).
-func NewHTTP(base string) *HTTP {
+// NewHTTP builds a client that talks to base (the controller/cloud root URL), presenting
+// token as a bearer on every call (token "" -> no Authorization header).
+func NewHTTP(base, token string) *HTTP {
 	base = strings.TrimRight(base, "/")
 	return &HTTP{
 		reportURL:   base + api.ReportPath,
 		registerURL: base + api.RegisterPath,
+		token:       token,
 		hc:          &http.Client{Timeout: 5 * time.Second},
+	}
+}
+
+// auth sets the bearer header on req when a token is configured.
+func (h *HTTP) auth(req *http.Request) {
+	if h.token != "" {
+		req.Header.Set("Authorization", "Bearer "+h.token)
 	}
 }
 
@@ -51,6 +61,7 @@ func (h *HTTP) Report(ctx context.Context, st api.NodeStatus) ([]api.Directive, 
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	h.auth(req)
 	resp, err := h.hc.Do(req)
 	if err != nil {
 		return nil, err
@@ -78,6 +89,7 @@ func (h *HTTP) Register(ctx context.Context, info api.NodeInfo) (api.Assignment,
 		return api.Assignment{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	h.auth(req)
 	resp, err := h.hc.Do(req)
 	if err != nil {
 		return api.Assignment{}, err

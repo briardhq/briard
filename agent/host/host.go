@@ -77,11 +77,12 @@ type Config struct {
 	VIPDev     string // guest NIC the promoter claims the VIP on; "" = the guest's baked default
 
 	// Observability + north-bound control (V1.1d).
-	HealthURL     string        // payload /healthz at the VIP; "" -> health follows quorum
-	StatusEvery   time.Duration // observe cadence
-	BringUpBudget time.Duration // bounds the launch -> converge phase
-	ControllerURL string        // fleet controller base URL; "" -> don't report up (standalone)
-	NotifyURL     string        // alert endpoint (ntfy topic URL, V1.3); "" -> log-only notifier
+	HealthURL       string        // payload /healthz at the VIP; "" -> health follows quorum
+	StatusEvery     time.Duration // observe cadence
+	BringUpBudget   time.Duration // bounds the launch -> converge phase
+	ControllerURL   string        // fleet controller base URL; "" -> don't report up (standalone)
+	ControllerToken string        // bearer presented on every seam call (V2.0g); "" -> no auth
+	NotifyURL       string        // alert endpoint (ntfy topic URL, V1.3); "" -> log-only notifier
 
 	// Payload upgrade (V1.2): what an `upgrade` directive acts on. Service names the
 	// payload + its data subvolume; ReactorSnippet enables promoter-coordinated quiesce
@@ -304,7 +305,7 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, logf func(string, ...any)) error {
 	var rep *cloud.HTTP // report status up + apply directives down (V1.1d); nil = standalone
 	if cfg.ControllerURL != "" {
-		rep = cloud.NewHTTP(cfg.ControllerURL)
+		rep = cloud.NewHTTP(cfg.ControllerURL, cfg.ControllerToken)
 	}
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
