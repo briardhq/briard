@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"briard.io/agent/cloud"
 	"briard.io/agent/drbd"
 	"briard.io/agent/guest"
 	"briard.io/agent/guestagent"
@@ -301,9 +302,9 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 // channel drops. A cancelled ctx is a clean shutdown (nil); a dropped channel returns
 // ErrChannelDown so Run reconnects (B.22a).
 func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, logf func(string, ...any)) error {
-	var rep *reporter // report status up + apply directives down (V1.1d); nil = standalone
+	var rep *cloud.HTTP // report status up + apply directives down (V1.1d); nil = standalone
 	if cfg.ControllerURL != "" {
-		rep = newReporter(cfg.ControllerURL)
+		rep = cloud.NewHTTP(cfg.ControllerURL)
 	}
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
@@ -326,7 +327,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		cfg.converge(ctx, r, up, st, sys, logf) // V2.0c: host-driven code→data convergence on a promoted mismatch
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			directives, err := rep.report(rctx, st)
+			directives, err := rep.Report(rctx, st)
 			cancel()
 			if err != nil {
 				logf("report to controller failed: %v", err) // transient: keep observing

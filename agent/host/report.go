@@ -1,12 +1,9 @@
 package host
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"strings"
 	"time"
 
 	"briard.io/agent/guest"
@@ -14,46 +11,6 @@ import (
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 )
-
-// reporter POSTs this node's NodeStatus up to the fleet controller and returns any
-// directives it hands back (the shared/api north-bound seam, V1.1d). Node-initiated
-// (outbound POST), so it works from behind NAT -- the v2-cloud shape, rehearsed here.
-type reporter struct {
-	url string
-	hc  *http.Client
-}
-
-func newReporter(base string) *reporter {
-	return &reporter{
-		url: strings.TrimRight(base, "/") + api.ReportPath,
-		hc:  &http.Client{Timeout: 5 * time.Second},
-	}
-}
-
-func (r *reporter) report(ctx context.Context, st api.NodeStatus) ([]api.Directive, error) {
-	body, err := json.Marshal(api.ReportRequest{Status: st})
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("controller %s: %s", r.url, resp.Status)
-	}
-	var rr api.ReportResponse
-	if err := json.NewDecoder(resp.Body).Decode(&rr); err != nil {
-		return nil, err
-	}
-	return rr.Directives, nil
-}
 
 // upgrader is the slice of guest.Manager the upgrade directives drive -- narrow so the
 // dispatch is unit-testable without a live control channel. UpgradePayload is the payload
