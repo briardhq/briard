@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"briard.io/shared/api"
+	"briard.io/shared/model"
 )
 
 // HTTP.Report POSTs a well-formed report to ReportPath and returns the directives handed
@@ -36,6 +37,32 @@ func TestReportRoundTrip(t *testing.T) {
 	}
 	if len(ds) != 1 || ds[0].Kind != api.DirectiveLog || ds[0].Payload != "hi" {
 		t.Errorf("directives = %+v, want one log/hi", ds)
+	}
+}
+
+// HTTP.Register POSTs NodeInfo up and returns the Assignment the cloud hands back.
+func TestRegisterRoundTrip(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != api.RegisterPath {
+			t.Errorf("path = %q, want %q", r.URL.Path, api.RegisterPath)
+		}
+		var info api.NodeInfo
+		if err := json.NewDecoder(r.Body).Decode(&info); err != nil {
+			t.Fatal(err)
+		}
+		if info.NodeName != "n1" {
+			t.Errorf("registered node = %q, want n1", info.NodeName)
+		}
+		json.NewEncoder(w).Encode(api.Assignment{Tenant: "default", Role: info.Role})
+	}))
+	defer srv.Close()
+
+	a, err := NewHTTP(srv.URL).Register(context.Background(), api.NodeInfo{NodeName: "n1", Role: model.RoleAnchor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Tenant != "default" || a.Role != model.RoleAnchor {
+		t.Errorf("assignment = %+v, want default/anchor", a)
 	}
 }
 

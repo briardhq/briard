@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,15 +24,18 @@ type CloudClient interface {
 // HTTP is the real CloudClient: it speaks the shared/api seam to the control plane over
 // HTTP. Node-initiated (outbound POST), so it works from behind NAT -- the v2-cloud shape.
 type HTTP struct {
-	reportURL string
-	hc        *http.Client
+	reportURL   string
+	registerURL string
+	hc          *http.Client
 }
 
-// NewHTTP builds a client that reports to base (the controller/cloud root URL).
+// NewHTTP builds a client that talks to base (the controller/cloud root URL).
 func NewHTTP(base string) *HTTP {
+	base = strings.TrimRight(base, "/")
 	return &HTTP{
-		reportURL: strings.TrimRight(base, "/") + api.ReportPath,
-		hc:        &http.Client{Timeout: 5 * time.Second},
+		reportURL:   base + api.ReportPath,
+		registerURL: base + api.RegisterPath,
+		hc:          &http.Client{Timeout: 5 * time.Second},
 	}
 }
 
@@ -64,10 +66,31 @@ func (h *HTTP) Report(ctx context.Context, st api.NodeStatus) ([]api.Directive, 
 	return rr.Directives, nil
 }
 
-// Register is the node's identity call -- returns its tenant/role Assignment. Not wired
-// until V2.0 registration lands (no endpoint yet); the seam shape is fixed now.
-func (h *HTTP) Register(context.Context, api.NodeInfo) (api.Assignment, error) {
-	return api.Assignment{}, errors.New("cloud: Register not wired until V2.0 registration")
+// Register POSTs this node's NodeInfo up and returns the tenant/role Assignment the cloud
+// hands back -- the node's first-contact identity call.
+func (h *HTTP) Register(ctx context.Context, info api.NodeInfo) (api.Assignment, error) {
+	body, err := json.Marshal(info)
+	if err != nil {
+		return api.Assignment{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.registerURL, bytes.NewReader(body))
+	if err != nil {
+		return api.Assignment{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.hc.Do(req)
+	if err != nil {
+		return api.Assignment{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return api.Assignment{}, fmt.Errorf("cloud %s: %s", h.registerURL, resp.Status)
+	}
+	var a api.Assignment
+	if err := json.NewDecoder(resp.Body).Decode(&a); err != nil {
+		return api.Assignment{}, err
+	}
+	return a, nil
 }
 
 // Stub is an in-memory CloudClient for tests and standalone wiring: Report returns its

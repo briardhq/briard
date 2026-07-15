@@ -34,14 +34,14 @@ type NodeIdentity struct {
 
 // NodeInfo is what a node tells the cloud about itself at registration.
 type NodeInfo struct {
-	NodeName string
-	Role     model.Role
+	NodeName string     `json:"node_name"`
+	Role     model.Role `json:"role"`
 }
 
 // Assignment is the cloud's answer: which tenant/role this node belongs to.
 type Assignment struct {
-	Tenant string
-	Role   model.Role
+	Tenant string     `json:"tenant"`
+	Role   model.Role `json:"role"`
 }
 
 // NodeStatus is the periodic state a node reports up. Per DESIGN §12 this
@@ -147,6 +147,7 @@ type CertBundle struct {
 // works from behind NAT (the v2-cloud shape). Versioned paths so node<->controller
 // can't silently drift.
 const (
+	RegisterPath  = "/v1/register"  // node -> cloud: NodeInfo up, Assignment (tenant/role) back
 	ReportPath    = "/v1/report"    // node -> controller: status up, directives down
 	ClusterPath   = "/v1/cluster"   // read the aggregate fleet view + verdict
 	DirectivePath = "/v1/directive" // admin: enqueue a directive for a node
