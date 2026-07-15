@@ -21,7 +21,7 @@
       lib = nixpkgs.lib;
       # Flatten the tag groups into the full test set, and a helper to turn a group
       # into one buildable aggregate (linkFarm) — building it forces each test to run.
-      allTests = tests.tags.drbd // tests.tags.upgrade // tests.tags.ha // tests.tags.integration;
+      allTests = tests.tags.drbd // tests.tags.upgrade // tests.tags.ha // tests.tags.integration // tests.tags.store;
       mkTag = name: group:
         pkgsX.linkFarm "briard-tests-${name}"
           (lib.mapAttrsToList (n: p: { name = n; path = p; }) group);
@@ -148,8 +148,16 @@
       upgrade = mkTag "upgrade" tests.tags.upgrade;
       ha = mkTag "ha" tests.tags.ha;
       integration = mkTag "integration" tests.tags.integration;
+      store = mkTag "store" tests.tags.store;
       all = mkTag "all" allTests;
       tests = allTests;
+
+      # `nix run .#regen-schema` regenerates cloud/store/schema.sql from the migrations
+      # (V2.0k) via an ephemeral PG. x86_64-linux only, like the tests.
+      apps.x86_64-linux.regen-schema = {
+        type = "app";
+        program = "${tests.regenSchema}/bin/regen-schema";
+      };
       # Build artifacts + the V1.2 demo guest disks (payload v1 pre-staged; a v1 system
       # staged) — consumed by the fleet + lab/scripts demos, reachable by name.
       artifacts = tests.artifacts // {

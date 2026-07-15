@@ -47,6 +47,10 @@ let
   convergePayload = import ./converge-payload.nix { inherit pkgs guestModule; };
   rollingUpdate = import ./rolling-update.nix { inherit pkgs guestModule; };
   tlsServing = import ./tls-serving.nix { inherit pkgs guestModule; };
+
+  # V2.0k: the cloud store's real-PG test + schema-drift gate, and the shared
+  # regen-schema mechanism (also surfaced as the `nix run .#regen-schema` app).
+  storeBits = import ./store.nix { inherit pkgs; };
 in
 {
   # The hermetic mechanism tests, grouped into tags. flake.nix turns each group into
@@ -86,6 +90,12 @@ in
       managed-upgrade = managedUpgrade;
       converge-system = convergeSystem;
     };
+
+    # V2.0k: cloud/store vs a live single-node PG + the schema-drift gate. Light
+    # (~one PG-service VM boot), so it rides `.#all` as its own tag.
+    store = {
+      store = storeBits.test;
+    };
   };
 
   # Build artifacts (NOT tests): the product agent binary, the bootable guest qcow2,
@@ -96,4 +106,7 @@ in
     agent = agentPkg;
     driver = driverPkg;
   };
+
+  # The regen-schema mechanism, surfaced so flake.nix can expose `nix run .#regen-schema`.
+  regenSchema = storeBits.regenSchema;
 }
