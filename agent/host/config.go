@@ -61,9 +61,10 @@ func ConfigFromEnv() Config {
 		HealthURL:       witnessOr(role, "", env("HEALTH_URL", "http://192.168.1.100:8080/healthz")),
 		StatusEvery:     durEnv("STATUS_EVERY", 10*time.Second),
 		BringUpBudget:   durEnv("BRINGUP_BUDGET", 5*time.Minute),
-		ControllerURL:   os.Getenv("CONTROLLER_URL"),   // "" -> standalone, no north-bound report
-		ControllerToken: os.Getenv("CONTROLLER_TOKEN"), // bearer on seam calls (V2.0g); "" -> no auth
-		NotifyURL:       os.Getenv("NOTIFY_URL"),       // ntfy topic URL for alerts (V1.3); "" -> log-only
+		ControllerURL:   os.Getenv("CONTROLLER_URL"),                                // "" -> standalone, no north-bound report
+		ControllerToken: os.Getenv("CONTROLLER_TOKEN"),                              // bearer on seam calls (V2.0g); "" -> no auth
+		AssignmentCache: env("ASSIGNMENT_CACHE", "/var/lib/briard/assignment.json"), // V2.0f cold-boot cache
+		NotifyURL:       os.Getenv("NOTIFY_URL"),                                    // ntfy topic URL for alerts (V1.3); "" -> log-only
 		// Payload upgrade target (V1.2); on a witness the payload fields stay empty.
 		// Name defaults to the guest's fixed payload unit slug (podman-briard-payload
 		// .service): configuration.nix keeps the unit name payload-agnostic (dummy or

@@ -51,6 +51,11 @@ type NodeStatus struct {
 	Role     model.Role        `json:"role"`
 	Quorum   model.QuorumState `json:"quorum"`
 	Healthy  bool              `json:"healthy"`
+	// Tenant is the tenant this node was assigned at registration (V2.0f). Single-tenant
+	// today (DefaultTenant); the cloud treats it as advisory -- authoritative binding of
+	// tenant to the node's identity is V2.1b, so the controller keys storage on its own
+	// tenant, not this self-asserted value. Empty on a node that hasn't registered.
+	Tenant string `json:"tenant,omitempty"`
 	// Image is the payload OCI ref this node is currently serving (V1.2). It makes a
 	// rolling update observable through the seam: the controller confirms convergence
 	// to the new image, not just a health blip. Empty on a witness (no payload).

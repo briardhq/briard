@@ -82,6 +82,7 @@ type Config struct {
 	BringUpBudget   time.Duration // bounds the launch -> converge phase
 	ControllerURL   string        // fleet controller base URL; "" -> don't report up (standalone)
 	ControllerToken string        // bearer presented on every seam call (V2.0g); "" -> no auth
+	AssignmentCache string        // where the cloud Assignment is cached for cold-boot (V2.0f); "" -> no persistence
 	NotifyURL       string        // alert endpoint (ntfy topic URL, V1.3); "" -> log-only notifier
 
 	// Payload upgrade (V1.2): what an `upgrade` directive acts on. Service names the
@@ -228,6 +229,17 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 			alerter = newRedundancyAlerter(n, cfg.Node, peers, logf)
 		}
 	}
+	// V2.0f: resolve this node's identity once at boot -- register with the cloud and
+	// cache the Assignment, or cold-boot from the cache during a cloud/WAN outage
+	// (degrade-to-local; identity is never a boot dependency). The client is built once
+	// here (nil = standalone) and the resolved tenant is tagged onto every report.
+	var rep cloud.CloudClient
+	if cfg.ControllerURL != "" {
+		rep = cloud.NewHTTP(cfg.ControllerURL, cfg.ControllerToken)
+	}
+	assignment := cloud.Resolve(ctx, rep, cfg.AssignmentCache,
+		api.NodeInfo{NodeName: cfg.Node, Role: cfg.Role}, logf)
+
 	// Observe with reconnect (B.22a). The guest agent serves one connection then exits
 	// (systemd restarts it), and a per-call deadline also closes the channel — either way
 	// observe returns ErrChannelDown, and we re-dial + re-handshake rather than go blind
@@ -236,7 +248,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// keeps us retrying (escalating to a VM reboot is B.22b). A cancelled ctx is a clean
 	// shutdown.
 	for {
-		err := cfg.observe(ctx, client, mgr, alerter, n, logf)
+		err := cfg.observe(ctx, client, mgr, alerter, n, rep, assignment.Tenant, logf)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -302,11 +314,7 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 // observe reads the node's status on a fixed cadence until ctx is cancelled or the control
 // channel drops. A cancelled ctx is a clean shutdown (nil); a dropped channel returns
 // ErrChannelDown so Run reconnects (B.22a).
-func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, logf func(string, ...any)) error {
-	var rep *cloud.HTTP // report status up + apply directives down (V1.1d); nil = standalone
-	if cfg.ControllerURL != "" {
-		rep = cloud.NewHTTP(cfg.ControllerURL, cfg.ControllerToken)
-	}
+func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, tenant string, logf func(string, ...any)) error {
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
 	for {
@@ -321,6 +329,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		}
 		st.Overlay = cfg.overlayStatus(ctx)  // V1.5: remote-reach signal (nil when no overlay)
 		st.Resources = cfg.resources(ctx, r) // V1.7b: resource telemetry for the soak trend oracle
+		st.Tenant = tenant                   // V2.0f: tag the report with the assigned tenant
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image,
 			resourceLog(st.Resources))

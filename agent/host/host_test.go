@@ -355,7 +355,7 @@ func TestObserveReturnsOnChannelDown(t *testing.T) {
 	cfg.Resource.Name = "r0"
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // safety net
 	defer cancel()
-	err := cfg.observe(ctx, fakeStatus{err: guestagent.ErrChannelDown}, nil, nil, nil, func(string, ...any) {})
+	err := cfg.observe(ctx, fakeStatus{err: guestagent.ErrChannelDown}, nil, nil, nil, nil, "", func(string, ...any) {})
 	if !errors.Is(err, guestagent.ErrChannelDown) {
 		t.Errorf("observe = %v, want ErrChannelDown (to trigger reconnect)", err)
 	}
@@ -370,8 +370,40 @@ func TestObserveRidesOutVerbError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	r := fakeStatus{err: errors.New("drbdsetup: no such resource r0")} // verb error, channel fine
-	if err := cfg.observe(ctx, r, nil, nil, nil, func(string, ...any) {}); err != nil {
+	if err := cfg.observe(ctx, r, nil, nil, nil, nil, "", func(string, ...any) {}); err != nil {
 		t.Errorf("observe on a verb error = %v, want nil (keep observing until ctx)", err)
+	}
+}
+
+// captureClient records the last reported status and stops observe after one report.
+type captureClient struct {
+	last   *api.NodeStatus
+	cancel context.CancelFunc
+}
+
+func (c *captureClient) Register(context.Context, api.NodeInfo) (api.Assignment, error) {
+	return api.Assignment{}, nil
+}
+func (c *captureClient) Report(_ context.Context, st api.NodeStatus) ([]api.Directive, error) {
+	c.last = &st
+	c.cancel() // one report is enough; end the observe loop
+	return nil, nil
+}
+
+// V2.0f: observe tags each report with the resolved tenant, so the cloud sees which
+// tenant a node claims.
+func TestObserveTagsReportWithTenant(t *testing.T) {
+	cfg := Config{Node: "n1", Role: model.RoleAnchor, StatusEvery: time.Millisecond}
+	cfg.Resource.Name = "r0"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cc := &captureClient{cancel: cancel}
+
+	if err := cfg.observe(ctx, fakeStatus{}, nil, nil, nil, cc, "default", func(string, ...any) {}); err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	if cc.last == nil || cc.last.Tenant != "default" {
+		t.Errorf("reported status = %+v, want tenant=default", cc.last)
 	}
 }
 
