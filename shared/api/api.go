@@ -1,6 +1,10 @@
 package api
 
-import "briard.io/shared/model"
+import (
+	"time"
+
+	"briard.io/shared/model"
+)
 
 // Host<->guest control protocol versioning (DESIGN §8.7, B.8). The host and guest agents
 // version this wire protocol so they can evolve on independent cadences and so the host
@@ -124,6 +128,7 @@ const (
 	ReportPath    = "/v1/report"    // node -> controller: status up, directives down
 	ClusterPath   = "/v1/cluster"   // read the aggregate fleet view + verdict
 	DirectivePath = "/v1/directive" // admin: enqueue a directive for a node
+	HistoryPath   = "/v1/history"   // read a node's event history: ?node=<name>&after=<seq> (V2.1g)
 )
 
 // ReportRequest is a node's periodic status report.
@@ -163,6 +168,26 @@ type ClusterView struct {
 	Verdict string       `json:"verdict"`
 	Reasons []string     `json:"reasons,omitempty"`
 	Nodes   []NodeReport `json:"nodes"`
+}
+
+// Event is one entry in a node's transition/alert history (V2.1g), the read-side mirror of
+// the persisted store event -- like NodeReport mirrors NodeStatus. Seq is the per-node
+// monotonic cursor (pass the last seen as `after` to page forward). Tenant is not on the wire
+// (single-tenant, and the controller keys on its own tenant, not a client-supplied one).
+type Event struct {
+	NodeName   string    `json:"node_name"`
+	Seq        int64     `json:"seq"`
+	ID         string    `json:"id"`     // node-supplied idempotency key (stable across re-delivery)
+	Kind       string    `json:"kind"`   // the closed transition taxonomy: health/failover/image/system/role
+	Detail     string    `json:"detail"` // human-readable "was → now"
+	OccurredAt time.Time `json:"occurred_at"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// HistoryResponse carries a page of a node's events in Seq order (HistoryPath). Advance by
+// passing the last Seq as the next request's `after`.
+type HistoryResponse struct {
+	Events []Event `json:"events"`
 }
 
 // HealthReport is an aggregate health signal (placeholder; grows with §7/§12).
