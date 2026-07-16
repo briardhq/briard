@@ -13,6 +13,7 @@ import (
 	"briard.io/agent/overlay"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
+	"briard.io/shared/telemetry"
 )
 
 // fakeOverlay is an overlay.OverlayProvider stand-in for the observe-loop wiring.
@@ -64,7 +65,7 @@ type fakeStatus struct {
 	sysErr error
 	req    string // RequiredSystem return (the data's pinned closure; "" = none)
 	reqErr error
-	res    api.NodeResources // Resources return (appliance telemetry)
+	res    telemetry.NodeResources // Resources return (appliance telemetry)
 	resErr error
 }
 
@@ -84,7 +85,7 @@ func (f fakeStatus) RequiredSystem(context.Context) (string, error) {
 	return f.req, f.reqErr
 }
 
-func (f fakeStatus) Resources(context.Context, string, string) (api.NodeResources, error) {
+func (f fakeStatus) Resources(context.Context, string, string) (telemetry.NodeResources, error) {
 	return f.res, f.resErr
 }
 

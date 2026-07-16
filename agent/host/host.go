@@ -12,6 +12,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -31,6 +32,7 @@ import (
 	"briard.io/agent/platform"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
+	"briard.io/shared/telemetry"
 )
 
 // deriveMAC returns a stable, unique MAC for a guest NIC from the node name + NIC
@@ -84,6 +86,7 @@ type Config struct {
 	ControllerToken string        // bearer presented on every seam call (V2.0g); "" -> no auth
 	AssignmentCache string        // where the cloud Assignment is cached for cold-boot (V2.0f); "" -> no persistence
 	NotifyURL       string        // alert endpoint (ntfy topic URL, V1.3); "" -> log-only notifier
+	TelemetryPath   string        // where resource telemetry is written for the out-of-band soak collector (V2.1h); "" -> don't write
 
 	// Payload upgrade (V1.2): what an `upgrade` directive acts on. Service names the
 	// payload + its data subvolume; ReactorSnippet enables promoter-coordinated quiesce
@@ -117,7 +120,7 @@ type guestReader interface {
 	PayloadImage(ctx context.Context) (string, error)
 	SystemPath(ctx context.Context) (string, error)
 	RequiredSystem(ctx context.Context) (string, error) // V2.0c: the system closure the data pins ("" if none)
-	Resources(ctx context.Context, unit, dataDir string) (api.NodeResources, error)
+	Resources(ctx context.Context, unit, dataDir string) (telemetry.NodeResources, error)
 }
 
 // Run boots the guest, drives bring-up to quorate primary (a witness just comes
@@ -327,12 +330,16 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		if errors.Is(err, guestagent.ErrChannelDown) {
 			return err // channel dead -> Run re-dials (B.22a); a verb error just reports degraded
 		}
-		st.Overlay = cfg.overlayStatus(ctx)  // V1.5: remote-reach signal (nil when no overlay)
-		st.Resources = cfg.resources(ctx, r) // V1.7b: resource telemetry for the soak trend oracle
-		st.Tenant = tenant                   // V2.0f: tag the report with the assigned tenant
+		st.Overlay = cfg.overlayStatus(ctx) // V1.5: remote-reach signal (nil when no overlay)
+		st.Tenant = tenant                  // V2.0f: tag the report with the assigned tenant
+		// Resource telemetry is a soak leak-instrument, not product-health: it does NOT ride
+		// the report (V2.1h). Measured each cycle and written to the out-of-band collector
+		// file the soak reads L0-side; best-effort, never gates the observe loop.
+		res := cfg.resources(ctx, r)
+		cfg.writeTelemetry(res, logf)
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image,
-			resourceLog(st.Resources))
+			resourceLog(res))
 		alerter.observe(ctx, st)                // V1.3: edge-triggered redundancy warning (nil-safe on witness/single-node)
 		cfg.converge(ctx, r, up, st, sys, logf) // V2.0c: host-driven code→data convergence on a promoted mismatch
 		if rep != nil {
@@ -406,7 +413,7 @@ func (cfg Config) overlayStatus(ctx context.Context) *api.OverlayStatus {
 
 // resourceLog renders the trend inputs for the status line so a soak's own logs carry the
 // growth signals at a glance (V1.md §3 "observable"). Empty when unmeasured.
-func resourceLog(r *api.NodeResources) string {
+func resourceLog(r *telemetry.NodeResources) string {
 	if r == nil {
 		return ""
 	}
@@ -422,8 +429,8 @@ func resourceLog(r *api.NodeResources) string {
 // node reports agent-only telemetry, and a guest read hiccup degrades to agent-only rather
 // than blanking the report or breaking the observe loop. Never nil (the agent footprint
 // always measures), so the trend oracle always has a numeric sample.
-func (cfg Config) resources(ctx context.Context, r guestReader) *api.NodeResources {
-	var res api.NodeResources
+func (cfg Config) resources(ctx context.Context, r guestReader) *telemetry.NodeResources {
+	var res telemetry.NodeResources
 	if cfg.Service.Name != "" {
 		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		if app, err := r.Resources(rctx, "podman-"+cfg.Service.Name+".service", cfg.Service.DataDir); err == nil {
@@ -433,6 +440,31 @@ func (cfg Config) resources(ctx context.Context, r guestReader) *api.NodeResourc
 	}
 	res.AgentRSSKB, res.AgentFDs = selfResources()
 	return &res
+}
+
+// writeTelemetry publishes this cycle's resource sample to the out-of-band collector file
+// (V2.1h) the soak reads L0-side -- the internal host→lab channel that replaces putting
+// telemetry on the cloud report. Latest-wins via atomic write-rename (a reader never sees a
+// torn sample); no history is kept (the soak samples at rest each cycle). Best-effort: a
+// disabled path (standalone / no soak) or a write miss just logs, never touching the observe
+// loop -- telemetry is a signal, not a gate. Restart-robustness is irrelevant (scratch file).
+func (cfg Config) writeTelemetry(res *telemetry.NodeResources, logf func(string, ...any)) {
+	if cfg.TelemetryPath == "" {
+		return
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		logf("telemetry marshal failed: %v", err)
+		return
+	}
+	tmp := cfg.TelemetryPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		logf("telemetry write failed: %v", err)
+		return
+	}
+	if err := os.Rename(tmp, cfg.TelemetryPath); err != nil {
+		logf("telemetry rename failed: %v", err)
+	}
 }
 
 // selfResources measures this agent process's own resident set (KB) and open fd count from

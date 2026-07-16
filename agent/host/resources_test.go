@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"briard.io/shared/api"
 	"briard.io/shared/model"
+	"briard.io/shared/telemetry"
 )
 
 // resources() composes the appliance telemetry from the guest with the agent's own
@@ -14,7 +14,7 @@ import (
 // has an RSS); the appliance fields come from the guest read.
 func TestResourcesComposesAgentAndAppliance(t *testing.T) {
 	cfg := Config{Service: model.ServiceSpec{Name: "ha", DataDir: "/d"}}
-	r := fakeStatus{res: api.NodeResources{PayloadRSSKB: 88000, SnapshotCount: 3, VolumeUsedKB: 4200}}
+	r := fakeStatus{res: telemetry.NodeResources{PayloadRSSKB: 88000, SnapshotCount: 3, VolumeUsedKB: 4200}}
 
 	got := cfg.resources(context.Background(), r)
 	if got == nil {
@@ -71,7 +71,7 @@ type witnessReader struct {
 	onResources func()
 }
 
-func (w witnessReader) Resources(context.Context, string, string) (api.NodeResources, error) {
+func (w witnessReader) Resources(context.Context, string, string) (telemetry.NodeResources, error) {
 	w.onResources()
-	return api.NodeResources{}, nil
+	return telemetry.NodeResources{}, nil
 }

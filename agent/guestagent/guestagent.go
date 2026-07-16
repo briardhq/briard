@@ -19,6 +19,7 @@ import (
 	"briard.io/agent/drbd"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
+	"briard.io/shared/telemetry"
 )
 
 // ControlPort is the virtio-serial port name for the host<->guest channel (§8.7);
@@ -543,8 +544,8 @@ func gcSnapshots(ctx context.Context, x Executor, req gcRequest) error {
 // the observe loop. It fills only the appliance (guest) fields; the host adds its own
 // Agent* footprint on top. Zero DataDir/Unit (a witness) simply skips the volume/payload
 // metrics.
-func gatherResources(ctx context.Context, x Executor, req resourcesRequest) api.NodeResources {
-	var r api.NodeResources
+func gatherResources(ctx context.Context, x Executor, req resourcesRequest) telemetry.NodeResources {
+	var r telemetry.NodeResources
 	if req.Unit != "" {
 		// MainPID=0 means the unit isn't running; skip rather than read /proc/0.
 		if out, err := x.Run(ctx, "systemctl", "show", "-p", "MainPID", "--value", req.Unit); err == nil {
@@ -841,8 +842,8 @@ func (g *Client) PayloadImage(ctx context.Context) (string, error) {
 // the disk sub-series -- for the soak's trend oracle. unit is the payload's systemd unit
 // (for its pid) and dataDir the DRBD volume; both empty on a witness. Best-effort on the
 // guest, so a partial read comes back as a struct with the unread fields zero, not an error.
-func (g *Client) Resources(ctx context.Context, unit, dataDir string) (api.NodeResources, error) {
-	var r api.NodeResources
+func (g *Client) Resources(ctx context.Context, unit, dataDir string) (telemetry.NodeResources, error) {
+	var r telemetry.NodeResources
 	err := g.c.call(ctx, verbResources, resourcesRequest{Unit: unit, DataDir: dataDir}, &r)
 	return r, err
 }
