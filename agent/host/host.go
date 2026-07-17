@@ -147,20 +147,27 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	}
 	defer g.Stop()
 
-	conn, err := net.Dial("unix", cfg.ControlSock)
-	if err != nil {
-		return fmt.Errorf("host: dial control %s: %w", cfg.ControlSock, err)
-	}
-	client := guestagent.NewClient(conn)
-	defer client.Close()
-
 	spec := guestagent.BringUpSpec{
 		Resource:  cfg.Resource,
 		Diskless:  cfg.Diskless,
 		FreshInit: cfg.FreshInit, // exactly one node seeds; the rest sync from it (V1.1a)
 		Promoter:  cfg.Promoter,
 	}
+	// Bound the whole launch -> converge phase, including the wait for qemu to bind the control
+	// socket below.
 	bringup, cancel := context.WithTimeout(ctx, cfg.BringUpBudget)
+	// Wait for qemu to bind the control socket instead of exiting on the first "connection
+	// refused" (B.22b): on a container restart qemu may not have bound it yet when the host
+	// agent starts, and exiting crash-loops the agent -- systemd restarts it, the guest-disk
+	// reformat (briard-fleet-pre) re-runs, and the guest never boots, so the node stays down.
+	// The mid-run channel is already this resilient (B.22a); the initial connection must be too.
+	conn, err := dialControl(bringup, cfg.ControlSock)
+	if err != nil {
+		cancel()
+		return nil // ctx ended while waiting for the socket -> clean shutdown
+	}
+	client := guestagent.NewClient(conn)
+	defer client.Close()
 	// Handshake first (B.8): learn the guest's protocol version + capabilities and refuse
 	// a guest this host can't drive, before sending any real verb -- a skewed guest (e.g.
 	// a survivor on a newer OS generation after a rolling update) is a safe deferral, not
@@ -302,6 +309,30 @@ func reconnect(ctx context.Context, sock string, logf func(string, ...any)) (*gu
 		}
 		logf("reconnect attempt %d failed: %v", attempt, err)
 		if backoff < 15*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+// dialControl connects to the guest control socket, retrying until qemu binds it or ctx ends.
+// The initial connection must be as patient as the mid-run reconnect (B.22a): on a container
+// restart qemu may not have bound the socket when the host agent starts, and returning on the
+// first "connection refused" exits the agent -> systemd restarts it -> the guest-disk reformat
+// re-runs -> the guest never boots (a crash-loop that leaves the node down, B.22b). Staying in
+// this loop keeps the agent process alive so the qemu it just launched can finish binding.
+func dialControl(ctx context.Context, sock string) (net.Conn, error) {
+	backoff := 200 * time.Millisecond
+	for {
+		conn, err := net.Dial("unix", sock)
+		if err == nil {
+			return conn, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+		if backoff < 2*time.Second {
 			backoff *= 2
 		}
 	}
