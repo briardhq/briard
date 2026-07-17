@@ -276,19 +276,20 @@ func dispatch(x Executor) dispatchFunc {
 			if req.Diskless {
 				return ProvisionResult{}, nil // a diskless witness has no metadata to create
 			}
-			// Idempotent bring-up (B.22b): only create-md when the data disk has no valid
-			// metadata yet. A node returning from a reboot already holds its replica on the
-			// persisted disk -- a blind create-md --force would WIPE it and re-seed, split-
-			// braining against the peer that kept serving. dump-md succeeds iff valid metadata
-			// is present (a fresh/zeroed disk fails), and the resource is down here (pre-Up),
-			// which is exactly when dump-md reads the on-disk metadata. A non-metadata dump-md
-			// failure (bad config) also fails create-md, so treating any failure as "fresh" is
-			// safe -- the alternative (parsing dump-md's error text) is fragile.
-			if _, err := x.Run(ctx, "drbdadm", "dump-md", req.Resource); err == nil {
-				return ProvisionResult{CreatedMetadata: false}, nil // existing replica: attach, never wipe
-			}
-			if err := run("drbdadm", "create-md", "--force", req.Resource); err != nil {
-				return nil, err
+			// Idempotent bring-up (B.22b): `create-md` WITHOUT --force is itself the metadata
+			// probe. A node returning from a reboot already holds its replica on the persisted
+			// data disk -- a blind create-md --force would WIPE it and re-seed, split-braining
+			// against the peer that kept serving. On a fresh/blank disk create-md writes new
+			// metadata (exit 0 -> CreatedMetadata); on a disk that already holds metadata DRBD
+			// refuses to overwrite -- the confirm prompt hits EOF (the Executor gives commands
+			// /dev/null stdin) and aborts non-zero, which we read as "metadata already present,
+			// attach it, never wipe". This is more reliable than a dump-md pre-check, which at
+			// provision time (resource written but not yet defined in the kernel) reported no
+			// metadata on a disk that still had it. A non-metadata failure (bad config/disk)
+			// also lands here as "attach"; Up then fails loudly, so bring-up still stops rather
+			// than silently wiping. Use x.Run (not run): a non-zero here is expected, not fatal.
+			if _, err := x.Run(ctx, "drbdadm", "create-md", req.Resource); err != nil {
+				return ProvisionResult{CreatedMetadata: false}, nil // existing replica / refusal: attach, don't wipe
 			}
 			return ProvisionResult{CreatedMetadata: true}, nil
 		case verbUp:

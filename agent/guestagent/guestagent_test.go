@@ -47,12 +47,13 @@ func (f *fakeExec) Sethostname(name string) error {
 	return nil
 }
 
-// freshDisk is a runFn simulating a data disk with no DRBD metadata yet (a first-ever init):
-// dump-md fails, so Provision create-md's; everything else succeeds. The restart cases use the
-// default fakeExec (all Run succeed -> dump-md finds metadata -> Provision attaches, no wipe).
-func freshDisk(name string, args []string) ([]byte, error) {
-	if name == "drbdadm" && len(args) > 0 && args[0] == "dump-md" {
-		return []byte("No valid meta data found"), errors.New("exit status 255")
+// existingMetadata is a runFn simulating a data disk that already holds a DRBD replica (a
+// rebooted node): `create-md` (no --force) refuses to overwrite -> non-zero, so Provision reads
+// it as "attach, don't wipe". Everything else succeeds. Fresh-disk cases use the default
+// fakeExec (all Run succeed -> create-md writes new metadata).
+func existingMetadata(name string, args []string) ([]byte, error) {
+	if name == "drbdadm" && len(args) > 0 && args[0] == "create-md" {
+		return []byte("v09 meta data already in place\n[need to type 'yes' to confirm]"), errors.New("exit status 20")
 	}
 	return nil, nil
 }
@@ -68,7 +69,7 @@ func dial(t *testing.T, x Executor) *Client {
 }
 
 func TestProvisionWritesConfigsAndCreatesMD(t *testing.T) {
-	f := &fakeExec{runFn: freshDisk} // no metadata yet -> probe fails -> create-md
+	f := &fakeExec{} // fresh disk: create-md (no --force) succeeds
 	g := dial(t, f)
 	req := ProvisionRequest{Resource: "r0", ResConfig: "RES", ReactorConfig: "REACTOR"}
 	res, err := g.Provision(context.Background(), req)
@@ -84,16 +85,18 @@ func TestProvisionWritesConfigsAndCreatesMD(t *testing.T) {
 	if f.files["/etc/drbd-reactor.d/briard.toml"] != "REACTOR" {
 		t.Errorf("reactor toml = %q", f.files["/etc/drbd-reactor.d/briard.toml"])
 	}
-	want := [][]string{{"drbdadm", "dump-md", "r0"}, {"drbdadm", "create-md", "--force", "r0"}}
+	// create-md is run WITHOUT --force -- it's the probe (and the create, on a fresh disk).
+	want := [][]string{{"drbdadm", "create-md", "r0"}}
 	if !reflect.DeepEqual(f.runs, want) {
-		t.Errorf("runs = %v, want %v (probe then create)", f.runs, want)
+		t.Errorf("runs = %v, want %v (create-md, no --force)", f.runs, want)
 	}
 }
 
-// A node returning from a reboot already has valid metadata: Provision probes, finds it, and
-// does NOT create-md (which would wipe the persisted replica and re-seed) -- B.22b.
-func TestProvisionSkipsCreateMDWhenMetadataExists(t *testing.T) {
-	f := &fakeExec{} // default: every Run succeeds, so dump-md finds metadata
+// A node returning from a reboot already has valid metadata: create-md (no --force) refuses,
+// so Provision reports no fresh create and does NOT wipe the persisted replica -- B.22b. The
+// key safety property: --force is never passed, so even the probe can't overwrite.
+func TestProvisionAttachesWhenMetadataExists(t *testing.T) {
+	f := &fakeExec{runFn: existingMetadata} // create-md refuses (metadata present)
 	g := dial(t, f)
 	res, err := g.Provision(context.Background(), ProvisionRequest{Resource: "r0", ResConfig: "RES"})
 	if err != nil {
@@ -102,8 +105,8 @@ func TestProvisionSkipsCreateMDWhenMetadataExists(t *testing.T) {
 	if res.CreatedMetadata {
 		t.Error("existing metadata must not report a fresh create")
 	}
-	if len(f.runs) != 1 || !reflect.DeepEqual(f.runs[0], []string{"drbdadm", "dump-md", "r0"}) {
-		t.Errorf("runs = %v, want just the dump-md probe (no create-md wipe)", f.runs)
+	if len(f.runs) != 1 || !reflect.DeepEqual(f.runs[0], []string{"drbdadm", "create-md", "r0"}) {
+		t.Errorf("runs = %v, want a single non-forced create-md (which refused, no wipe)", f.runs)
 	}
 }
 
@@ -485,7 +488,7 @@ func demoResource() drbd.Resource {
 
 // A data node's bring-up: config + reactor written, then create-md -> target -> reactor.
 func TestBringUpDataNode(t *testing.T) {
-	f := &fakeExec{runFn: freshDisk} // first init: no metadata yet
+	f := &fakeExec{} // fresh disk: create-md succeeds
 	g := dial(t, f)
 	spec := BringUpSpec{
 		Resource: demoResource(),
@@ -501,8 +504,7 @@ func TestBringUpDataNode(t *testing.T) {
 		t.Error("data node got no reactor config")
 	}
 	want := [][]string{
-		{"drbdadm", "dump-md", "r0"},
-		{"drbdadm", "create-md", "--force", "r0"},
+		{"drbdadm", "create-md", "r0"},
 		{"systemctl", "start", "drbd@r0.target"},
 		{"systemctl", "start", "drbd-reactor.service"},
 	}
@@ -511,23 +513,24 @@ func TestBringUpDataNode(t *testing.T) {
 	}
 }
 
-// A revived data node (metadata already on disk): probe finds it, so bring-up ATTACHES --
-// no create-md, and (even if it were the seed) no new-current-uuid -- then resyncs from peers.
-// This is what makes a node survive a reboot without wiping/split-braining its replica (B.22b).
+// A revived data node (metadata already on disk): create-md refuses (no --force, so no wipe),
+// so bring-up ATTACHES -- and, even though it's the seed, runs NO new-current-uuid (which would
+// split-brain against the peer that kept serving) -- then resyncs from peers. This is what
+// makes a node survive a reboot without wiping/re-seeding its replica (B.22b).
 func TestBringUpRestartAttachesWithoutWipe(t *testing.T) {
-	f := &fakeExec{} // default: dump-md succeeds -> metadata present
+	f := &fakeExec{runFn: existingMetadata} // create-md refuses -> metadata present
 	g := dial(t, f)
 	spec := BringUpSpec{Resource: demoResource(), FreshInit: true, Promoter: []string{"briard-vip.service"}}
 	if err := g.BringUp(context.Background(), spec); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{
-		{"drbdadm", "dump-md", "r0"},
+		{"drbdadm", "create-md", "r0"}, // attempted, refused (no --force) -> attach
 		{"systemctl", "start", "drbd@r0.target"},
 		{"systemctl", "start", "drbd-reactor.service"},
 	}
 	if !reflect.DeepEqual(f.runs, want) {
-		t.Errorf("restart bring-up = %v, want %v (no create-md, no new-current-uuid)", f.runs, want)
+		t.Errorf("restart bring-up = %v, want %v (create-md refused, no new-current-uuid)", f.runs, want)
 	}
 }
 
@@ -549,15 +552,14 @@ func TestBringUpWitness(t *testing.T) {
 
 // A fresh resource needs new-current-uuid (skip initial sync) between up and reactor.
 func TestBringUpFreshInit(t *testing.T) {
-	f := &fakeExec{runFn: freshDisk} // first init: no metadata yet
+	f := &fakeExec{} // fresh disk: create-md succeeds -> seed declares UpToDate
 	g := dial(t, f)
 	spec := BringUpSpec{Resource: demoResource(), FreshInit: true, Promoter: []string{"briard-vip.service"}}
 	if err := g.BringUp(context.Background(), spec); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{
-		{"drbdadm", "dump-md", "r0"},
-		{"drbdadm", "create-md", "--force", "r0"},
+		{"drbdadm", "create-md", "r0"},
 		{"systemctl", "start", "drbd@r0.target"},
 		{"drbdadm", "new-current-uuid", "--clear-bitmap", "r0/0"},
 		{"systemctl", "start", "drbd-reactor.service"},
