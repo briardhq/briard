@@ -148,6 +148,14 @@ type ProvisionRequest struct {
 	Diskless      bool   `json:"diskless,omitempty"` // witness: no metadata, so no create-md
 }
 
+// ProvisionResult reports whether Provision created fresh DRBD metadata (B.22b). It is false
+// when the data disk already held a valid replica (a node returning from a reboot) -- so the
+// caller knows NOT to declare the node UpToDate (skip-initial-sync), which is only ever correct
+// on a true first init. False for a diskless witness too (it has no metadata).
+type ProvisionResult struct {
+	CreatedMetadata bool `json:"created_metadata"`
+}
+
 // resourceRequest names the resource for up/reactor/status.
 type resourceRequest struct {
 	Resource string `json:"resource"`
@@ -266,9 +274,23 @@ func dispatch(x Executor) dispatchFunc {
 				}
 			}
 			if req.Diskless {
-				return nil, nil // a diskless witness has no metadata to create
+				return ProvisionResult{}, nil // a diskless witness has no metadata to create
 			}
-			return nil, run("drbdadm", "create-md", "--force", req.Resource)
+			// Idempotent bring-up (B.22b): only create-md when the data disk has no valid
+			// metadata yet. A node returning from a reboot already holds its replica on the
+			// persisted disk -- a blind create-md --force would WIPE it and re-seed, split-
+			// braining against the peer that kept serving. dump-md succeeds iff valid metadata
+			// is present (a fresh/zeroed disk fails), and the resource is down here (pre-Up),
+			// which is exactly when dump-md reads the on-disk metadata. A non-metadata dump-md
+			// failure (bad config) also fails create-md, so treating any failure as "fresh" is
+			// safe -- the alternative (parsing dump-md's error text) is fragile.
+			if _, err := x.Run(ctx, "drbdadm", "dump-md", req.Resource); err == nil {
+				return ProvisionResult{CreatedMetadata: false}, nil // existing replica: attach, never wipe
+			}
+			if err := run("drbdadm", "create-md", "--force", req.Resource); err != nil {
+				return nil, err
+			}
+			return ProvisionResult{CreatedMetadata: true}, nil
 		case verbUp:
 			req, err := resourceReq(payload)
 			if err != nil {
@@ -788,9 +810,14 @@ func (g *Client) ConfigureNet(ctx context.Context, dev, cidr, vipDev string) err
 	return g.c.call(ctx, verbNetConfigure, netConfigureRequest{Dev: dev, CIDR: cidr, VIPDev: vipDev}, nil)
 }
 
-// Provision drops the rendered DRBD + reactor configs and create-md's the resource.
-func (g *Client) Provision(ctx context.Context, req ProvisionRequest) error {
-	return g.c.call(ctx, verbProvision, req, nil)
+// Provision drops the rendered DRBD + reactor configs and create-md's the resource -- but only
+// if it has no valid metadata yet (B.22b): it returns whether it created fresh metadata, so the
+// caller declares UpToDate only on a true first init (never on a reboot, which would wipe the
+// persisted replica). ReactorConfig is dropped regardless (idempotent).
+func (g *Client) Provision(ctx context.Context, req ProvisionRequest) (ProvisionResult, error) {
+	var res ProvisionResult
+	err := g.c.call(ctx, verbProvision, req, &res)
+	return res, err
 }
 
 // Up starts drbd@<res>.target (attach + connect; leaves the node Secondary).
@@ -960,13 +987,18 @@ func (g *Client) BringUp(ctx context.Context, spec BringUpSpec) error {
 		ReactorConfig: reactorCfg,
 		Diskless:      spec.Diskless,
 	}
-	if err := g.Provision(ctx, req); err != nil {
+	prov, err := g.Provision(ctx, req)
+	if err != nil {
 		return err
 	}
 	if err := g.Up(ctx, res.Name); err != nil {
 		return err
 	}
-	if spec.FreshInit {
+	// Declare UpToDate (skip-initial-sync) only on a TRUE first init: the designated seed AND a
+	// disk we actually just created metadata on. On a reboot the metadata already existed, so
+	// Provision skipped create-md and we attach + resync from peers instead of re-declaring
+	// UpToDate -- which would split-brain against the replica that kept serving (B.22b).
+	if spec.FreshInit && prov.CreatedMetadata {
 		if err := g.InitUpToDate(ctx, res.Name); err != nil {
 			return err
 		}
