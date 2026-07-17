@@ -66,6 +66,41 @@ func TestRegisterRoundTrip(t *testing.T) {
 	}
 }
 
+// HTTP.ReportMetrics POSTs the node's aggregates to MetricsPath; an empty batch is a no-op
+// (no request at all), so the observe loop can call it unconditionally.
+func TestReportMetricsRoundTrip(t *testing.T) {
+	var got api.MetricsReport
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != api.MetricsPath {
+			t.Errorf("path = %q, want %q", r.URL.Path, api.MetricsPath)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	h := NewHTTP(srv.URL, "")
+
+	// An empty batch never hits the wire.
+	if err := h.ReportMetrics(context.Background(), "n1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("empty batch made %d calls, want 0", calls)
+	}
+
+	aggs := []api.MetricAggregate{{Metric: "load1", Min: 0.1, Max: 0.9, Avg: 0.5, Samples: 3}}
+	if err := h.ReportMetrics(context.Background(), "n1", aggs); err != nil {
+		t.Fatal(err)
+	}
+	if got.Node != "n1" || len(got.Aggregates) != 1 || got.Aggregates[0].Metric != "load1" {
+		t.Errorf("uploaded = %+v, want node n1 with one load1 aggregate", got)
+	}
+}
+
 // A control-plane error surfaces (so the observe loop can log + ride it out), not a panic.
 func TestReportServerError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

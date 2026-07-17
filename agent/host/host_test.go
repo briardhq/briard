@@ -356,7 +356,7 @@ func TestObserveReturnsOnChannelDown(t *testing.T) {
 	cfg.Resource.Name = "r0"
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // safety net
 	defer cancel()
-	err := cfg.observe(ctx, fakeStatus{err: guestagent.ErrChannelDown}, nil, nil, nil, nil, "", func(string, ...any) {})
+	err := cfg.observe(ctx, fakeStatus{err: guestagent.ErrChannelDown}, nil, nil, nil, nil, nil, "", func(string, ...any) {})
 	if !errors.Is(err, guestagent.ErrChannelDown) {
 		t.Errorf("observe = %v, want ErrChannelDown (to trigger reconnect)", err)
 	}
@@ -371,7 +371,7 @@ func TestObserveRidesOutVerbError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	r := fakeStatus{err: errors.New("drbdsetup: no such resource r0")} // verb error, channel fine
-	if err := cfg.observe(ctx, r, nil, nil, nil, nil, "", func(string, ...any) {}); err != nil {
+	if err := cfg.observe(ctx, r, nil, nil, nil, nil, nil, "", func(string, ...any) {}); err != nil {
 		t.Errorf("observe on a verb error = %v, want nil (keep observing until ctx)", err)
 	}
 }
@@ -390,6 +390,9 @@ func (c *captureClient) Report(_ context.Context, st api.NodeStatus) ([]api.Dire
 	c.cancel() // one report is enough; end the observe loop
 	return nil, nil
 }
+func (c *captureClient) ReportMetrics(context.Context, string, []api.MetricAggregate) error {
+	return nil
+}
 
 // V2.0f: observe tags each report with the resolved tenant, so the cloud sees which
 // tenant a node claims.
@@ -400,7 +403,7 @@ func TestObserveTagsReportWithTenant(t *testing.T) {
 	defer cancel()
 	cc := &captureClient{cancel: cancel}
 
-	if err := cfg.observe(ctx, fakeStatus{}, nil, nil, nil, cc, "default", func(string, ...any) {}); err != nil {
+	if err := cfg.observe(ctx, fakeStatus{}, nil, nil, nil, cc, nil, "default", func(string, ...any) {}); err != nil {
 		t.Fatalf("observe: %v", err)
 	}
 	if cc.last == nil || cc.last.Tenant != "default" {

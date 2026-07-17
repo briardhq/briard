@@ -76,8 +76,39 @@ type NodeStatus struct {
 	// Resource-footprint telemetry (RSS/FDs/load/disk, guest kernel errors, restart counts)
 	// deliberately does NOT ride this wire (V2.1h): it is a soak leak-instrument, not
 	// product-health, so it stays home on the internal host→lab channel (shared/telemetry).
-	// shared/api is the closed cloud allowlist -- a product-health subset re-enters here only
-	// when the cloud consumes it (V2.1f/V2.5), a deliberate, visible act (§5).
+	// shared/api is the closed cloud allowlist -- a product-health subset re-enters via the
+	// separate MetricsReport (V2.1f: volume used, load -- rolled up, never raw), NOT on this
+	// per-report current-state. Expanding that set is a deliberate, visible act (§5).
+}
+
+// MetricAggregate is one field's hourly rollup a node uploads (V2.1f): min/max/avg over the
+// raw samples it measured in the hour beginning at HourStart, plus Samples (the count behind
+// them). Aggregates only -- raw samples never leave the node (V2-retention). The read-side
+// mirror of store.MetricAggregate, like NodeReport mirrors NodeStatus.
+type MetricAggregate struct {
+	Metric    string    `json:"metric"`
+	HourStart time.Time `json:"hour_start"`
+	Min       float64   `json:"min"`
+	Max       float64   `json:"max"`
+	Avg       float64   `json:"avg"`
+	Samples   int       `json:"samples"`
+}
+
+// MetricsReport is a node's upload of its hourly aggregates (MetricsPath POST). Node names
+// itself in the envelope (like NodeStatus.NodeName on a report); the cloud keys on its own
+// tenant. Aggregates carry only the deliberate dashboard allowlist of numeric fields (volume
+// used, load) -- the soak's internal leak instruments stay home on shared/telemetry (V2.1h).
+// Expanding the set is a visible act (§5 privacy-as-schema): the wire is the closed allowlist.
+type MetricsReport struct {
+	Node       string            `json:"node"`
+	Aggregates []MetricAggregate `json:"aggregates"`
+}
+
+// MetricsResponse carries a page of a node's aggregates for one metric in HourStart order
+// (MetricsPath GET) -- the read a cloud dashboard renders. Advance by passing the last
+// HourStart as the next request's `since`.
+type MetricsResponse struct {
+	Aggregates []MetricAggregate `json:"aggregates"`
 }
 
 // OverlayStatus is a node's remote-reach health, mirrored from overlay.Health (V1.5).
@@ -129,6 +160,7 @@ const (
 	ClusterPath   = "/v1/cluster"   // read the aggregate fleet view + verdict
 	DirectivePath = "/v1/directive" // admin: enqueue a directive for a node
 	HistoryPath   = "/v1/history"   // read a node's event history: ?node=<name>&after=<seq> (V2.1g)
+	MetricsPath   = "/v1/metrics"   // POST: node uploads hourly aggregates; GET: read ?node=&metric=&since= (V2.1f)
 )
 
 // ReportRequest is a node's periodic status report.

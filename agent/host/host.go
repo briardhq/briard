@@ -87,6 +87,7 @@ type Config struct {
 	AssignmentCache string        // where the cloud Assignment is cached for cold-boot (V2.0f); "" -> no persistence
 	NotifyURL       string        // alert endpoint (ntfy topic URL, V1.3); "" -> log-only notifier
 	TelemetryPath   string        // where resource telemetry is written for the out-of-band soak collector (V2.1h); "" -> don't write
+	MetricsWindow   time.Duration // rollup bucket for the cloud aggregate pipeline (V2.1f); 0 -> 1h (production)
 
 	// Payload upgrade (V1.2): what an `upgrade` directive acts on. Service names the
 	// payload + its data subvolume; ReactorSnippet enables promoter-coordinated quiesce
@@ -243,6 +244,16 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	assignment := cloud.Resolve(ctx, rep, cfg.AssignmentCache,
 		api.NodeInfo{NodeName: cfg.Node, Role: cfg.Role}, logf)
 
+	// V2.1f: roll this node's per-cycle resource samples into hourly aggregates and upload
+	// them up the cloud seam (never raw). Only a payload node reporting to a cloud has
+	// dashboard metrics (volume/load); a witness or standalone node has none, so the
+	// aggregator stays nil and observe skips the upload. Built once here so it survives the
+	// reconnect loop (like the alerter).
+	var agg *metricsAggregator
+	if rep != nil && cfg.Service.Name != "" {
+		agg = newMetricsAggregator(cfg.MetricsWindow, logf)
+	}
+
 	// Observe with reconnect (B.22a). The guest agent serves one connection then exits
 	// (systemd restarts it), and a per-call deadline also closes the channel — either way
 	// observe returns ErrChannelDown, and we re-dial + re-handshake rather than go blind
@@ -251,7 +262,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// keeps us retrying (escalating to a VM reboot is B.22b). A cancelled ctx is a clean
 	// shutdown.
 	for {
-		err := cfg.observe(ctx, client, mgr, alerter, n, rep, assignment.Tenant, logf)
+		err := cfg.observe(ctx, client, mgr, alerter, n, rep, agg, assignment.Tenant, logf)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -317,7 +328,7 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 // observe reads the node's status on a fixed cadence until ctx is cancelled or the control
 // channel drops. A cancelled ctx is a clean shutdown (nil); a dropped channel returns
 // ErrChannelDown so Run reconnects (B.22a).
-func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, tenant string, logf func(string, ...any)) error {
+func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, agg *metricsAggregator, tenant string, logf func(string, ...any)) error {
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
 	for {
@@ -337,6 +348,20 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		// file the soak reads L0-side; best-effort, never gates the observe loop.
 		res := cfg.resources(ctx, r)
 		cfg.writeTelemetry(res, logf)
+		// V2.1f: fold this cycle's sample into the hourly rollup and upload the aggregates
+		// (never raw) up the cloud seam -- the product-health subset re-added deliberately
+		// (§5). Best-effort like the rest of telemetry: a failed upload keeps the buckets and
+		// retries next cycle; only a success prunes the completed ones.
+		if agg != nil && rep != nil {
+			agg.add(time.Now(), res)
+			mctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if err := rep.ReportMetrics(mctx, cfg.Node, agg.snapshot()); err != nil {
+				logf("metrics upload failed: %v", err)
+			} else {
+				agg.prune(time.Now())
+			}
+			cancel()
+		}
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image,
 			resourceLog(res))

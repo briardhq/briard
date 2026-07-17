@@ -66,6 +66,7 @@ func ConfigFromEnv() Config {
 		AssignmentCache: env("ASSIGNMENT_CACHE", "/var/lib/briard/assignment.json"), // V2.0f cold-boot cache
 		NotifyURL:       os.Getenv("NOTIFY_URL"),                                    // ntfy topic URL for alerts (V1.3); "" -> log-only
 		TelemetryPath:   os.Getenv("TELEMETRY_PATH"),                                // out-of-band soak collector file (V2.1h); "" -> don't write
+		MetricsWindow:   durEnv("METRICS_WINDOW", time.Hour),                        // cloud aggregate rollup bucket (V2.1f); soak shortens it to exercise rollover
 		// Payload upgrade target (V1.2); on a witness the payload fields stay empty.
 		// Name defaults to the guest's fixed payload unit slug (podman-briard-payload
 		// .service): configuration.nix keeps the unit name payload-agnostic (dummy or

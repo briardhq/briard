@@ -43,14 +43,15 @@ type errClient struct{}
 func (errClient) Register(context.Context, api.NodeInfo) (api.Assignment, error) {
 	return api.Assignment{}, errors.New("cloud unreachable")
 }
-func (errClient) Report(context.Context, api.NodeStatus) ([]api.Directive, error) { return nil, nil }
+func (errClient) Report(context.Context, api.NodeStatus) ([]api.Directive, error)    { return nil, nil }
+func (errClient) ReportMetrics(context.Context, string, []api.MetricAggregate) error { return nil }
 
 func nolog(string, ...any) {}
 
 // A reachable cloud: Resolve registers and caches the Assignment.
 func TestResolveRegistersAndCaches(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "assignment.json")
-	client := Stub{Assignment: api.Assignment{Tenant: "default", Role: model.RoleAnchor}}
+	client := &Stub{Assignment: api.Assignment{Tenant: "default", Role: model.RoleAnchor}}
 	info := api.NodeInfo{NodeName: "n1", Role: model.RoleAnchor}
 
 	got := Resolve(context.Background(), client, path, info, nolog)

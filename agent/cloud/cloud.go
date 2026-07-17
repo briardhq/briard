@@ -19,6 +19,9 @@ import (
 type CloudClient interface {
 	Register(ctx context.Context, info api.NodeInfo) (api.Assignment, error)
 	Report(ctx context.Context, status api.NodeStatus) ([]api.Directive, error)
+	// ReportMetrics uploads this node's hourly telemetry aggregates (V2.1f) -- a separate
+	// up-channel from Report (raw stays home; only rolled-up min/max/avg cross the seam).
+	ReportMetrics(ctx context.Context, node string, aggs []api.MetricAggregate) error
 }
 
 // HTTP is the real CloudClient: it speaks the shared/api seam to the control plane over
@@ -26,6 +29,7 @@ type CloudClient interface {
 type HTTP struct {
 	reportURL   string
 	registerURL string
+	metricsURL  string
 	token       string // bearer presented on every call (V2.0g); "" -> none
 	hc          *http.Client
 }
@@ -37,6 +41,7 @@ func NewHTTP(base, token string) *HTTP {
 	return &HTTP{
 		reportURL:   base + api.ReportPath,
 		registerURL: base + api.RegisterPath,
+		metricsURL:  base + api.MetricsPath,
 		token:       token,
 		hc:          &http.Client{Timeout: 5 * time.Second},
 	}
@@ -105,21 +110,56 @@ func (h *HTTP) Register(ctx context.Context, info api.NodeInfo) (api.Assignment,
 	return a, nil
 }
 
-// Stub is an in-memory CloudClient for tests and standalone wiring: Report returns its
-// canned directives and drops the status; Register returns its canned Assignment.
-type Stub struct {
-	Assignment api.Assignment
-	Directives []api.Directive
+// ReportMetrics POSTs this node's hourly aggregates up (V2.1f). A nil/empty batch is a
+// no-op (nothing to upload this cycle) so callers can call it unconditionally.
+func (h *HTTP) ReportMetrics(ctx context.Context, node string, aggs []api.MetricAggregate) error {
+	if len(aggs) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(api.MetricsReport{Node: node, Aggregates: aggs})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.metricsURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	h.auth(req)
+	resp, err := h.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("controller %s: %s", h.metricsURL, resp.Status)
+	}
+	return nil
 }
 
-func (s Stub) Register(context.Context, api.NodeInfo) (api.Assignment, error) {
+// Stub is an in-memory CloudClient for tests and standalone wiring: Report returns its
+// canned directives and drops the status; Register returns its canned Assignment;
+// ReportMetrics records the last uploaded batch so tests can assert on it.
+type Stub struct {
+	Assignment   api.Assignment
+	Directives   []api.Directive
+	Metrics      []api.MetricAggregate // last ReportMetrics batch
+	MetricsCalls int
+}
+
+func (s *Stub) Register(context.Context, api.NodeInfo) (api.Assignment, error) {
 	return s.Assignment, nil
 }
-func (s Stub) Report(context.Context, api.NodeStatus) ([]api.Directive, error) {
+func (s *Stub) Report(context.Context, api.NodeStatus) ([]api.Directive, error) {
 	return s.Directives, nil
+}
+func (s *Stub) ReportMetrics(_ context.Context, _ string, aggs []api.MetricAggregate) error {
+	s.MetricsCalls++
+	s.Metrics = aggs
+	return nil
 }
 
 var (
 	_ CloudClient = (*HTTP)(nil)
-	_ CloudClient = Stub{}
+	_ CloudClient = (*Stub)(nil)
 )
