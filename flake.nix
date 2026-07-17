@@ -117,6 +117,10 @@
         drbd-reactor = pkgs.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = pkgs.callPackage ./dummy-service/package.nix { };
         home-assistant-image = pkgs.callPackage ./guest-image/pkgs/home-assistant-image { };
+        # The nixpkgs-pinned Postgres, surfaced by name so the lab soak (soak-demo.sh, a
+        # host script — not a nixosTest) provisions an ephemeral PG from the SAME pin the
+        # store nixosTest + schema.sql drift-gate use (B.24: real PG in the soak).
+        postgresql = pkgs.postgresql;
       });
 
       # The guest VM image (S0.5): NixOS + DRBD 9 + drbd-reactor + payload slot.
