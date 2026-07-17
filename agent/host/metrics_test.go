@@ -39,8 +39,8 @@ func TestAggregatorRollupMinMaxAvg(t *testing.T) {
 	byMetric := map[string]int{}
 	for _, s := range snap {
 		byMetric[s.Metric]++
-		if !s.HourStart.Equal(base) {
-			t.Fatalf("%s bucket = %v, want %v", s.Metric, s.HourStart, base)
+		if !s.PeriodStart.Equal(base) {
+			t.Fatalf("%s bucket = %v, want %v", s.Metric, s.PeriodStart, base)
 		}
 		switch s.Metric {
 		case "volume_used_kb":
@@ -69,13 +69,13 @@ func TestAggregatorRolloverAndPrune(t *testing.T) {
 	a.add(m1.Add(10*time.Second), &telemetry.NodeResources{Load1: 0.9})
 
 	// Both buckets are offered for upload (the completed one is now final).
-	if snap := a.snapshot(); len(snap) != 2 || !snap[0].HourStart.Equal(m0) || !snap[1].HourStart.Equal(m1) {
+	if snap := a.snapshot(); len(snap) != 2 || !snap[0].PeriodStart.Equal(m0) || !snap[1].PeriodStart.Equal(m1) {
 		t.Fatalf("snapshot = %+v, want m0 then m1", snap)
 	}
 	// A successful upload prunes everything before the current bucket.
 	a.prune(m1.Add(20 * time.Second))
 	snap := a.snapshot()
-	if len(snap) != 1 || !snap[0].HourStart.Equal(m1) {
+	if len(snap) != 1 || !snap[0].PeriodStart.Equal(m1) {
 		t.Fatalf("after prune = %+v, want just the current bucket m1", snap)
 	}
 }
@@ -98,7 +98,7 @@ func TestAggregatorBounded(t *testing.T) {
 	}
 	// The retained buckets are the newest three.
 	snap := a.snapshot()
-	if !snap[0].HourStart.Equal(base.Add(3 * time.Minute)) {
-		t.Fatalf("oldest retained = %v, want minute 3", snap[0].HourStart)
+	if !snap[0].PeriodStart.Equal(base.Add(3 * time.Minute)) {
+		t.Fatalf("oldest retained = %v, want minute 3", snap[0].PeriodStart)
 	}
 }

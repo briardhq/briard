@@ -123,7 +123,7 @@ func (a *metricsAggregator) snapshot() []api.MetricAggregate {
 		for _, name := range names {
 			acc := mb[name]
 			out = append(out, api.MetricAggregate{
-				Metric: name, HourStart: start,
+				Metric: name, PeriodStart: start,
 				Min: acc.min, Max: acc.max, Avg: acc.sum / float64(acc.n), Samples: acc.n,
 			})
 		}

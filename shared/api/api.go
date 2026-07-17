@@ -82,16 +82,16 @@ type NodeStatus struct {
 }
 
 // MetricAggregate is one field's hourly rollup a node uploads (V2.1f): min/max/avg over the
-// raw samples it measured in the hour beginning at HourStart, plus Samples (the count behind
+// raw samples it measured in the hour beginning at PeriodStart, plus Samples (the count behind
 // them). Aggregates only -- raw samples never leave the node (V2-retention). The read-side
 // mirror of store.MetricAggregate, like NodeReport mirrors NodeStatus.
 type MetricAggregate struct {
-	Metric    string    `json:"metric"`
-	HourStart time.Time `json:"hour_start"`
-	Min       float64   `json:"min"`
-	Max       float64   `json:"max"`
-	Avg       float64   `json:"avg"`
-	Samples   int       `json:"samples"`
+	Metric      string    `json:"metric"`
+	PeriodStart time.Time `json:"period_start"`
+	Min         float64   `json:"min"`
+	Max         float64   `json:"max"`
+	Avg         float64   `json:"avg"`
+	Samples     int       `json:"samples"`
 }
 
 // MetricsReport is a node's upload of its hourly aggregates (MetricsPath POST). Node names
@@ -104,9 +104,9 @@ type MetricsReport struct {
 	Aggregates []MetricAggregate `json:"aggregates"`
 }
 
-// MetricsResponse carries a page of a node's aggregates for one metric in HourStart order
+// MetricsResponse carries a page of a node's aggregates for one metric in PeriodStart order
 // (MetricsPath GET) -- the read a cloud dashboard renders. Advance by passing the last
-// HourStart as the next request's `since`.
+// PeriodStart as the next request's `since`.
 type MetricsResponse struct {
 	Aggregates []MetricAggregate `json:"aggregates"`
 }
