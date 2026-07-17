@@ -111,6 +111,31 @@ type MetricsResponse struct {
 	Aggregates []MetricAggregate `json:"aggregates"`
 }
 
+// CloudDiag is the controller's self-report of its own health (V2.4) — the cloud reporting on
+// itself, read by the soak's trend oracle (the analog of a node's resource telemetry, for the
+// cloud). Two surfaces: the controller's process footprint (RSS/FDs — the ingestion/connection
+// -leak surface a long run would expose, e.g. a pgx pool that never releases) and the durable
+// store's size (the growth-bounded surface — does retention hold the line, does node_states stay
+// flat). Not privacy-sensitive: these are the cloud's own operational numbers, never a node's.
+type CloudDiag struct {
+	RSSKB int64      `json:"rss_kb"` // controller resident set (KB)
+	FDs   int        `json:"fds"`    // controller open file descriptors
+	Store StoreStats `json:"store"`
+}
+
+// StoreStats is per-table row counts plus the on-disk size (DBBytes 0 for the in-memory Fake).
+// The soak watches these for unbounded growth: NodeStates must stay flat (upsert = one row per
+// node, so a climb means ingest is leaking rows per heartbeat), Events grow only on transitions
+// (legitimate), and the metric tiers are held by V2.1e retention.
+type StoreStats struct {
+	NodeStates    int64 `json:"node_states"`
+	Events        int64 `json:"events"`
+	MetricsHourly int64 `json:"metrics_hourly"`
+	MetricsDaily  int64 `json:"metrics_daily"`
+	Directives    int64 `json:"directives"`
+	DBBytes       int64 `json:"db_bytes"`
+}
+
 // OverlayStatus is a node's remote-reach health, mirrored from overlay.Health (V1.5).
 type OverlayStatus struct {
 	Up      bool `json:"up"`
@@ -161,6 +186,7 @@ const (
 	DirectivePath = "/v1/directive" // admin: enqueue a directive for a node
 	HistoryPath   = "/v1/history"   // read a node's event history: ?node=<name>&after=<seq> (V2.1g)
 	MetricsPath   = "/v1/metrics"   // POST: node uploads hourly aggregates; GET: read ?node=&metric=&since= (V2.1f)
+	DiagPath      = "/v1/diag"      // read the controller's self-diagnostics (footprint + store size) (V2.4)
 )
 
 // ReportRequest is a node's periodic status report.
