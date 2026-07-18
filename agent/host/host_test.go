@@ -411,6 +411,24 @@ func TestObserveTagsReportWithTenant(t *testing.T) {
 	}
 }
 
+// V2.3b operation-class partition: a planned op (upgrade) is cloud-gated -- it runs only via a
+// delivered directive (applyDirective), so a node with no cloud reachable never starts one
+// autonomously. Reactive ops (failover, converge) stay autonomous, but those aren't directives.
+func TestObserveNoCloudNoPlannedOp(t *testing.T) {
+	up := &fakeUpgrader{}
+	cfg := Config{Node: "n1", Role: model.RoleAnchor, StatusEvery: time.Millisecond}
+	cfg.Resource.Name = "r0"
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer cancel()
+	// rep=nil (no cloud) + Service.Name unset (converge no-ops): several cycles, then ctx ends.
+	if err := cfg.observe(ctx, fakeStatus{}, up, nil, nil, nil, nil, "", func(string, ...any) {}); err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	if up.called || up.sysCalled {
+		t.Errorf("no cloud reachable -> no planned op, but the upgrader ran: %+v", up)
+	}
+}
+
 func TestSnapshot_StatusErrorIsUnhealthy(t *testing.T) {
 	cfg := Config{Node: "n1", Role: model.RoleAnchor}
 	sentinel := errors.New("channel down")
