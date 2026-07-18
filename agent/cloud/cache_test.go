@@ -43,7 +43,7 @@ type errClient struct{}
 func (errClient) Register(context.Context, api.NodeInfo) (api.Assignment, error) {
 	return api.Assignment{}, errors.New("cloud unreachable")
 }
-func (errClient) Report(context.Context, api.NodeStatus, []byte) ([]api.Directive, error) {
+func (errClient) Report(context.Context, api.ReportRequest) ([]api.Directive, error) {
 	return nil, nil
 }
 func (errClient) ReportMetrics(context.Context, string, []api.MetricAggregate) error { return nil }

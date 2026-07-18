@@ -148,6 +148,28 @@ func TestApplyDirectiveCertNoKeySkips(t *testing.T) {
 	}
 }
 
+// V2.3: applyDirective returns the terminal outcome the node reports back -- done on success,
+// rolled-back on an upgrade the health-gate reverts, failed when it can't apply.
+func TestApplyDirectiveOutcome(t *testing.T) {
+	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/d"}
+	nolog := func(string, ...any) {}
+
+	if o := applyDirective(context.Background(), api.Directive{ID: "1", Kind: api.DirectiveNoop}, nil, spec, "", nil, nil, nolog); o.ID != "1" || o.State != api.OutcomeDone {
+		t.Errorf("noop outcome = %+v, want done id=1", o)
+	}
+	up := &fakeUpgrader{}
+	if o := applyDirective(context.Background(), api.Directive{ID: "2", Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", nil, nil, nolog); o.State != api.OutcomeDone {
+		t.Errorf("upgrade outcome = %+v, want done", o)
+	}
+	upErr := &fakeUpgrader{err: fmt.Errorf("gate tripped")}
+	if o := applyDirective(context.Background(), api.Directive{ID: "3", Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, upErr, spec, "briard-dummy:v0", &fakeNotifier{}, nil, nolog); o.State != api.OutcomeRolledBack {
+		t.Errorf("failed-upgrade outcome = %+v, want rolled-back", o)
+	}
+	if o := applyDirective(context.Background(), api.Directive{ID: "4", Kind: "weird"}, nil, spec, "", nil, nil, nolog); o.State != api.OutcomeFailed {
+		t.Errorf("unhandled outcome = %+v, want failed", o)
+	}
+}
+
 // A node with no payload (witness / empty spec) ignores an upgrade directive.
 func TestApplyDirectiveUpgradeIgnoredWithoutTarget(t *testing.T) {
 	up := &fakeUpgrader{}

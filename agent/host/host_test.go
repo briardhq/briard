@@ -385,8 +385,8 @@ type captureClient struct {
 func (c *captureClient) Register(context.Context, api.NodeInfo) (api.Assignment, error) {
 	return api.Assignment{}, nil
 }
-func (c *captureClient) Report(_ context.Context, st api.NodeStatus, _ []byte) ([]api.Directive, error) {
-	c.last = &st
+func (c *captureClient) Report(_ context.Context, req api.ReportRequest) ([]api.Directive, error) {
+	c.last = &req.Status
 	c.cancel() // one report is enough; end the observe loop
 	return nil, nil
 }

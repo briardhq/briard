@@ -362,7 +362,8 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, agg *metricsAggregator, tenant string, logf func(string, ...any)) error {
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
-	cr := &certRequester{} // V2.2b: node-side CSR handshake state, lives for the observe loop
+	cr := &certRequester{}                     // V2.2b: node-side CSR handshake state, lives for the observe loop
+	var pendingOutcomes []api.DirectiveOutcome // V2.3: terminal outcomes to report on the next cycle
 	for {
 		// The served image + running system are read from the guest each cycle (the
 		// replicated pin / current-system), so they're correct even on a survivor that
@@ -402,16 +403,19 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			csr := cr.pendingCSR // V2.2b: ride a queued CSR up (nil on every ordinary report)
-			directives, err := rep.Report(rctx, st, csr)
+			directives, err := rep.Report(rctx, api.ReportRequest{Status: st, CSR: csr, Outcomes: pendingOutcomes})
 			cancel()
 			if err != nil {
-				logf("report to controller failed: %v", err) // transient: keep observing
+				logf("report to controller failed: %v", err) // transient: keep observing (outcomes retry)
 			} else {
 				if csr != nil {
 					cr.pendingCSR = nil // uploaded; keep the key stashed until the cert returns
 				}
+				pendingOutcomes = nil // V2.3: acked -- collect this cycle's fresh outcomes below
 				for _, d := range directives {
-					applyDirective(ctx, d, up, cfg.Service, img, n, cr, logf)
+					if o := applyDirective(ctx, d, up, cfg.Service, img, n, cr, logf); o.ID != "" {
+						pendingOutcomes = append(pendingOutcomes, o)
+					}
 				}
 			}
 		}

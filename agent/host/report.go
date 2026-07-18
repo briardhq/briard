@@ -82,16 +82,29 @@ type upgrader interface {
 // v0->v1->v2 and a converged survivor both report ground truth. Runs synchronously in the
 // observe loop: an upgrading node is legitimately "busy" and its status stalls until it
 // finishes (the controller then reads it degraded, which it is). Unknown kinds: logged.
-func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, n notify.Notifier, cr *certRequester, logf func(string, ...any)) {
+// applyDirective returns the op's terminal outcome (V2.3): done, rolled-back (an upgrade the
+// health-gate reverted), or failed (couldn't apply / no clean revert). The caller reports it
+// back so the cloud moves the intent terminal -- the durable answer a post-outage reconcile
+// polls. Re-delivery of an already-applied directive is an idempotent no-op that re-reports done.
+func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, n notify.Notifier, cr *certRequester, logf func(string, ...any)) api.DirectiveOutcome {
+	done := api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone}
+	failed := func(detail string) api.DirectiveOutcome {
+		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: detail}
+	}
+	rolledBack := func(detail string) api.DirectiveOutcome {
+		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeRolledBack, Detail: detail}
+	}
 	switch d.Kind {
 	case api.DirectiveNoop:
 		logf("directive kind=noop acked")
+		return done
 	case api.DirectiveLog:
 		logf("directive kind=log payload=%q", d.Payload)
+		return done
 	case api.DirectiveUpgrade:
 		if up == nil || spec.Name == "" || d.Payload == "" {
 			logf("directive kind=upgrade ignored (no payload/upgrader/target on this node)")
-			return
+			return failed("no payload/upgrader/target on this node")
 		}
 		uctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
@@ -99,13 +112,14 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		if _, err := up.UpgradePayload(uctx, spec, current, d.Payload); err != nil {
 			logf("directive upgrade failed (rolled back): %v", err)
 			escalate(ctx, n, spec.Name, "payload upgrade", current+" -> "+d.Payload, err)
-			return
+			return rolledBack(err.Error())
 		}
 		logf("directive upgrade applied: now serving %s", d.Payload)
+		return done
 	case api.DirectiveUpgradeSystem:
 		if up == nil || spec.Name == "" || d.Payload == "" {
 			logf("directive kind=upgrade-system ignored (no target/upgrader on this node)")
-			return
+			return failed("no target/upgrader on this node")
 		}
 		// The whole-OS switch is heavier than a payload re-pin (activation, service
 		// restarts), so give it a longer bound.
@@ -115,44 +129,48 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		if _, err := up.Upgrade(uctx, spec, d.Payload); err != nil {
 			logf("directive upgrade-system failed (rolled back): %v", err)
 			escalate(ctx, n, spec.Name, "OS upgrade", d.Payload, err)
-			return
+			return rolledBack(err.Error())
 		}
 		logf("directive upgrade-system applied: now running %s", d.Payload)
+		return done
 	case api.DirectiveCertRequest:
 		if up == nil || d.Payload == "" || cr == nil {
 			logf("directive kind=cert-request ignored (no payload/target on this node)")
-			return
+			return failed("no target on this node")
 		}
 		if err := cr.request(d.Payload); err != nil {
 			logf("directive cert-request (%s): could not build CSR: %v", d.Payload, err)
-			return
+			return failed(err.Error())
 		}
 		logf("directive cert-request: generated a keypair + CSR for %s (uploads on the next report)", d.Payload)
+		return done
 	case api.DirectiveCert:
 		if up == nil || d.Payload == "" {
 			logf("directive kind=cert ignored (no payload/target on this node)")
-			return
+			return failed("no target on this node")
 		}
 		var b api.CertBundle
 		if err := json.Unmarshal([]byte(d.Payload), &b); err != nil {
 			logf("directive cert: bad payload: %v", err)
-			return
+			return failed("bad payload")
 		}
 		key := cr.keyFor(b.Name)
 		if key == "" {
 			logf("directive cert (%s): no matching key held -- awaiting a fresh cert-request", b.Name)
-			return
+			return failed("no matching key held")
 		}
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		if err := up.WriteCert(cctx, b.Cert, key); err != nil {
 			logf("directive cert (%s) failed: %v", b.Name, err)
 			escalate(ctx, n, b.Name, "cert renewal", b.Name, err)
-			return
+			return failed(err.Error())
 		}
 		logf("directive cert applied: renewed cert for %s written to the volume", b.Name)
+		return done
 	default:
 		logf("directive kind=%q unhandled", d.Kind)
+		return failed("unhandled kind " + d.Kind)
 	}
 }
 

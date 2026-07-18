@@ -31,7 +31,7 @@ func TestReportRoundTrip(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ds, err := NewHTTP(srv.URL, "").Report(context.Background(), api.NodeStatus{NodeName: "n1"}, nil)
+	ds, err := NewHTTP(srv.URL, "").Report(context.Background(), api.ReportRequest{Status: api.NodeStatus{NodeName: "n1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestReportServerError(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	if _, err := NewHTTP(srv.URL, "").Report(context.Background(), api.NodeStatus{NodeName: "n1"}, nil); err == nil {
+	if _, err := NewHTTP(srv.URL, "").Report(context.Background(), api.ReportRequest{Status: api.NodeStatus{NodeName: "n1"}}); err == nil {
 		t.Error("expected an error on 500")
 	}
 }
@@ -121,7 +121,7 @@ func TestReportPresentsBearer(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := NewHTTP(srv.URL, "sekret").Report(context.Background(), api.NodeStatus{NodeName: "n1"}, nil); err != nil {
+	if _, err := NewHTTP(srv.URL, "sekret").Report(context.Background(), api.ReportRequest{Status: api.NodeStatus{NodeName: "n1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if gotAuth != "Bearer sekret" {
@@ -129,7 +129,7 @@ func TestReportPresentsBearer(t *testing.T) {
 	}
 
 	gotAuth = "unset"
-	if _, err := NewHTTP(srv.URL, "").Report(context.Background(), api.NodeStatus{NodeName: "n1"}, nil); err != nil {
+	if _, err := NewHTTP(srv.URL, "").Report(context.Background(), api.ReportRequest{Status: api.NodeStatus{NodeName: "n1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if gotAuth != "" {

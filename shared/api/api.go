@@ -145,9 +145,27 @@ type OverlayStatus struct {
 
 // Directive is an instruction the controller sends down (upgrade, config, role change).
 type Directive struct {
+	ID      string `json:"id,omitempty"`      // stable intent id the node echoes in its outcome (V2.3)
 	Kind    string `json:"kind"`              // e.g. DirectiveNoop, DirectiveLog; "upgrade" (V1.2)
 	Payload string `json:"payload,omitempty"` // opaque to transport; interpreted by the agent
 }
+
+// DirectiveOutcome is a node's report of a planned op's terminal result, keyed by the directive
+// ID it acted on (V2.3, announce-before-act): the cloud moves that intent to a terminal state so
+// a post-outage reconcile knows the op finished. Detail carries the cause on a non-clean result.
+type DirectiveOutcome struct {
+	ID     string `json:"id"`
+	State  string `json:"state"` // OutcomeDone / OutcomeRolledBack / OutcomeFailed
+	Detail string `json:"detail,omitempty"`
+}
+
+// Terminal outcome states a node reports for a planned op (V2.3). They mirror the cloud store's
+// directive states 1:1 -- the wire value is the persisted value.
+const (
+	OutcomeDone       = "done"        // the op succeeded
+	OutcomeRolledBack = "rolled-back" // the op failed its health-gate and auto-reverted
+	OutcomeFailed     = "failed"      // the op failed with no clean revert (e.g. a wedged rollback)
+)
 
 // Directive kinds the agent understands. V1.1d proves the down-channel with cheap,
 // safe directives; V1.2 adds "upgrade" (routed to guest.Manager).
@@ -198,8 +216,9 @@ const (
 // generated the keypair at home and uploads only the CSR for the cloud to sign. Empty on
 // every other report.
 type ReportRequest struct {
-	Status NodeStatus `json:"status"`
-	CSR    []byte     `json:"csr,omitempty"`
+	Status   NodeStatus         `json:"status"`
+	CSR      []byte             `json:"csr,omitempty"`
+	Outcomes []DirectiveOutcome `json:"outcomes,omitempty"` // terminal results of prior directives (V2.3)
 }
 
 // ReportResponse carries any directives queued for the reporting node.
