@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -50,9 +51,9 @@ func TestApplyDirective(t *testing.T) {
 	var logs []string
 	logf := func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
 	spec := model.ServiceSpec{Name: "dummy", Image: "img:v0"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveLog, Payload: "x"}, nil, spec, "img:v0", nil, logf)
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveNoop}, nil, spec, "img:v0", nil, logf)
-	applyDirective(context.Background(), api.Directive{Kind: "weird"}, nil, spec, "img:v0", nil, logf)
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveLog, Payload: "x"}, nil, spec, "img:v0", nil, nil, logf)
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveNoop}, nil, spec, "img:v0", nil, nil, logf)
+	applyDirective(context.Background(), api.Directive{Kind: "weird"}, nil, spec, "img:v0", nil, nil, logf)
 	joined := strings.Join(logs, "\n")
 	for _, want := range []string{"kind=log payload=\"x\"", "kind=noop acked", `kind="weird" unhandled`} {
 		if !strings.Contains(joined, want) {
@@ -68,7 +69,7 @@ func TestApplyDirective(t *testing.T) {
 func TestApplyDirectiveUpgrade(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/var/lib/briard/dummy"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", nil, nil, func(string, ...any) {})
 	if !up.called || up.oldImg != "briard-dummy:v0" || up.newImg != "briard-dummy:v1" || up.spec.Name != "dummy" {
 		t.Errorf("UpgradePayload call = %+v (called=%v), want dummy v0->v1", up, up.called)
 	}
@@ -79,7 +80,7 @@ func TestApplyDirectiveUpgrade(t *testing.T) {
 func TestApplyDirectiveUpgradeBaselineIsCurrent(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/d"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v2"}, up, spec, "briard-dummy:v1", nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v2"}, up, spec, "briard-dummy:v1", nil, nil, func(string, ...any) {})
 	if up.oldImg != "briard-dummy:v1" || up.newImg != "briard-dummy:v2" {
 		t.Errorf("upgrade baseline = %q->%q, want the current v1->v2", up.oldImg, up.newImg)
 	}
@@ -90,7 +91,7 @@ func TestApplyDirectiveUpgradeBaselineIsCurrent(t *testing.T) {
 func TestApplyDirectiveUpgradeSystem(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/var/lib/briard/dummy"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", nil, nil, func(string, ...any) {})
 	if !up.sysCalled || up.target != "/nix/store/abc-nixos-system" || up.called {
 		t.Errorf("Upgrade call = %+v, want the OS switch to the target closure (not UpgradePayload)", up)
 	}
@@ -102,32 +103,55 @@ func TestApplyDirectiveUpgradeEscalates(t *testing.T) {
 	up := &fakeUpgrader{err: fmt.Errorf("health-gate tripped -> rolled back")}
 	fn := &fakeNotifier{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", fn, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", fn, nil, func(string, ...any) {})
 	if len(fn.alerts) != 1 || fn.alerts[0].Level != notify.Warning {
 		t.Fatalf("a failed upgrade must escalate one warning, got %+v", fn.alerts)
 	}
 	// A successful upgrade must NOT escalate.
 	up2, fn2 := &fakeUpgrader{}, &fakeNotifier{}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up2, spec, "briard-dummy:v0", fn2, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up2, spec, "briard-dummy:v0", fn2, nil, func(string, ...any) {})
 	if len(fn2.alerts) != 0 {
 		t.Errorf("a successful upgrade must not escalate, got %+v", fn2.alerts)
 	}
 }
 
-// A cert directive (V1.6b) writes the pushed-down cert/key to the volume via the guest.
+// The V2.2b cert handshake: a cert-request makes the node generate a keypair + CSR and queue
+// it for upload; the follow-up cert directive pairs the returned cert with the node's stashed
+// key and writes both to the volume. The key is node-generated and never came from the cloud.
 func TestApplyDirectiveCert(t *testing.T) {
 	up := &fakeUpgrader{}
-	bundle, _ := json.Marshal(api.CertBundle{Name: "briard.test", Cert: "CERTPEM", Key: "KEYPEM"})
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCert, Payload: string(bundle)}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, func(string, ...any) {})
-	if up.certCert != "CERTPEM" || up.certKey != "KEYPEM" {
-		t.Errorf("WriteCert got cert=%q key=%q, want the pushed bundle", up.certCert, up.certKey)
+	cr := &certRequester{}
+	// Leg 1: the cloud asks for a CSR.
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCertRequest, Payload: "briard.test"}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, cr, func(string, ...any) {})
+	if cr.pendingCSR == nil || cr.keyPEM == "" {
+		t.Fatal("cert-request must generate a keypair + a CSR queued for upload")
+	}
+	if _, err := x509.ParseCertificateRequest(cr.pendingCSR); err != nil {
+		t.Fatalf("queued CSR does not parse: %v", err)
+	}
+	// Leg 3: the signed cert (cert-only) arrives and is paired with the stashed key.
+	bundle, _ := json.Marshal(api.CertBundle{Name: "briard.test", Cert: "CERTPEM"})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCert, Payload: string(bundle)}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, cr, func(string, ...any) {})
+	if up.certCert != "CERTPEM" || up.certKey != cr.keyPEM {
+		t.Errorf("WriteCert got cert=%q key=%q, want the cert paired with the node's stashed key", up.certCert, up.certKey)
+	}
+}
+
+// A cert directive with no matching stashed key (e.g. a restart lost it) is skipped, not
+// applied with a mismatched key -- the cloud re-requests a CSR on its next tick.
+func TestApplyDirectiveCertNoKeySkips(t *testing.T) {
+	up := &fakeUpgrader{}
+	bundle, _ := json.Marshal(api.CertBundle{Name: "briard.test", Cert: "CERTPEM"})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCert, Payload: string(bundle)}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, &certRequester{}, func(string, ...any) {})
+	if up.certCert != "" {
+		t.Errorf("cert with no held key must be skipped, got WriteCert cert=%q", up.certCert)
 	}
 }
 
 // A node with no payload (witness / empty spec) ignores an upgrade directive.
 func TestApplyDirectiveUpgradeIgnoredWithoutTarget(t *testing.T) {
 	up := &fakeUpgrader{}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "x"}, up, model.ServiceSpec{}, "", nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "x"}, up, model.ServiceSpec{}, "", nil, nil, func(string, ...any) {})
 	if up.called {
 		t.Error("must not upgrade when the node has no payload spec")
 	}

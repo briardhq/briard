@@ -160,19 +160,23 @@ const (
 	DirectiveUpgradeSystem = "upgrade-system" // Payload = target system closure store path; the
 	//                              agent runs guest.Manager.Upgrade (whole-OS switch, health-gated,
 	//                              auto-rollback), pinning it so a failover converges (V1.2).
-	DirectiveCert = "cert" // Payload = a JSON CertBundle; the agent writes it to the DRBD volume
-	//                        where the TLS terminator hot-reloads it (V1.6b renewal, cloud-scheduled).
+	DirectiveCert = "cert" // Payload = a JSON CertBundle (cert-only); the agent pairs it with the
+	//                        key it holds and writes both to the DRBD volume, where the TLS
+	//                        terminator hot-reloads it (V1.6b renewal, cloud-scheduled).
+	DirectiveCertRequest = "cert-request" // Payload = the DNS name; the node generates a keypair +
+	//                        CSR (the private key stays home — [[cloud-issues-certs-not-node]]) and
+	//                        uploads the CSR on its next report (ReportRequest.CSR). The cloud signs
+	//                        it (DNS-01) and returns the cert via DirectiveCert (V2.2b, 3-leg).
 )
 
-// CertBundle is a renewed cert + key the controller pushes down (JSON-encoded into a
-// DirectiveCert's Payload). The cloud/controller schedules + issues (it holds the DNS
-// token — [[cloud-issues-certs-not-node]]); the node just applies it to the replicated
-// volume. (Product refinement: the key should be node-generated via a CSR so it never
-// leaves home; v1's controller runs on L0 = home, so it may generate it here.)
+// CertBundle is a renewed cert the controller pushes down (JSON-encoded into a DirectiveCert's
+// Payload). Cert-only since V2.2b: the node generated the keypair and holds the private key, so
+// only the signed certificate crosses the wire ([[cloud-issues-certs-not-node]] — the key never
+// leaves home). The cloud/controller schedules + issues (it holds the DNS token + does DNS-01);
+// the node pairs this cert with its stashed key and applies both to the replicated volume.
 type CertBundle struct {
 	Name string `json:"name"`
 	Cert string `json:"cert"` // full chain PEM
-	Key  string `json:"key"`  // private key PEM
 }
 
 // The north-bound control seam (V1.1d). A node POSTs its status up and gets any
@@ -189,9 +193,13 @@ const (
 	DiagPath      = "/v1/diag"      // read the controller's self-diagnostics (footprint + store size) (V2.4)
 )
 
-// ReportRequest is a node's periodic status report.
+// ReportRequest is a node's periodic status report. CSR carries a DER-encoded certificate
+// signing request when the node is responding to a DirectiveCertRequest (V2.2b): the node
+// generated the keypair at home and uploads only the CSR for the cloud to sign. Empty on
+// every other report.
 type ReportRequest struct {
 	Status NodeStatus `json:"status"`
+	CSR    []byte     `json:"csr,omitempty"`
 }
 
 // ReportResponse carries any directives queued for the reporting node.

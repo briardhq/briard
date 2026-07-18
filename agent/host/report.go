@@ -2,7 +2,13 @@ package host
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"time"
 
@@ -11,6 +17,50 @@ import (
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 )
+
+// certRequester holds the node-side state of the CSR renewal handshake (V2.2b). On a
+// DirectiveCertRequest it generates a fresh keypair + CSR -- the private key stays home
+// ([[cloud-issues-certs-not-node]]) -- stashing the key until the signed cert returns and
+// queuing the CSR to ride the next report up. On the DirectiveCert it pairs the returned
+// cert with the stashed key and writes both to the replicated volume. In-memory only: a
+// restart drops the stash, and the cloud simply re-requests a CSR on its next tick.
+type certRequester struct {
+	name       string // the DNS name in flight
+	keyPEM     string // the stashed private key awaiting its cert
+	pendingCSR []byte // DER CSR to upload on the next report; cleared once uploaded
+}
+
+// request generates a keypair + CSR for name, stashing the key and queuing the CSR upload.
+func (cr *certRequester) request(name string) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: name},
+		DNSNames: []string{name},
+	}, key)
+	if err != nil {
+		return err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return err
+	}
+	cr.name = name
+	cr.keyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+	cr.pendingCSR = der
+	return nil
+}
+
+// keyFor returns the stashed key paired with name (a cert just arrived), or "" when the node
+// holds no matching key -- e.g. a restart lost the stash, so the cloud must re-request.
+func (cr *certRequester) keyFor(name string) string {
+	if cr != nil && cr.name == name {
+		return cr.keyPEM
+	}
+	return ""
+}
 
 // upgrader is the slice of guest.Manager the upgrade directives drive -- narrow so the
 // dispatch is unit-testable without a live control channel. UpgradePayload is the payload
@@ -32,7 +82,7 @@ type upgrader interface {
 // v0->v1->v2 and a converged survivor both report ground truth. Runs synchronously in the
 // observe loop: an upgrading node is legitimately "busy" and its status stalls until it
 // finishes (the controller then reads it degraded, which it is). Unknown kinds: logged.
-func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, n notify.Notifier, logf func(string, ...any)) {
+func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, n notify.Notifier, cr *certRequester, logf func(string, ...any)) {
 	switch d.Kind {
 	case api.DirectiveNoop:
 		logf("directive kind=noop acked")
@@ -68,6 +118,16 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			return
 		}
 		logf("directive upgrade-system applied: now running %s", d.Payload)
+	case api.DirectiveCertRequest:
+		if up == nil || d.Payload == "" || cr == nil {
+			logf("directive kind=cert-request ignored (no payload/target on this node)")
+			return
+		}
+		if err := cr.request(d.Payload); err != nil {
+			logf("directive cert-request (%s): could not build CSR: %v", d.Payload, err)
+			return
+		}
+		logf("directive cert-request: generated a keypair + CSR for %s (uploads on the next report)", d.Payload)
 	case api.DirectiveCert:
 		if up == nil || d.Payload == "" {
 			logf("directive kind=cert ignored (no payload/target on this node)")
@@ -78,9 +138,14 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			logf("directive cert: bad payload: %v", err)
 			return
 		}
+		key := cr.keyFor(b.Name)
+		if key == "" {
+			logf("directive cert (%s): no matching key held -- awaiting a fresh cert-request", b.Name)
+			return
+		}
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if err := up.WriteCert(cctx, b.Cert, b.Key); err != nil {
+		if err := up.WriteCert(cctx, b.Cert, key); err != nil {
 			logf("directive cert (%s) failed: %v", b.Name, err)
 			escalate(ctx, n, b.Name, "cert renewal", b.Name, err)
 			return

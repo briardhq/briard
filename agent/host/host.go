@@ -362,6 +362,7 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, agg *metricsAggregator, tenant string, logf func(string, ...any)) error {
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
+	cr := &certRequester{} // V2.2b: node-side CSR handshake state, lives for the observe loop
 	for {
 		// The served image + running system are read from the guest each cycle (the
 		// replicated pin / current-system), so they're correct even on a survivor that
@@ -400,13 +401,17 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		cfg.converge(ctx, r, up, st, sys, logf) // V2.0c: host-driven code→data convergence on a promoted mismatch
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			directives, err := rep.Report(rctx, st)
+			csr := cr.pendingCSR // V2.2b: ride a queued CSR up (nil on every ordinary report)
+			directives, err := rep.Report(rctx, st, csr)
 			cancel()
 			if err != nil {
 				logf("report to controller failed: %v", err) // transient: keep observing
 			} else {
+				if csr != nil {
+					cr.pendingCSR = nil // uploaded; keep the key stashed until the cert returns
+				}
 				for _, d := range directives {
-					applyDirective(ctx, d, up, cfg.Service, img, n, logf)
+					applyDirective(ctx, d, up, cfg.Service, img, n, cr, logf)
 				}
 			}
 		}

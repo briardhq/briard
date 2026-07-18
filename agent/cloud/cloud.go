@@ -18,7 +18,9 @@ import (
 // HTTP talks to the real control plane; Stub keeps tests off the network.
 type CloudClient interface {
 	Register(ctx context.Context, info api.NodeInfo) (api.Assignment, error)
-	Report(ctx context.Context, status api.NodeStatus) ([]api.Directive, error)
+	// Report POSTs status up and returns the directives handed back. csr carries a DER CSR
+	// when the node is answering a DirectiveCertRequest (V2.2b); nil on every other report.
+	Report(ctx context.Context, status api.NodeStatus, csr []byte) ([]api.Directive, error)
 	// ReportMetrics uploads this node's hourly telemetry aggregates (V2.1f) -- a separate
 	// up-channel from Report (raw stays home; only rolled-up min/max/avg cross the seam).
 	ReportMetrics(ctx context.Context, node string, aggs []api.MetricAggregate) error
@@ -56,8 +58,8 @@ func (h *HTTP) auth(req *http.Request) {
 
 // Report POSTs this node's status up to the control plane and returns any directives it
 // hands back in the same response.
-func (h *HTTP) Report(ctx context.Context, st api.NodeStatus) ([]api.Directive, error) {
-	body, err := json.Marshal(api.ReportRequest{Status: st})
+func (h *HTTP) Report(ctx context.Context, st api.NodeStatus, csr []byte) ([]api.Directive, error) {
+	body, err := json.Marshal(api.ReportRequest{Status: st, CSR: csr})
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +145,7 @@ func (h *HTTP) ReportMetrics(ctx context.Context, node string, aggs []api.Metric
 type Stub struct {
 	Assignment   api.Assignment
 	Directives   []api.Directive
+	CSR          []byte                // last CSR uploaded via Report (V2.2b)
 	Metrics      []api.MetricAggregate // last ReportMetrics batch
 	MetricsCalls int
 }
@@ -150,7 +153,8 @@ type Stub struct {
 func (s *Stub) Register(context.Context, api.NodeInfo) (api.Assignment, error) {
 	return s.Assignment, nil
 }
-func (s *Stub) Report(context.Context, api.NodeStatus) ([]api.Directive, error) {
+func (s *Stub) Report(_ context.Context, _ api.NodeStatus, csr []byte) ([]api.Directive, error) {
+	s.CSR = csr
 	return s.Directives, nil
 }
 func (s *Stub) ReportMetrics(_ context.Context, _ string, aggs []api.MetricAggregate) error {
