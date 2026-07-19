@@ -44,11 +44,32 @@
           Labels."briard.version" = "1";
         };
       };
+      # V2.4b: a deliberately-BAD payload image for the soak's rollback probe (V2.4b-3) — the same
+      # dummy service with BRIARD_BROKEN=1, so it starts but never passes /healthz (and poisons its
+      # tick counter), tripping the health-gate so a managed payload upgrade must auto-roll-back to
+      # the prior image + snapshot. Staged as a warm target like :v1 so the probe pins it without a
+      # pull.
+      demoBadImage = pkgsX.dockerTools.buildImage {
+        name = "briard-dummy";
+        tag = "bad";
+        config = {
+          Cmd = [ "${pkgsX.dummy-service}/bin/dummy-service" ];
+          Env = [ "BRIARD_BROKEN=1" ];
+        };
+      };
       demoGuestDisk = import ./guest-image/disk-image.nix {
         inherit nixpkgs;
         pkgs = pkgsX;
         overlay = self.overlays.default;
         stageImages = [ demoV1Image ];
+      };
+      # V2.4b: the soak's upgrade guest disk stages BOTH the good :v1 target (the aging rotation)
+      # and the :bad image (the rollback probe), so one fleet drives every upgrade mode.
+      soakGuestDisk = import ./guest-image/disk-image.nix {
+        inherit nixpkgs;
+        pkgs = pkgsX;
+        overlay = self.overlays.default;
+        stageImages = [ demoV1Image demoBadImage ];
       };
       fleetArgsDemo = fleetArgs // { guestDisk = demoGuestDisk; };
       # The whole-OS rolling-update demo: a guest disk that bakes a second, distinct system
@@ -186,6 +207,8 @@
       nixosConfigurations.fleet-demo = mkFleetDemoHost self.nixosModules.fleet;
       nixosConfigurations.fleet-demo-upgrade = mkFleetDemoHost (import ./lab/fleet.nix fleetArgsDemo);
       nixosConfigurations.fleet-demo-os-upgrade = mkFleetDemoHost (import ./lab/fleet.nix (fleetArgs // { guestDisk = osDemoGuestDisk; }));
+      # V2.4b: the soak fleet on the v1+bad disk — drives the aging rotation + the rollback probe.
+      nixosConfigurations.fleet-demo-soak-upgrade = mkFleetDemoHost (import ./lab/fleet.nix (fleetArgs // { guestDisk = soakGuestDisk; }));
 
       # B.16: the self-hosted nightly runner as a NixOS module the L0 host imports +
       # `nixos-rebuild switch`es (no reboot). `runner-host` is the reference wiring --
