@@ -70,8 +70,11 @@
           { nixpkgs.overlays = [ self.overlays.default ]; }
           ({ ... }: {
             briard.fleet.enable = true;
-            # Shared netns => nodes reach the L0 controller on localhost (V1.1d demo).
-            briard.fleet.controllerUrl = "http://127.0.0.1:9099";
+            # The cloud is a routed WAN address, not localhost (V2.4c two-zone topology):
+            # the nodes live in a `home` netns and reach the cloud over the WAN link. L0 owns
+            # 10.99.0.1 so the single-netns demos (nodes share L0's netns) still resolve it;
+            # soak-demo puts the controller in a `datacenter` netns at the same address.
+            briard.fleet.controllerUrl = "http://10.99.0.1:9099";
             boot.loader.grub.enable = false;
             fileSystems."/" = { device = "/dev/vda"; fsType = "ext4"; };
             system.stateVersion = "26.05";
