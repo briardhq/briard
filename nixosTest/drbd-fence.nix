@@ -87,5 +87,40 @@ pkgs.testers.runNixOSTest {
 
     primaries = [m.name for m in survivors if role(m) == "Primary"]
     assert len(primaries) == 1, f"expected one primary among survivors, got {primaries}"
+    surv_primary = next(m for m in survivors if role(m) == "Primary")
+
+    # ---- REUNION (V2.6): heal the partition -> the fenced node rejoins, resyncs, and does NOT
+    # re-promote (invariants 9/10/11). The break-only half above proved the majority survives; this
+    # proves the minority comes home cleanly -- the reconnection audit's core case (assert state
+    # *equality* after the heal, not just that the link came back).
+
+    # The survivor kept serving + writing through the partition: capture its advanced tick.
+    surv_primary.wait_until_succeeds(f"[ $(grep -oE '[0-9]+' /var/lib/briard/dummy/state.json) -ge {t2 + 2} ]")
+    t3 = int(json.loads(surv_primary.succeed("curl -fsS http://192.168.1.100:8080/state"))["ticks"])
+    assert t3 > t2, f"survivor did not keep writing during the partition: t2={t2} t3={t3}"
+
+    primary.unblock()
+
+    # reconverges-after-heal (9): the ex-primary reconnects to both peers and every disk resyncs to
+    # UpToDate -- the cluster is whole again (link-up != converged: assert the DISK state, not ping).
+    for m in machines:
+        m.wait_until_succeeds("test $(drbdadm cstate r0 | grep -c Connected) -ge 2")
+        m.wait_until_succeeds("test $(drbdadm dstate r0 | tr '/' '\\n' | grep -vc UpToDate) -eq 0")
+
+    # no-spurious-action-on-heal (11): the fenced node rejoins as SECONDARY -- no re-promote, no
+    # flap; the survivor stays the sole primary across the WHOLE cluster and keeps the VIP.
+    assert role(primary) == "Secondary", f"reunited ex-primary must rejoin Secondary, got {role(primary)}"
+    all_primaries = sorted(m.name for m in machines if role(m) == "Primary")
+    assert all_primaries == [surv_primary.name], f"reunion must keep the survivor the sole primary, got {all_primaries}"
+    surv_primary.succeed("curl -fsS http://192.168.1.100:8080/healthz")
+
+    # resync-integrity (10): the survivor's partition-era writes actually reached the rejoined disks
+    # -- proven END-TO-END, not just by DRBD's UpToDate claim. Fail the survivor; the two reunited
+    # nodes (2/3 = quorum) promote again, and the newly-served data must be >= t3 (never rewound).
+    surv_primary.crash()
+    reunited = [m for m in machines if m != surv_primary]
+    reunited[0].wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz")
+    t4 = int(json.loads(reunited[0].succeed("curl -fsS http://192.168.1.100:8080/state"))["ticks"])
+    assert t4 >= t3, f"resync lost the survivor's partition-era writes: t3={t3} t4={t4}"
   '';
 }
