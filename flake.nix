@@ -186,6 +186,11 @@
         type = "app";
         program = "${tests.regenSchema}/bin/regen-schema";
       };
+      # `nix run .#backup-store <dsn> <outfile>` — pg_dump the cloud's durable state (V2.5b).
+      apps.x86_64-linux.backup-store = {
+        type = "app";
+        program = "${tests.backupStore}/bin/briard-backup-store";
+      };
       # Build artifacts + the V1.2 demo guest disks (payload v1 pre-staged; a v1 system
       # staged) — consumed by the fleet + lab/scripts demos, reachable by name.
       artifacts = tests.artifacts // {

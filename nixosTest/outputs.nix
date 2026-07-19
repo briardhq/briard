@@ -109,4 +109,7 @@ in
 
   # The regen-schema mechanism, surfaced so flake.nix can expose `nix run .#regen-schema`.
   regenSchema = storeBits.regenSchema;
+
+  # The V2.5b backup app, surfaced so flake.nix can expose `nix run .#backup-store`.
+  backupStore = storeBits.backupStore;
 }
