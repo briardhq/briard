@@ -34,6 +34,7 @@ type fakeControl struct {
 	gcKeep                  int
 	ops                     []string // ordered log of maintenance/lifecycle ops (for sequencing)
 	paused, resumed         int
+	activeHook              func(ctx context.Context) // B.13: inspect the ctx PayloadActive receives
 }
 
 func (f *fakeControl) PayloadStart(_ context.Context, unit string) error {
@@ -46,7 +47,10 @@ func (f *fakeControl) PayloadStop(_ context.Context, unit string) error {
 	f.ops = append(f.ops, "stop")
 	return nil
 }
-func (f *fakeControl) PayloadActive(context.Context, string) (bool, error) {
+func (f *fakeControl) PayloadActive(ctx context.Context, _ string) (bool, error) {
+	if f.activeHook != nil {
+		f.activeHook(ctx)
+	}
 	return f.active, f.activeErr
 }
 func (f *fakeControl) SystemPath(context.Context) (string, error) { return f.system, nil }
@@ -193,6 +197,34 @@ func TestHealthPropagatesControlError(t *testing.T) {
 	m := newManager(&fakeControl{activeErr: errors.New("channel down")}, "")
 	if _, err := m.Health(context.Background(), haSpec); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// B.13: awaitReady must poll on a context detached from the upgrade deadline. Otherwise a
+// deadline that fires *inside* a control-channel call closes the channel mid-call, and the
+// rollback that reuses that channel then fails to restore. Assert the ctx PayloadActive
+// receives does not observe the upgrade ctx's cancellation.
+func TestAwaitReadyPollsOnDetachedContext(t *testing.T) {
+	srv := codeServer(t, http.StatusServiceUnavailable) // running but never ready → keep polling
+	f := &fakeControl{active: true}
+	m := newManager(f, srv.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var pollCtxCancelled, fired bool
+	f.activeHook = func(hctx context.Context) {
+		if fired {
+			return
+		}
+		fired = true
+		cancel()                             // simulate the upgrade deadline firing during the call
+		pollCtxCancelled = hctx.Err() != nil // fixed: poll ctx is detached, so still live here
+	}
+
+	if err := m.awaitReady(ctx, haSpec); err == nil {
+		t.Fatal("awaitReady should return the health-gate deadline error")
+	}
+	if pollCtxCancelled {
+		t.Fatal("health poll ran on the upgrade ctx: a mid-call deadline would close the channel and break rollback (B.13)")
 	}
 }
 

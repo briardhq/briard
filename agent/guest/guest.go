@@ -82,6 +82,12 @@ type Config struct {
 	// gateInterval is how often Upgrade re-checks health while waiting for ready;
 	// the caller bounds the total wait via the Upgrade context. Zero defaults.
 	gateInterval time.Duration
+	// healthPollTimeout bounds each individual health poll in awaitReady. The poll runs
+	// on a context *detached* from the upgrade deadline (B.13) so that deadline can never
+	// fire inside a control-channel call and close the channel mid-call — which would
+	// break the rollback that reuses it. This caps the detached poll so a wedged guest
+	// can't stall it. Zero defaults.
+	healthPollTimeout time.Duration
 	// ReactorSnippet enables promoter-coordinated quiesce (M3.4): the payload is
 	// drbd-reactor-managed, so Upgrade pauses the promoter for this snippet around the
 	// swap and resumes after. Quiesce is a surgical stop (ignore-dependencies), so the
@@ -119,6 +125,9 @@ func NewManager(ctl control, cfg Config) *Manager {
 	}
 	if cfg.gateInterval == 0 {
 		cfg.gateInterval = 2 * time.Second
+	}
+	if cfg.healthPollTimeout == 0 {
+		cfg.healthPollTimeout = 15 * time.Second // B.13: bound each detached health poll (> the 5s probe)
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
@@ -397,9 +406,19 @@ func (m *Manager) exitMaintenance(ctx context.Context) error {
 
 // awaitReady polls health until Ready, or returns when ctx expires (the health-gate
 // trip). Transient control errors are treated as not-ready until the deadline.
+//
+// The health poll runs on a context *detached* from ctx (B.13): were it on the upgrade
+// ctx, a deadline landing *inside* a control-channel call would close the channel
+// mid-call, and the rollback that reuses that channel would then fail to restore. By
+// detaching, the upgrade deadline is observed only in the select below — between polls,
+// never during one — so the channel handed to rollback is always live. The detached
+// poll is itself bounded (healthPollTimeout) so a wedged guest can't stall it.
 func (m *Manager) awaitReady(ctx context.Context, spec model.ServiceSpec) error {
 	for {
-		if h, err := m.Health(ctx, spec); err == nil && h.Ready {
+		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.cfg.healthPollTimeout)
+		h, err := m.Health(hctx, spec)
+		cancel()
+		if err == nil && h.Ready {
 			return nil
 		}
 		select {
