@@ -191,6 +191,13 @@
         type = "app";
         program = "${tests.backupStore}/bin/briard-backup-store";
       };
+      # `nix run .#migrate-store <dsn>` — apply pending migrations (V2.5d): the deploy's
+      # separate, controlled migration step. Controllers run -serve-only and gate on the
+      # schema matching, so migration is deliberate, not a boot side effect.
+      apps.x86_64-linux.migrate-store = {
+        type = "app";
+        program = "${tests.migrateStore}/bin/migrate";
+      };
       # Build artifacts + the V1.2 demo guest disks (payload v1 pre-staged; a v1 system
       # staged) — consumed by the fleet + lab/scripts demos, reachable by name.
       artifacts = tests.artifacts // {

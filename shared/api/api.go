@@ -209,7 +209,19 @@ const (
 	HistoryPath   = "/v1/history"   // read a node's event history: ?node=<name>&after=<seq> (V2.1g)
 	MetricsPath   = "/v1/metrics"   // POST: node uploads hourly aggregates; GET: read ?node=&metric=&since= (V2.1f)
 	DiagPath      = "/v1/diag"      // read the controller's self-diagnostics (footprint + store size) (V2.4)
+	ReadyzPath    = "/readyz"       // deploy readiness: 200+serving when the schema matches this binary, else 503 (V2.5d)
 )
+
+// Readyz is a controller instance's deploy-readiness self-report (V2.5d): the /readyz body,
+// also the 503 body the gate returns while not serving. State is "serving" (200),
+// "starting" (503 -- store unreachable, or the migration hasn't run yet), or "superseded"
+// (503 -- a newer instance migrated the DB past this binary; forward-only, so it stands down
+// to be retired). Detail is a human-readable reason. The deploy gates cutover on State ==
+// serving; a node/UI that gets a 503 simply retries (the report loop already does).
+type Readyz struct {
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
+}
 
 // ReportRequest is a node's periodic status report. CSR carries a DER-encoded certificate
 // signing request when the node is responding to a DirectiveCertRequest (V2.2b): the node
