@@ -84,6 +84,22 @@ nix build .#nixosConfigurations.guest.config.system.build.toplevel
 Builds the guest's system closure, including the out-of-tree **DRBD 9.2.16** module compiled against
 the default **6.18 LTS** kernel, plus drbd-reactor.
 
+### Test types
+
+Five kinds of test, from cheapest to heaviest:
+
+| kind | run with | hermetic? | what it covers |
+|---|---|---|---|
+| **Go unit** | `go test ./...` | yes — no net, no secrets | the bulk; logic + the `internal/arch` guards |
+| **env-gated Go integration** | `go test` + a flag (else skipped) | no — needs a live dep | real Postgres (`BRIARD_STORE_DSN`) · real Cloudflare + LE cert issuance (`BRIARD_ACCEPTANCE=1`, LE staging; `BRIARD_ACME_PROD=1` for prod) |
+| **nixosTest** | `nix build .#tests.<name>` | yes — real VMs in the Nix sandbox | the failover / upgrade / HA nets (below) |
+| **fleet soak** (candidate + canary) | `lab/scripts/soak-demo.sh`, `cmd/soak` | no — privileged container fleet, longitudinal | survival over many fault cycles; accept-bar 50 (candidate = compressed synthetic, canary = the real shipped build in real time) |
+| **manual demos / drills** | `lab/scripts/*-demo.sh` | no — operator-run | watch one mechanism work (bring-up, upgrade, alert, …); not automated pass/fail |
+
+The two gating env flags (`BRIARD_STORE_DSN`, `BRIARD_ACCEPTANCE`) keep real-dependency tests committed
+but out of `go test ./...` and CI — an operator runs them out-of-band. (`BRIARD_BROKEN=1` is *not* a
+test gate — it's the runtime flag that makes the dummy payload never healthy, a bad-upgrade fixture.)
+
 ### nixosTests — the failover chaos net
 
 Each boots real VMs on the two-subnet model (DRBD on a private subnet, VIP on the LAN) and drives
