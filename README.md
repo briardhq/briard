@@ -66,8 +66,9 @@ go test ./internal/arch/
 ```
 
 Fails the build if `agent/host` imports a concrete provider (netbird/cloudflare/libvirt) instead of
-going through its seam interface, if `agent/drbd` exposes a lifecycle-driving API, or if
-force-promotion appears anywhere in the code (AGENTS.md §4).
+going through its seam interface, if `agent/drbd` exposes a lifecycle-driving API, if any code path
+shells out to `drbdadm`/`drbdsetup primary`/`secondary` directly, or if force-promotion appears
+anywhere in the code (AGENTS.md §4).
 
 ### drbd-reactor (in-repo package — not in nixpkgs)
 

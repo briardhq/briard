@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -129,6 +130,78 @@ func TestNoForcePromote(t *testing.T) {
 				t.Errorf("force-promotion is forbidden; found %q in %s", p, rel)
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNoDirectPromoteDemote enforces AGENTS §4.2 at the exec surface: the agent
+// observes failover, never drives it — drbd-reactor runs the lifecycle. The text
+// scan above catches `primary --force` written as one token, but the surface that
+// actually matters is a call shelling out to `drbdadm`/`drbdsetup` with a
+// `primary`/`secondary` verb as *separate* string arguments (force or not — any
+// direct promote/demote is drbd-reactor's job). Parse every non-test .go file and
+// flag any single call that passes both a command literal and a role-verb literal.
+// It passes today (guestagent only ever calls create-md / new-current-uuid /
+// status) and fails the day someone adds a direct promotion at the exec surface.
+func TestNoDirectPromoteDemote(t *testing.T) {
+	cmds := map[string]bool{"drbdadm": true, "drbdsetup": true}
+	roles := map[string]bool{"primary": true, "secondary": true}
+	root := moduleRoot(t)
+	skipDir := map[string]bool{".git": true, ".direnv": true, "result": true}
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if skipDir[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		// Skip the guard file itself (it names the verbs).
+		if strings.Contains(path, filepath.Join("internal", "arch")) {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			var hasCmd, hasRole bool
+			for _, a := range call.Args {
+				lit, ok := a.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				v, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					continue
+				}
+				if cmds[v] {
+					hasCmd = true
+				}
+				if roles[v] {
+					hasRole = true
+				}
+			}
+			if hasCmd && hasRole {
+				rel, _ := filepath.Rel(root, path)
+				line := fset.Position(call.Pos()).Line
+				t.Errorf("direct DRBD promote/demote is forbidden (§4.2 — drbd-reactor drives the lifecycle); found a drbdadm/drbdsetup primary/secondary call in %s:%d", rel, line)
+			}
+			return true
+		})
 		return nil
 	})
 	if err != nil {
