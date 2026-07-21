@@ -6,16 +6,18 @@ Home Assistant (later, other services) inside a controlled VM and handles the sy
 the home keeps working with no internet and no dependency on our cloud. See
 [docs/OVERVIEW](docs/OVERVIEW.md) for the why/what.
 
-> **Status: early prototype (v0).** We're building the failover nucleus. Most of what's here is
-> scaffolding + enforced contracts — there's no runtime behavior yet. The build plan is in
-> [docs/V0.md](docs/V0.md); each epoch doc (V0/V1/V2) carries its own **TODO** section for progress.
+> **Status: v3 (Strangers) — active.** v0 (the failover nucleus), v1 (longitudinal soak), and v2
+> (a real cloud control plane) are closed: the failover / safe-upgrade / reach-by-name stack is
+> built and soak-certified on a virtual test fleet. v3 takes it to homes we don't control. The
+> build plan is in [docs/V3.md](docs/V3.md); each epoch doc (V0–V3) carries its own **TODO** +
+> **Backlog** section for progress.
 
 ## Docs
 
 | | |
 |---|---|
 | [docs/OVERVIEW.md](docs/OVERVIEW.md) | why / what / who (read first) |
-| [docs/V0.md](docs/V0.md) · [docs/V1.md](docs/V1.md) · [docs/V2.md](docs/V2.md) | per-epoch build plans — each ends with a **TODO** + **Backlog** section (live progress) |
+| [docs/V0.md](docs/V0.md) · [docs/V1.md](docs/V1.md) · [docs/V2.md](docs/V2.md) · [docs/V3.md](docs/V3.md) | per-epoch build plans — each ends with a **TODO** + **Backlog** section (live progress); V3 is the active epoch |
 | [docs/DESIGN.md](docs/DESIGN.md) | deep per-subsystem reference |
 | [AGENTS.md](AGENTS.md) | contract for contributors & AI agents |
 
@@ -24,7 +26,7 @@ the home keeps working with no internet and no dependency on our cloud. See
 ```
 agent/        host-side daemon (Go): orchestration + the overlay/guest/cloud seams + per-OS backends
 shared/       shared by agent & cloud: types (api = wire, model = domain) + the dns & notify seams
-cloud/        cloud control plane (stubbed in v0)
+cloud/        cloud control plane (real since v2): server + control + Postgres store
 internal/arch executable architecture guards (go test)
 guest-image/   the NixOS VM image (DRBD 9 + drbd-reactor + payload) and in-repo packages
 dummy-service test fixture · nixosTest hermetic topologies · lab fleet harness + soak (was deploy/)
@@ -56,7 +58,7 @@ go build ./...
 go vet ./...
 gofmt -l .           # prints nothing when clean
 go test ./...
-go run ./agent/cmd/agent   # the agent binary (a no-op stub in v0)
+go run ./agent/cmd/agent   # the agent binary (host mode; --guest runs the in-guest agent)
 ```
 
 ### Architecture guards (enforced invariants)
