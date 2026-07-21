@@ -65,7 +65,7 @@ type Config struct {
 
 	// Node identity + DRBD bring-up.
 	Node      string        // this node's name
-	Role      model.Role    // anchor / opportunistic / witness
+	Role      model.Role    // anchor / diskless ("" reserved for plain machines, V3.0a)
 	Resource  drbd.Resource // the DRBD resource this node serves
 	Promoter  []string      // drbd-reactor units in start order; nil on a witness
 	Diskless  bool          // this node is a diskless witness (M5.2c)
@@ -230,7 +230,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// (the standalone fallback). A witness / single-node cluster has no redundancy signal.
 	var n notify.Notifier
 	var alerter *redundancyAlerter
-	if cfg.Role != model.RoleWitness {
+	if cfg.Role != model.RoleDiskless {
 		if cfg.NotifyURL != "" {
 			n = notify.Ntfy(cfg.NotifyURL)
 		} else {

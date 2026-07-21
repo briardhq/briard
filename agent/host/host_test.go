@@ -140,7 +140,7 @@ func TestConfigFromEnv_ServiceTargetsPayloadUnit(t *testing.T) {
 }
 
 func TestConfigFromEnv_WitnessHasNoPromoter(t *testing.T) {
-	t.Setenv("ROLE", string(model.RoleWitness))
+	t.Setenv("ROLE", string(model.RoleDiskless))
 	cfg := ConfigFromEnv()
 	if !cfg.Diskless {
 		t.Error("witness must be diskless")

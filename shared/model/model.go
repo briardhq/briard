@@ -1,12 +1,15 @@
 package model
 
-// Role classifies a node by observed uptime (DESIGN §2; OVERVIEW tiers).
+// Role is a node's declared flock function (DESIGN §2): anchor = diskful voter
+// that may host the workload; diskless = member with no storage peer (carries
+// the witness vote and/or radio duties). Plain machines have no role — today
+// the agent still defaults to anchor (flock-scoped roles land with the §16
+// placement work, V3.0a).
 type Role string
 
 const (
-	RoleAnchor        Role = "anchor"
-	RoleOpportunistic Role = "opportunistic"
-	RoleWitness       Role = "witness"
+	RoleAnchor   Role = "anchor"
+	RoleDiskless Role = "diskless"
 )
 
 // StorageClass selects a workload's storage + HA semantics (DESIGN §5).

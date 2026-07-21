@@ -56,9 +56,9 @@ func ConfigFromEnv() Config {
 		// Exactly one node seeds a fresh cluster (skip-initial-sync); the rest sync
 		// from it. The first peer is that node by convention (single-node: itself).
 		FreshInit: node == peers[0].Name,
-		// A witness has no payload/VIP to probe (nor a service NIC to reach it), so its
-		// health follows quorum ("" -> healthy == quorate); data nodes probe the VIP.
-		HealthURL:       witnessOr(role, "", env("HEALTH_URL", "http://192.168.1.100:8080/healthz")),
+		// A diskless node has no payload/VIP to probe (nor a service NIC to reach it), so
+		// its health follows quorum ("" -> healthy == quorate); data nodes probe the VIP.
+		HealthURL:       disklessOr(role, "", env("HEALTH_URL", "http://192.168.1.100:8080/healthz")),
 		StatusEvery:     durEnv("STATUS_EVERY", 10*time.Second),
 		BringUpBudget:   durEnv("BRINGUP_BUDGET", 5*time.Minute),
 		ControllerURL:   os.Getenv("CONTROLLER_URL"),                                // "" -> standalone, no north-bound report
@@ -67,14 +67,14 @@ func ConfigFromEnv() Config {
 		NotifyURL:       os.Getenv("NOTIFY_URL"),                                    // ntfy topic URL for alerts (V1.3); "" -> log-only
 		TelemetryPath:   os.Getenv("TELEMETRY_PATH"),                                // out-of-band soak collector file (V2.1h); "" -> don't write
 		MetricsWindow:   durEnv("METRICS_WINDOW", time.Hour),                        // cloud aggregate rollup bucket (V2.1f); soak shortens it to exercise rollover
-		// Payload upgrade target (V1.2); on a witness the payload fields stay empty.
+		// Payload upgrade target (V1.2); on a diskless node the payload fields stay empty.
 		// Name defaults to the guest's fixed payload unit slug (podman-briard-payload
 		// .service): configuration.nix keeps the unit name payload-agnostic (dummy or
 		// HA ride the identical slot), so guest.unitOf(Name) must resolve to that unit
 		// or an upgrade drives a non-existent podman-<Name>.service. Image is the
 		// currently-serving ref (UpgradePayload's rollback target); DataDir is the
 		// service subvolume on the DRBD volume.
-		Service: witnessOrSpec(role, model.ServiceSpec{
+		Service: disklessOrSpec(role, model.ServiceSpec{
 			Name:    env("SERVICE_NAME", "briard-payload"),
 			Image:   env("SERVICE_IMAGE", "briard-dummy:v0"),
 			DataDir: env("SERVICE_DATADIR", "/var/lib/briard/dummy"),
@@ -82,8 +82,8 @@ func ConfigFromEnv() Config {
 		ReactorSnippet:    os.Getenv("REACTOR_SNIPPET"),
 		SnapshotRetention: atoi(os.Getenv("SNAPSHOT_RETENTION"), 0),
 	}
-	if role == model.RoleWitness {
-		cfg.Diskless = true // witness: no metadata, no promoter (M5.2c)
+	if role == model.RoleDiskless {
+		cfg.Diskless = true // no metadata, no promoter (M5.2c)
 	} else {
 		cfg.Promoter = promoterUnits
 	}
@@ -118,17 +118,17 @@ func parsePeers(s string) []drbd.Peer {
 	return peers
 }
 
-// witnessOr returns w when the role is witness, else d.
-func witnessOr(role model.Role, w, d string) string {
-	if role == model.RoleWitness {
+// disklessOr returns w when the role is diskless, else d.
+func disklessOr(role model.Role, w, d string) string {
+	if role == model.RoleDiskless {
 		return w
 	}
 	return d
 }
 
-// witnessOrSpec zeroes the payload spec on a witness (it runs no payload to upgrade).
-func witnessOrSpec(role model.Role, s model.ServiceSpec) model.ServiceSpec {
-	if role == model.RoleWitness {
+// disklessOrSpec zeroes the payload spec on a diskless node (no payload to upgrade).
+func disklessOrSpec(role model.Role, s model.ServiceSpec) model.ServiceSpec {
+	if role == model.RoleDiskless {
 		return model.ServiceSpec{}
 	}
 	return s

@@ -68,11 +68,11 @@ func TestResolveRegistersAndCaches(t *testing.T) {
 // Cloud down but a cache present: Resolve cold-boots from the cache (degrade-to-local).
 func TestResolveColdBootsFromCache(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "assignment.json")
-	cached := api.Assignment{Tenant: "default", Role: model.RoleWitness}
+	cached := api.Assignment{Tenant: "default", Role: model.RoleDiskless}
 	if err := SaveAssignment(path, cached); err != nil {
 		t.Fatal(err)
 	}
-	got := Resolve(context.Background(), errClient{}, path, api.NodeInfo{NodeName: "n1", Role: model.RoleWitness}, nolog)
+	got := Resolve(context.Background(), errClient{}, path, api.NodeInfo{NodeName: "n1", Role: model.RoleDiskless}, nolog)
 	if got != cached {
 		t.Errorf("cold-boot = %+v, want cached %+v", got, cached)
 	}
