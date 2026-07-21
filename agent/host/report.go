@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"briard.io/agent/guest"
-	"briard.io/agent/notify"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
+	"briard.io/shared/notify"
 )
 
 // certRequester holds the node-side state of the CSR renewal handshake (V2.2b). On a

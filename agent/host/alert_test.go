@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"briard.io/agent/notify"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
+	"briard.io/shared/notify"
 )
 
 type fakeNotifier struct{ alerts []notify.Alert }

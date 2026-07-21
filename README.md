@@ -22,8 +22,8 @@ the home keeps working with no internet and no dependency on our cloud. See
 ## Layout
 
 ```
-agent/        host-side daemon (Go): orchestration + the seam interfaces + per-OS backends
-shared/       types shared by agent & cloud (api = wire, model = domain)
+agent/        host-side daemon (Go): orchestration + the overlay/guest/cloud seams + per-OS backends
+shared/       shared by agent & cloud: types (api = wire, model = domain) + the dns & notify seams
 cloud/        cloud control plane (stubbed in v0)
 internal/arch executable architecture guards (go test)
 guest-image/   the NixOS VM image (DRBD 9 + drbd-reactor + payload) and in-repo packages

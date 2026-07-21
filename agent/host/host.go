@@ -27,11 +27,11 @@ import (
 	"briard.io/agent/drbd"
 	"briard.io/agent/guest"
 	"briard.io/agent/guestagent"
-	"briard.io/agent/notify"
 	"briard.io/agent/overlay"
 	"briard.io/agent/platform"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
+	"briard.io/shared/notify"
 	"briard.io/shared/telemetry"
 )
 

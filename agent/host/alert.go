@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"briard.io/agent/notify"
 	"briard.io/shared/api"
+	"briard.io/shared/notify"
 )
 
 // redundancyAlerter fires an edge-triggered alert when a data node loses replica

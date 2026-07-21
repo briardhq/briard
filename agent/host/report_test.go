@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	"briard.io/agent/guest"
-	"briard.io/agent/notify"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
+	"briard.io/shared/notify"
 )
 
 // fakeUpgrader records the upgrade call a directive drives.
