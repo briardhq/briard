@@ -22,7 +22,7 @@ the home keeps working with no internet and no dependency on our cloud. See
 ## Layout
 
 ```
-agent/        host-side daemon (Go): core + the four seam interfaces + per-OS backends
+agent/        host-side daemon (Go): orchestration + the seam interfaces + per-OS backends
 shared/       types shared by agent & cloud (api = wire, model = domain)
 cloud/        cloud control plane (stubbed in v0)
 internal/arch executable architecture guards (go test)
@@ -65,8 +65,9 @@ go run ./agent/cmd/agent   # the agent binary (a no-op stub in v0)
 go test ./internal/arch/
 ```
 
-Fails the build if `agent/core` imports a real provider, if `agent/drbd` exposes a
-lifecycle-driving API, or if force-promotion appears anywhere in the code (AGENTS.md §4).
+Fails the build if `agent/host` imports a concrete provider (netbird/cloudflare/libvirt) instead of
+going through its seam interface, if `agent/drbd` exposes a lifecycle-driving API, or if
+force-promotion appears anywhere in the code (AGENTS.md §4).
 
 ### drbd-reactor (in-repo package — not in nixpkgs)
 

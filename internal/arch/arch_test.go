@@ -33,12 +33,14 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
-// TestCoreImportBoundary enforces AGENTS §4.1: agent/core imports only the four
-// seam interfaces and stubs — never a real provider or IO. Checks the full
-// transitive dependency set.
-func TestCoreImportBoundary(t *testing.T) {
-	forbidden := []string{"netbird", "cloudflare", "libvirt", "drbd"}
-	cmd := exec.Command("go", "list", "-deps", "briard.io/agent/core")
+// TestHostSeamDiscipline enforces AGENTS §4.1: the agent's orchestration lives in
+// agent/host, which reaches every provider only through its seam interface. The
+// concrete provider implementations (netbird, cloudflare, libvirt) are wired in at
+// main and injected — host must never import them, directly or transitively. It may
+// import agent/drbd, the observe-and-report package (guarded separately by §4.2).
+func TestHostSeamDiscipline(t *testing.T) {
+	forbidden := []string{"netbird", "cloudflare", "libvirt"}
+	cmd := exec.Command("go", "list", "-deps", "briard.io/agent/host")
 	cmd.Dir = moduleRoot(t)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -47,7 +49,7 @@ func TestCoreImportBoundary(t *testing.T) {
 	for _, dep := range strings.Fields(string(out)) {
 		for _, bad := range forbidden {
 			if strings.Contains(dep, bad) {
-				t.Errorf("agent/core must not depend on %q (matched %q)", dep, bad)
+				t.Errorf("agent/host must not depend on concrete provider %q (matched %q); reach it through its seam interface", bad, dep)
 			}
 		}
 	}
