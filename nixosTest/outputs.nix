@@ -55,9 +55,8 @@ let
   };
 
   # V3.1d: the cloud witness reached only through the mTLS auth proxy, on the loopback-label
-  # addressing scheme. WIP research harness (needs real DRBD across separate kernels, so a nixosTest
-  # not a netns rig); a debug tag, run by hand, NOT nightly until the quorum-through-the-relay proof
-  # is durably green.
+  # addressing scheme. Real DRBD across separate kernels (so a nixosTest, not a netns rig); the
+  # quorum-through-the-relay proof went durably green (5/5, ~56s) 2026-07-23 -> promoted to nightly.
   witnessProxy = import ./witness-proxy.nix { inherit pkgs guestModule; };
 
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
@@ -88,9 +87,7 @@ in
       drbd-witness-loss = import ./drbd-witness-loss.nix { inherit pkgs guestModule; };
       single-node-promoter = import ./single-node-promoter.nix { inherit pkgs guestModule; }; # V2.0a: peer-less mode
       drbd-loopback-path = import ./drbd-loopback-path.nix { inherit pkgs guestModule; }; # V3.1d gating experiment
-      # witness-proxy.nix (V3.1d) is a WIP research harness, intentionally NOT in the nightly (it
-      # needs the loopback-label addressing durably green first). Registered under the `debug` tag
-      # as `.#tests.witness-proxy`; run by hand.
+      witness-proxy = witnessProxy; # V3.1d: DRBD quorum through the mTLS cloud-witness relay
     };
 
     # V1.2/V1.6 OS/payload rolling upgrade + TLS-serving (multi-node, staged images).
@@ -126,7 +123,6 @@ in
     # merges this into the flat `.#tests.*` only). Run by hand in a repro loop.
     debug = {
       reactor-pause-deadlock = reactorPauseDeadlock;
-      witness-proxy = witnessProxy;
     };
   };
 
