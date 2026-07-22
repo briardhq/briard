@@ -67,6 +67,7 @@ in
       drbd-witness = import ./drbd-witness.nix { inherit pkgs guestModule; };
       drbd-witness-loss = import ./drbd-witness-loss.nix { inherit pkgs guestModule; };
       single-node-promoter = import ./single-node-promoter.nix { inherit pkgs guestModule; }; # V2.0a: peer-less mode
+      drbd-loopback-path = import ./drbd-loopback-path.nix { inherit pkgs guestModule; }; # V3.1d gating experiment
       # witness-proxy.nix (V3.1d) is a WIP research harness, intentionally NOT in the nightly: it
       # revealed that a naive userspace relay needs per-flock witness-private DRBD addressing (see
       # its header + V3.md V3.1d). Run by hand once the addressing lands.
