@@ -59,6 +59,12 @@ let
   # quorum-through-the-relay proof went durably green (5/5, ~56s) 2026-07-23 -> promoted to nightly.
   witnessProxy = import ./witness-proxy.nix { inherit pkgs guestModule; };
 
+  # V3.1b(1): quorum stability under GRAY failure of the witness hop -- the V3.1d relay + the full HA
+  # stack (promoter/VIP) + tc-netem shaping on the witness WAN leg. Debug tag (slow >=60s holds), the
+  # measurement counterpart to the green proof; asserts the 2-anchor cluster is immune to witness-hop
+  # degradation and records the witness-connection degradation point.
+  witnessProxyGray = import ./witness-proxy-gray.nix { inherit pkgs guestModule; };
+
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
   # dummy guest (like the DRBD net), but each boots a multi-node cluster with
   # pre-staged images — converge-payload alone runs ~6 min.
@@ -123,6 +129,7 @@ in
     # merges this into the flat `.#tests.*` only). Run by hand in a repro loop.
     debug = {
       reactor-pause-deadlock = reactorPauseDeadlock;
+      witness-proxy-gray = witnessProxyGray; # V3.1b(1): witness gray-failure sweep (slow)
     };
   };
 
