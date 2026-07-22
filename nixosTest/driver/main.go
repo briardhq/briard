@@ -108,6 +108,7 @@ func main() {
 	// gate greps only that (contract #1); the contract test asserts the later markers.
 	if os.Getenv("PAUSE_ONLY") != "" {
 		runMaintenanceContract(ctx, g)
+		<-ctx.Done() // hold the guest alive so the testScript's host-side checks can reach the VIP
 		return
 	}
 
@@ -296,9 +297,14 @@ func runMaintenanceContract(ctx context.Context, g *guestagent.Client) {
 	if !active("after-pause") {
 		log.Fatal("CONTRACT VIOLATED (#2): payload not active after pause")
 	}
-	preTicks, err := httpTicks(ctx)
+	// Wait for the counter to climb clear of a fresh-start value before capturing it, so the
+	// post-restart continuity check below has real margin: the dummy only ticks ~1/s after a
+	// 3s slow start, so a bare read here can still be 0 -- against which a mount-loss reload-
+	// to-0 would be indistinguishable. 10 sits well above the handful of ticks a reloaded-from-
+	// zero payload could reach during the stop+restart window.
+	preTicks, err := waitTicks(ctx, 10, 30*time.Second)
 	if err != nil {
-		log.Fatalf("read pre-stop ticks: %v", err)
+		log.Fatalf("baseline ticks: %v", err)
 	}
 	fmt.Printf("CONTRACT_PAUSE_NONDESTRUCTIVE ticks=%d\n", preTicks)
 
@@ -350,6 +356,25 @@ func runMaintenanceContract(ctx context.Context, g *guestagent.Client) {
 	}
 	fmt.Println("CONTRACT_RESUME_CLEAN")
 	fmt.Println("MAINTENANCE_CONTRACT_OK")
+}
+
+// waitTicks polls the payload's tick counter over the VIP until it reaches at least min,
+// giving the mount-survival check (post-restart >= pre-stop) a meaningful margin.
+func waitTicks(ctx context.Context, min int64, timeout time.Duration) (int64, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		n, err := httpTicks(ctx)
+		if err == nil && n >= min {
+			return n, nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return 0, err
+			}
+			return n, fmt.Errorf("ticks reached only %d (< %d) within %s", n, min, timeout)
+		}
+		sleep(ctx, 1*time.Second)
+	}
 }
 
 // httpTicks reads the payload's persisted tick counter over the VIP.
