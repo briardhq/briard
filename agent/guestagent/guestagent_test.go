@@ -201,6 +201,28 @@ func TestPayloadImage(t *testing.T) {
 	}
 }
 
+// PayloadActiveSince reads the unit's ActiveEnterTimestampMonotonic (usec) as the
+// adopt-not-bounce proof for the B.30 maintenance contract: unchanged across a pause/resume
+// means the promoter re-adopted the running payload. An inactive unit ("") parses to 0.
+func TestPayloadActiveSince(t *testing.T) {
+	const unit = "podman-briard-payload.service"
+	f := &fakeExec{runFn: func(name string, args []string) ([]byte, error) {
+		if name == "systemctl" && reflect.DeepEqual(args, []string{"show", "-p", "ActiveEnterTimestampMonotonic", "--value", unit}) {
+			return []byte("123456789\n"), nil
+		}
+		return nil, nil
+	}}
+	if got, err := dial(t, f).PayloadActiveSince(context.Background(), unit); err != nil || got != 123456789 {
+		t.Errorf("PayloadActiveSince = (%d,%v), want (123456789,nil)", got, err)
+	}
+
+	// Inactive unit: systemctl prints an empty value -> 0 (never entered active).
+	f2 := &fakeExec{runFn: func(string, []string) ([]byte, error) { return []byte("\n"), nil }}
+	if got, err := dial(t, f2).PayloadActiveSince(context.Background(), unit); err != nil || got != 0 {
+		t.Errorf("inactive: got (%d,%v), want (0,nil)", got, err)
+	}
+}
+
 // RequiredSystem reads the whole-OS pin file (os.pin's write); the host compares it to
 // current-system and drives os.switch on a mismatch (V2.0c). No pin -> "" (nothing to
 // converge to), the pre-V1.2 / single-node path.

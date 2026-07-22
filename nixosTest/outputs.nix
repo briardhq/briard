@@ -40,6 +40,11 @@ let
   managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; };
   convergeSystem = import ./converge-system.nix { inherit pkgs guestDisk; driver = driverPkg; };
 
+  # B.30: the maintenance-mode contract suite. Same nested-guest harness (PAUSE_ONLY driver
+  # hook) as the reactor-pause-deadlock gate, but asserts the FULL pause/poke/resume contract
+  # (non-destructive, promoter-inert-while-paused, clean resume) -- promoted to the nightly.
+  maintenanceContract = import ./maintenance-contract.nix { inherit pkgs guestDisk; driver = driverPkg; };
+
   # B.28 regression: the isolated, deterministic promote-vs-stop deadlock gate (bring up, promote,
   # time a BARE reactor.pause -- no upgrade / snapshot / btrfs race). Reds at ~90s on the deadlock
   # (drbd-services@r0.target Before=drbd-reactor.service serializes the dying reactor's own promote
@@ -102,6 +107,7 @@ in
       agent-bringup = agentBringup;
       managed-upgrade = managedUpgrade;
       converge-system = convergeSystem;
+      maintenance-contract = maintenanceContract;
     };
 
     # V2.0k: cloud/store vs a live single-node PG + the schema-drift gate. Light

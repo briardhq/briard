@@ -10,9 +10,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -100,21 +102,12 @@ func main() {
 	cancel()
 	fmt.Println("CONVERGED") // the testScript waits for this marker
 
-	// B.28: isolate the promote-vs-stop systemd deadlock. After promotion, time a BARE
-	// reactor.pause (systemctl stop drbd-reactor) -- no upgrade, no snapshot, no btrfs race.
-	// On the buggy config the reactor fires a shutdown-promote that deadlocks against its own
-	// stop (drbd-services@r0.target Before=drbd-reactor.service) -> ~90s SIGKILL; fixed -> ms.
-	// Deterministic (the deadlock was 16/16); prints REACTOR_PAUSE_MS for the testScript.
+	// B.28/B.30: the maintenance-mode contract. After promotion, drive the full pause →
+	// poke → resume lifecycle on the BARE reactor.pause hook (no upgrade/snapshot/btrfs
+	// race). It still prints REACTOR_PAUSE_MS first -- the isolated reactor-pause-deadlock
+	// gate greps only that (contract #1); the contract test asserts the later markers.
 	if os.Getenv("PAUSE_ONLY") != "" {
-		pctx, pcancel := context.WithTimeout(ctx, 130*time.Second)
-		start := time.Now()
-		err := g.ReactorPause(pctx, "briard")
-		ms := time.Since(start).Milliseconds()
-		pcancel()
-		fmt.Printf("REACTOR_PAUSE_MS=%d err=%v\n", ms, err)
-		rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
-		_ = g.ReactorResume(rctx, "briard") // leave the node sane (best-effort)
-		rcancel()
+		runMaintenanceContract(ctx, g)
 		return
 	}
 
@@ -213,4 +206,203 @@ func runBrokenUpgrade(ctx context.Context, g *guestagent.Client, target string) 
 		return
 	}
 	fmt.Println("UPGRADE_UNEXPECTED_SUCCESS") // a broken upgrade should never pass the gate
+}
+
+// payloadUnit is the payload's promoter-managed systemd unit inside the guest (the
+// oci-container service). Matches the Promoter target in the bring-up spec.
+const payloadUnit = "podman-briard-payload.service"
+
+// vipState is the payload's persisted tick counter, read over the VIP -- the same
+// durable state the failover tests use. Continuity across a payload restart proves the
+// DRBD data mount was never torn down (a fresh mount would reload from tick 0).
+const vipState = "http://192.168.1.100:8080/state"
+
+// runMaintenanceContract exercises the maintenance-mode CONTRACT (B.30): the properties the
+// "stop drbd-reactor == maintenance mode" idiom silently rides on, which nothing enforced
+// until B.28 was caught only incidentally through a flaky upgrade. The reactor-pause-deadlock
+// nixosTest already guards #1 (pause completes promptly -- no promote-vs-stop deadlock). This
+// drives the rest as one lifecycle on the same PAUSE_ONLY hook, printing a marker per point:
+//
+//	#2 non-destructive     -- after pause the node is still DRBD Primary+quorate, and the
+//	                          payload is the SAME running process (pause is not a restart).
+//	#3 paused promoter inert-- a deliberate payload stop draws NO reaction (no demote / no
+//	                          failover); DRBD staying Primary is the no-demote proxy. The
+//	                          restart then recovers with the tick counter continuous, proving
+//	                          /var/lib/briard was never unmounted.
+//	#4 clean resume        -- resume re-ADOPTS: still Primary, and the payload's active-since
+//	                          is unchanged from the restart (adopted, not bounced).
+//
+// Any violation is fatal (the marker never prints -> the testScript times out and fails,
+// with the "CONTRACT VIOLATED" reason in the journal). Ends with MAINTENANCE_CONTRACT_OK.
+func runMaintenanceContract(ctx context.Context, g *guestagent.Client) {
+	call := func(d time.Duration, f func(context.Context) error) error {
+		c, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		return f(c)
+	}
+	// requirePrimary reads DRBD ground truth and fatals unless the node is Primary+quorate --
+	// the no-demote / no-failover invariant that must hold at every step of a maintenance pause.
+	requirePrimary := func(when string) {
+		var qs model.QuorumState
+		if err := call(30*time.Second, func(c context.Context) (err error) { qs, err = g.Status(c, "r0"); return }); err != nil {
+			log.Fatalf("status (%s): %v", when, err)
+		}
+		if !qs.Primary || !qs.Quorate {
+			log.Fatalf("CONTRACT VIOLATED (%s): node not Primary+quorate: %+v", when, qs)
+		}
+	}
+	since := func(when string) uint64 {
+		var us uint64
+		if err := call(30*time.Second, func(c context.Context) (err error) { us, err = g.PayloadActiveSince(c, payloadUnit); return }); err != nil {
+			log.Fatalf("payload active-since (%s): %v", when, err)
+		}
+		return us
+	}
+	active := func(when string) bool {
+		var a bool
+		if err := call(30*time.Second, func(c context.Context) (err error) { a, err = g.PayloadActive(c, payloadUnit); return }); err != nil {
+			log.Fatalf("payload active (%s): %v", when, err)
+		}
+		return a
+	}
+
+	// Baseline: promoter running, payload serving. Confirm the payload is genuinely up and
+	// answering at the VIP (so the contract isn't vacuous and the tick counter is non-zero),
+	// and capture its active-since identity so a later bounce is detectable.
+	requirePrimary("baseline")
+	if !active("baseline") {
+		log.Fatal("CONTRACT PRECOND: payload not active at baseline")
+	}
+	if err := waitHealthz(ctx, 90*time.Second); err != nil {
+		log.Fatalf("CONTRACT PRECOND: payload not serving at baseline: %v", err)
+	}
+	born := since("baseline")
+
+	// #1 pause completes promptly. Time the BARE reactor.pause; REACTOR_PAUSE_MS is what the
+	// isolated deadlock gate asserts on (<10s vs the ~90s TimeoutStopSec deadlock, B.28).
+	start := time.Now()
+	perr := call(130*time.Second, func(c context.Context) error { return g.ReactorPause(c, "briard") })
+	fmt.Printf("REACTOR_PAUSE_MS=%d err=%v\n", time.Since(start).Milliseconds(), perr)
+	if perr != nil {
+		log.Fatalf("reactor.pause: %v", perr)
+	}
+
+	// #2 non-destructive: the promoter is down but its promotions stand -- Primary+quorate,
+	// and the payload is the SAME process (active-since unchanged: a pause is not a restart).
+	requirePrimary("after-pause")
+	if got := since("after-pause"); got != born {
+		log.Fatalf("CONTRACT VIOLATED (#2): pause bounced the payload (active-since %d -> %d)", born, got)
+	}
+	if !active("after-pause") {
+		log.Fatal("CONTRACT VIOLATED (#2): payload not active after pause")
+	}
+	preTicks, err := httpTicks(ctx)
+	if err != nil {
+		log.Fatalf("read pre-stop ticks: %v", err)
+	}
+	fmt.Printf("CONTRACT_PAUSE_NONDESTRUCTIVE ticks=%d\n", preTicks)
+
+	// #3 the paused promoter is inert: stop the payload deliberately, then give a (buggy)
+	// promoter a settle window to wrongly react. The guarantee: it does NOT -- no demote,
+	// no unmount, no failover. DRBD staying Primary+quorate is the no-demote proxy.
+	if err := call(30*time.Second, func(c context.Context) error { return g.PayloadStop(c, payloadUnit) }); err != nil {
+		log.Fatalf("payload stop: %v", err)
+	}
+	sleep(ctx, 8*time.Second) // long enough for a promoter reaction to manifest, if any
+	if active("after-stop") {
+		log.Fatal("CONTRACT PRECOND: payload still active after a deliberate stop")
+	}
+	requirePrimary("after-stop-while-paused") // the core guarantee: the stop drew no failover
+	fmt.Println("CONTRACT_PAUSED_PROMOTER_INERT")
+
+	// Restart the payload and prove the mount survived: /healthz recovers and the tick
+	// counter is continuous with the pre-stop value (a torn-down mount would reload tick 0).
+	if err := call(30*time.Second, func(c context.Context) error { return g.PayloadStart(c, payloadUnit) }); err != nil {
+		log.Fatalf("payload start: %v", err)
+	}
+	if err := waitHealthz(ctx, 60*time.Second); err != nil {
+		log.Fatalf("payload did not recover after restart: %v", err)
+	}
+	sleep(ctx, 2*time.Second) // let at least one post-ready tick land before comparing
+	postTicks, err := httpTicks(ctx)
+	if err != nil {
+		log.Fatalf("read post-restart ticks: %v", err)
+	}
+	if postTicks < preTicks {
+		log.Fatalf("CONTRACT VIOLATED (#3): data mount lost -- ticks reset %d -> %d (expected >= %d)", preTicks, postTicks, preTicks)
+	}
+	reborn := since("after-restart")
+	fmt.Printf("CONTRACT_PAYLOAD_RESTARTED ticks=%d\n", postTicks)
+
+	// #4 clean resume: bring the promoter back. It must re-ADOPT the already-Primary,
+	// already-running payload -- still Primary (no demote) and active-since unchanged from
+	// the restart (no bounce). A resume that demotes+repromotes would fail both.
+	if err := call(30*time.Second, func(c context.Context) error { return g.ReactorResume(c, "briard") }); err != nil {
+		log.Fatalf("reactor.resume: %v", err)
+	}
+	sleep(ctx, 8*time.Second)
+	requirePrimary("after-resume")
+	if got := since("after-resume"); got != reborn {
+		log.Fatalf("CONTRACT VIOLATED (#4): resume bounced the payload (active-since %d -> %d)", reborn, got)
+	}
+	if !active("after-resume") {
+		log.Fatal("CONTRACT VIOLATED (#4): payload not active after resume")
+	}
+	fmt.Println("CONTRACT_RESUME_CLEAN")
+	fmt.Println("MAINTENANCE_CONTRACT_OK")
+}
+
+// httpTicks reads the payload's persisted tick counter over the VIP.
+func httpTicks(ctx context.Context) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, vipState, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("GET %s: %s", vipState, resp.Status)
+	}
+	var s struct {
+		Ticks int64 `json:"ticks"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+		return 0, err
+	}
+	return s.Ticks, nil
+}
+
+// waitHealthz polls the VIP /healthz until it answers 200 or the deadline passes.
+func waitHealthz(ctx context.Context, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, vipHealth, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("healthz not 200 within %s", timeout)
+		}
+		sleep(ctx, 1*time.Second)
+	}
+}
+
+// sleep pauses for d, returning early if ctx is cancelled (the guest is being torn down).
+func sleep(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
 }

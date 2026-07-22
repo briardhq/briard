@@ -65,6 +65,7 @@ const (
 	verbPayloadStart  = "payload.start"  // systemctl start <unit>
 	verbPayloadStop   = "payload.stop"   // systemctl stop <unit> (quiesce before snapshot)
 	verbPayloadActive = "payload.active" // systemctl is-active <unit> -> bool
+	verbPayloadSince  = "payload.since"  // ActiveEnterTimestampMonotonic -> usec (0=inactive); adopt-not-bounce proof
 	verbDataSnapshot  = "data.snapshot"  // btrfs subvolume snapshot -r <DataDir> <dest>
 	verbDataRestore   = "data.restore"   // replace the live subvolume with a snapshot
 	verbDataGC        = "data.gc"        // prune old pre-upgrade snapshots (retention, V1.2b)
@@ -115,7 +116,7 @@ const (
 // the switch handles it. (A drift guard test asserts a representative subset is present.)
 var guestCapabilities = []string{
 	verbSetHostname, verbProvision, verbUp, verbReactor, verbStatus, verbNetConfigure,
-	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadPin, verbPayloadImage,
+	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadSince, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
 	verbOSSystem, verbOSSwitch, verbOSPin, verbOSReqSystem,
 	verbReactorPause, verbReactorResume,
@@ -415,6 +416,22 @@ func dispatch(x Executor) dispatchFunc {
 			// word regardless -- so trust the word, not the exit code.
 			out, _ := x.Run(ctx, "systemctl", "is-active", req.Unit)
 			return strings.TrimSpace(string(out)) == "active", nil
+		case verbPayloadSince:
+			req, err := unitReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			// ActiveEnterTimestampMonotonic (usec since boot) changes ONLY when the unit
+			// re-enters the active state -- i.e. on a (re)start. It is stable across a
+			// promoter pause/resume that merely re-adopts the already-running payload, so an
+			// unchanged value is ground truth for "adopt, don't bounce" (the B.30 maintenance
+			// contract; reused by B.12's per-snippet disable). `--value` prints the raw usec;
+			// 0 when the unit is inactive (never entered active), which parseUint yields for "".
+			out, err := x.Run(ctx, "systemctl", "show", "-p", "ActiveEnterTimestampMonotonic", "--value", req.Unit)
+			if err != nil {
+				return nil, err
+			}
+			return parseUint(out), nil
 		case verbDataSnapshot:
 			req, err := snapshotReq(payload)
 			if err != nil {
@@ -924,6 +941,16 @@ func (g *Client) PayloadActive(ctx context.Context, unit string) (bool, error) {
 	var active bool
 	err := g.c.call(ctx, verbPayloadActive, unitRequest{Unit: unit}, &active)
 	return active, err
+}
+
+// PayloadActiveSince reports the unit's ActiveEnterTimestampMonotonic (usec since boot),
+// which advances only when the unit (re)enters active -- 0 while inactive. Unchanged across
+// a maintenance pause/resume proves the promoter re-adopted the running payload rather than
+// bouncing it (the B.30 contract's no-restart check).
+func (g *Client) PayloadActiveSince(ctx context.Context, unit string) (uint64, error) {
+	var usec uint64
+	err := g.c.call(ctx, verbPayloadSince, unitRequest{Unit: unit}, &usec)
+	return usec, err
 }
 
 // Snapshot takes a read-only btrfs snapshot of dataDir at dest (a subvolume on the
