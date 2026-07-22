@@ -59,11 +59,16 @@ let
   # quorum-through-the-relay proof went durably green (5/5, ~56s) 2026-07-23 -> promoted to nightly.
   witnessProxy = import ./witness-proxy.nix { inherit pkgs guestModule; };
 
-  # V3.1b(1): quorum stability under GRAY failure of the witness hop -- the V3.1d relay + the full HA
-  # stack (promoter/VIP) + tc-netem shaping on the witness WAN leg. Debug tag (slow >=60s holds), the
-  # measurement counterpart to the green proof; asserts the 2-anchor cluster is immune to witness-hop
-  # degradation and records the witness-connection degradation point.
+  # V3.1b(1)+(2): quorum stability under GRAY failure + reconnect stampede -- the V3.1d relay + full
+  # HA stack (promoter/VIP) + tc-netem on the witness WAN leg. Debug tag (slow >=60s holds + flaps);
+  # asserts the 2-anchor cluster is immune to witness-hop degradation/flap and records the degradation
+  # point + reconnect time. Shared relay topology in witness-proxy-topology.nix.
   witnessProxyGray = import ./witness-proxy-gray.nix { inherit pkgs guestModule; };
+
+  # V3.1b(3): the B.15 refuse-to-promote fail-safe over a DEGRADED-THEN-LOST witness (netem ramp
+  # through the relay, not a clean block) -- kill an anchor with the witness gone, assert the lone
+  # survivor at 1/3 refuses to promote (break-only). Debug tag.
+  witnessProxyFence = import ./witness-proxy-fence.nix { inherit pkgs guestModule; };
 
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
   # dummy guest (like the DRBD net), but each boots a multi-node cluster with
@@ -129,7 +134,8 @@ in
     # merges this into the flat `.#tests.*` only). Run by hand in a repro loop.
     debug = {
       reactor-pause-deadlock = reactorPauseDeadlock;
-      witness-proxy-gray = witnessProxyGray; # V3.1b(1): witness gray-failure sweep (slow)
+      witness-proxy-gray = witnessProxyGray; # V3.1b(1)+(2): gray-failure sweep + reconnect stampede
+      witness-proxy-fence = witnessProxyFence; # V3.1b(3): B.15 refuse-to-promote over a degraded link
     };
   };
 
