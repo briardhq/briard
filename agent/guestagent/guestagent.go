@@ -491,6 +491,24 @@ func dispatch(x Executor) dispatchFunc {
 			// down -- deterministic maintenance mode. (v0 is single-resource; per-snippet
 			// `drbd-reactorctl disable` is deferred -- its systemctl reload proved flaky.
 			// The snippet arg is reserved for that future per-resource path.)
+			//
+			// B.28: FIRST defuse the promote-vs-stop deadlock. On stop, drbd-reactor tears down
+			// its `drbdsetup events2` feed, restarts it, and fires one last `systemctl start
+			// drbd-services@r0.target`. drbd-reactor also drops a `Before=drbd-reactor.service`
+			// override on that target (reactor-50-before.conf), so systemd sequences that start
+			// BEHIND this very stop -> neither completes -> 90s TimeoutStopSec SIGKILL, and the
+			// SIGKILL+revive is what later unmounts the data volume mid-upgrade. Removing the
+			// override (+ daemon-reload) before the stop makes the dying reactor's promote an
+			// instant no-op (target already active, no ordering) -> clean exit. Race-free: the
+			// override is (re)written only in drbd-reactor's Promoter::new (i.e. on resume), never
+			// on the per-promote path, so nothing re-arms it during the pause window. `rm -f` is
+			// idempotent (no-op if the promoter never wrote it). See the reactor-* contract tests.
+			if err := run("rm", "-f", reactorBeforeOverride); err != nil {
+				return nil, err
+			}
+			if err := run("systemctl", "daemon-reload"); err != nil {
+				return nil, err
+			}
 			return nil, run("systemctl", "stop", "drbd-reactor.service")
 		case verbReactorResume:
 			// Restart the daemon; it re-reads config and adopts the already-Primary services,
@@ -528,6 +546,12 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
 }
 
 const reactorPath = "/etc/drbd-reactor.d/briard.toml"
+
+// reactorBeforeOverride is the drop-in drbd-reactor writes to order drbd-services@r0.target
+// Before= the reactor daemon. Removing it around reactor.pause defuses the promote-vs-stop
+// deadlock (B.28). Path is fixed for v0's single resource (r0); drbd-reactor recreates it in
+// Promoter::new on the next reactor start (resume), so the pause defuse is self-restoring.
+const reactorBeforeOverride = "/run/systemd/system/drbd-services@r0.target.d/reactor-50-before.conf"
 
 // vipEnvPath is the optional EnvironmentFile briard-vip.service reads its VIP_DEV
 // from; the agent writes it via net.configure when the VIP is not on the baked NIC.

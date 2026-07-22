@@ -705,9 +705,12 @@ func TestReactorPauseResumeCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	// No V2.0b maintenance marker any more (V2.0c): briard-converge is a switch-free gate,
-	// so there is nothing autonomous to hold off during a managed op. Pause just stops the
-	// daemon (services + Primary stay up); resume restarts it (re-adopts, no demote).
+	// so there is nothing autonomous to hold off during a managed op. Pause defuses the B.28
+	// promote-vs-stop deadlock (rm the Before= override + daemon-reload) THEN stops the daemon
+	// (services + Primary stay up); resume restarts it (re-adopts, no demote, rewrites the override).
 	want := [][]string{
+		{"rm", "-f", "/run/systemd/system/drbd-services@r0.target.d/reactor-50-before.conf"},
+		{"systemctl", "daemon-reload"},
 		{"systemctl", "stop", "drbd-reactor.service"},
 		{"systemctl", "start", "drbd-reactor.service"},
 	}

@@ -100,6 +100,24 @@ func main() {
 	cancel()
 	fmt.Println("CONVERGED") // the testScript waits for this marker
 
+	// B.28: isolate the promote-vs-stop systemd deadlock. After promotion, time a BARE
+	// reactor.pause (systemctl stop drbd-reactor) -- no upgrade, no snapshot, no btrfs race.
+	// On the buggy config the reactor fires a shutdown-promote that deadlocks against its own
+	// stop (drbd-services@r0.target Before=drbd-reactor.service) -> ~90s SIGKILL; fixed -> ms.
+	// Deterministic (the deadlock was 16/16); prints REACTOR_PAUSE_MS for the testScript.
+	if os.Getenv("PAUSE_ONLY") != "" {
+		pctx, pcancel := context.WithTimeout(ctx, 130*time.Second)
+		start := time.Now()
+		err := g.ReactorPause(pctx, "briard")
+		ms := time.Since(start).Milliseconds()
+		pcancel()
+		fmt.Printf("REACTOR_PAUSE_MS=%d err=%v\n", ms, err)
+		rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_ = g.ReactorResume(rctx, "briard") // leave the node sane (best-effort)
+		rcancel()
+		return
+	}
+
 	// M3.3: if handed a broken target generation, drive a managed upgrade and expect the
 	// health-gate to trip and auto-roll-back {code + data} (DESIGN §7.4) -- same connection.
 	if broken := os.Getenv("BROKEN_SYSTEM"); broken != "" {

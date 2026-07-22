@@ -178,7 +178,9 @@
       integration = mkTag "integration" tests.tags.integration;
       store = mkTag "store" tests.tags.store;
       all = mkTag "all" allTests;
-      tests = allTests;
+      # Flat `.#tests.<name>` includes debug harnesses (managed-upgrade-probe); `.#all`
+      # above deliberately does not, so the nightly never runs them.
+      tests = allTests // tests.tags.debug;
 
       # `nix run .#regen-schema` regenerates cloud/store/schema.sql from the migrations
       # (V2.0k) via an ephemeral PG. x86_64-linux only, like the tests.

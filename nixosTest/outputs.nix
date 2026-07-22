@@ -40,6 +40,15 @@ let
   managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; };
   convergeSystem = import ./converge-system.nix { inherit pkgs guestDisk; driver = driverPkg; };
 
+  # B.28 regression: the isolated, deterministic promote-vs-stop deadlock gate (bring up, promote,
+  # time a BARE reactor.pause -- no upgrade / snapshot / btrfs race). Reds at ~90s on the deadlock
+  # (drbd-services@r0.target Before=drbd-reactor.service serializes the dying reactor's own promote
+  # behind its stop), greens in ms once reactor.pause defuses that override. Debug tag; NOT nightly.
+  reactorPauseDeadlock = import ./reactor-pause-deadlock.nix {
+    inherit pkgs guestDisk;
+    driver = driverPkg;
+  };
+
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
   # dummy guest (like the DRBD net), but each boots a multi-node cluster with
   # pre-staged images — converge-payload alone runs ~6 min.
@@ -99,6 +108,12 @@ in
     # (~one PG-service VM boot), so it rides `.#all` as its own tag.
     store = {
       store = storeBits.test;
+    };
+
+    # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix
+    # merges this into the flat `.#tests.*` only). Run by hand in a repro loop.
+    debug = {
+      reactor-pause-deadlock = reactorPauseDeadlock;
     };
   };
 
