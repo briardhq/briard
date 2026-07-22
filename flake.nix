@@ -135,12 +135,20 @@
         tlsproxy = final.callPackage ./tlsproxy/package.nix { }; # V1.6a TLS terminator
         # HA as a digest-pinned upstream OCI image — the real payload (M1.1).
         home-assistant-image = final.callPackage ./guest-image/pkgs/home-assistant-image { };
+        # V3.2a — the upgrade-pair fixture: {from = 2025.11.0 (schema 51); to =
+        # 2025.12.0 (schema 53)}, straddling the recorder v52 `unit_class` migration.
+        home-assistant-upgrade-pair = final.callPackage ./guest-image/pkgs/home-assistant-image-pair { };
       };
 
       packages = forAllSystems (pkgs: {
         drbd-reactor = pkgs.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = pkgs.callPackage ./dummy-service/package.nix { };
         home-assistant-image = pkgs.callPackage ./guest-image/pkgs/home-assistant-image { };
+        # V3.2a upgrade-pair, surfaced flat + by name so the FOD sha256 can be
+        # filled with `nix build .#home-assistant-image-2025_11` (see the pair's
+        # refresh procedure) and V3.2b can build each end directly.
+        home-assistant-image-2025_11 = (pkgs.callPackage ./guest-image/pkgs/home-assistant-image-pair { }).from;
+        home-assistant-image-2025_12 = (pkgs.callPackage ./guest-image/pkgs/home-assistant-image-pair { }).to;
         # The nixpkgs-pinned Postgres, surfaced by name so the lab soak (soak-demo.sh, a
         # host script — not a nixosTest) provisions an ephemeral PG from the SAME pin the
         # store nixosTest + schema.sql drift-gate use (B.24: real PG in the soak).
