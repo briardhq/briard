@@ -2,8 +2,11 @@
 /bin/
 *.test
 *.out
-# stray `go build ./nixosTest/driver/` artifact (the real build is package.nix, in the nix sandbox)
+# stray repo-root Go build artifacts from an ad-hoc `go build ./<pkg>` (real builds go to
+# package.nix / a temp dir). Named after their cmd dirs; keep this list in sync if more appear.
 /driver
+/soak
+/cloudlb
 
 # Nix
 /result
