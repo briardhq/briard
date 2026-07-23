@@ -21,6 +21,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"briard.io/agent/cloud"
@@ -32,8 +33,16 @@ import (
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 	"briard.io/shared/notify"
+	"briard.io/shared/sdnotify"
 	"briard.io/shared/telemetry"
 )
+
+// readyOnce fires the systemd readiness signal (sd_notify READY=1) exactly once per agent
+// process, the first time the node is observed healthy. Under Type=notify this is the
+// self-update commit gate (DESIGN §8.8): a trialed agent that never gets healthy never sends
+// READY, so its ExecStartPost/commit never runs and the update reverts. Process-global because
+// there is one agent per process and READY is a service-manager-global fact.
+var readyOnce sync.Once
 
 // deriveMAC returns a stable, unique MAC for a guest NIC from the node name + NIC
 // role. QEMU's default MAC is identical across guests, so a fleet on a shared bridge
@@ -435,6 +444,18 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image,
 			resourceLog(res))
+		// V3.4b: signal systemd readiness the first time this node is healthy — the self-update
+		// commit gate (DESIGN §8.8). Until READY, a trialed agent hasn't proven itself, so its
+		// ExecStartPost/commit never runs and a bad update reverts. No-op when not under Type=notify.
+		if st.Healthy {
+			readyOnce.Do(func() {
+				if err := sdnotify.Ready(); err != nil {
+					logf("sd_notify READY failed (non-fatal): %v", err)
+				} else {
+					logf("sd_notify READY — node healthy (self-update commit gate, §8.8)")
+				}
+			})
+		}
 		alerter.observe(ctx, st)                // V1.3: edge-triggered redundancy warning (nil-safe on witness/single-node)
 		cfg.converge(ctx, r, up, st, sys, logf) // V2.0c: host-driven code→data convergence on a promoted mismatch
 		if rep != nil {
