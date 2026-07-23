@@ -28,15 +28,19 @@
 # What crosses, and what it rewrites on SQLite:
 #   • v51 — no-op placeholder ("replaced by v52"; corrects a MySQL string-compare
 #           issue). Nothing on SQLite.
-#   • v52 — THE meaningful one: `ALTER TABLE statistics_meta ADD COLUMN
-#           unit_class VARCHAR(255)`, then backfills unit_class by matching each
-#           row's unit_of_measurement against the unit converters. Applies to
-#           SQLite (direct case-sensitive match). This is the observable rewrite:
-#           assert `unit_class` present in `PRAGMA table_info(statistics_meta)`
-#           post-upgrade, absent pre-upgrade (V3.2b), and gone again after a
-#           forced-failure rollback (V3.2d).
+#   • v52 — for an EXISTING pre-52 DB: `ALTER TABLE statistics_meta ADD COLUMN
+#           unit_class VARCHAR(255)` + backfill by matching unit_of_measurement
+#           against the unit converters (applies to SQLite).
 #   • v53 — MySQL-only (utf8mb4 charset conversion). No-op on SQLite.
-#   Net on SQLite: schema_version 51 → 53, statistics_meta gains `unit_class`.
+#   Net on SQLite: schema_version 51 → 53.
+#
+# The migration SIGNAL is schema_version, NOT column shape (corrected empirically in
+# V3.2b): HA creates a fresh DB at its code's full model shape, so a fresh 2025.11.0
+# (schema 51) DB ALREADY has statistics_meta.unit_class — column presence can't
+# distinguish pre/post, so v52's ADD COLUMN is effectively a no-op on our fresh
+# from-DB (the backfill has ~no rows too). What a real migration provably moves is the
+# schema_changes ledger: HA-to must detect 51 < 53 and record migrators 52+53. So
+# V3.2b/d assert on schema_version 51↔53 (+ history preserved), not on the column.
 #
 # One month of application delta (2025.11 → 2025.12) keeps unrelated integration
 # churn out of the way, isolating the recorder migration — the point of the fixture.

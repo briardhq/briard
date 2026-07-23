@@ -17,6 +17,7 @@
 let
   guestModule = ../guest-image/configuration.nix; # default guest: the deterministic dummy payload
   haGuestModule = ../guest-image/ha-guest.nix; # same guest, HA in the payload slot (M1.1)
+  haUpgradeGuestModule = ../guest-image/ha-upgrade-guest.nix; # HA on the V3.2a from-image, to warm-staged
 
   # HA in the slot: real Home Assistant boots and serves at the VIP, its recorder
   # SQLite + .storage landing on the DRBD subvolume (M1.1, §5/§7.5).
@@ -24,6 +25,10 @@ let
 
   # Kill the primary → HA fails over with config intact at the same VIP (M1.2).
   haFailover = import ./ha-failover.nix { inherit pkgs; guestModule = haGuestModule; };
+
+  # V3.2b: a real HA upgrade (2025.11.0 → 2025.12.0) carrying a real recorder schema
+  # migration (v52 unit_class) through the pipeline, its data intact (FableReport C7).
+  haUpgrade = import ./ha-upgrade.nix { inherit pkgs; guestModule = haUpgradeGuestModule; };
 
   # The agent boots the real guest disk under nested QEMU and drives bring-up /
   # managed upgrade. Heavy (nested VM + a multi-GB guest disk). The disk also bakes a
@@ -113,6 +118,7 @@ in
     ha = {
       ha-payload = haPayload;
       ha-failover = haFailover;
+      ha-upgrade = haUpgrade; # V3.2b: real recorder schema migration through the upgrade
     };
 
     # Agent-in-the-loop (DESIGN §9.3): the agent drives a real guest under *nested*
