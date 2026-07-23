@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 
 	"briard.io/agent/guestagent"
@@ -28,6 +29,7 @@ type QEMUSpec struct {
 	SystemTap   string // host tap for the guest's system NIC (private DRBD subnet §3; -> eth1); empty = none
 	SystemMAC   string // MAC for that NIC; empty = QEMU default
 	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
+	Unit        string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
 }
 
 // qemuArgs renders the QEMU argv (excluding the binary). Pure; unit-tested.
@@ -88,34 +90,88 @@ func macArg(mac string) string {
 	return ",mac=" + mac
 }
 
-// Guest is a running guest VM.
+// GuestUnit is the transient systemd service the guest VM runs as. The guest is
+// launched *by the systemd manager* (via systemd-run), so it lands in its own
+// cgroup, a sibling of briard-agent.service — a `systemctl restart briard-agent`
+// kills only the agent's cgroup and leaves the guest serving (DESIGN §8.8). The
+// agent stays the guest's sole *policy* supervisor (`-p Restart=no`), re-adopts
+// the running guest over the persisted control socket after a restart, and stops
+// it only for the §2 self-fence VM-destroy backstop. (A `systemd-run --scope` was
+// tried first and failed the detach test — its payload stayed in the caller's
+// cgroup and died with the agent; see DESIGN §8.8.)
+const GuestUnit = "briard-guest.service"
+
+// Guest is a running guest VM, identified by its transient systemd unit.
 type Guest struct {
 	ControlSock string
-	cmd         *exec.Cmd
+	unit        string
 }
 
-// Launch boots the guest via QEMU and waits until it has created the control
-// socket (QEMU is up). Note the socket exists before the guest OS boots, so
-// readiness of the *guest agent* is established later, when a call over the
-// channel first succeeds (guestagent.BringUpGuest).
+func (s QEMUSpec) unit() string {
+	if s.Unit != "" {
+		return s.Unit
+	}
+	return GuestUnit
+}
+
+// Launch boots the guest as a transient systemd service (systemd-run) and waits
+// until QEMU has created the control socket. The unit is detached from the agent's
+// cgroup (DESIGN §8.8), so it outlives an agent restart. Note the socket exists
+// before the guest OS boots, so readiness of the *guest agent* is established later,
+// when a call over the channel first succeeds (guestagent.BringUp). ctx bounds only
+// the brief systemd-run start call + the socket wait, NOT qemu's lifetime — binding
+// qemu to the agent's ctx would re-couple the lifecycles.
 func Launch(ctx context.Context, s QEMUSpec) (*Guest, error) {
-	cmd := exec.CommandContext(ctx, s.Binary, qemuArgs(s)...)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("platform: launch qemu: %w", err)
+	unit := s.unit()
+	args := []string{
+		"--unit=" + unit,
+		"--collect", // GC a prior dead instance so re-launch doesn't hit a lingering failed unit
+		"-p", "Restart=no",
+		"-p", "Description=Briard guest VM (" + unit + ")",
+		"--", s.Binary,
+	}
+	args = append(args, qemuArgs(s)...)
+	if out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("platform: systemd-run guest: %w: %s", err, out)
 	}
 	if err := waitForSocket(ctx, s.ControlSock); err != nil {
-		_ = cmd.Process.Kill()
+		_ = stopUnit(unit)
 		return nil, err
 	}
-	return &Guest{ControlSock: s.ControlSock, cmd: cmd}, nil
+	return &Guest{ControlSock: s.ControlSock, unit: unit}, nil
 }
 
-// Stop terminates the guest VM (abrupt; the self-fence VM-destroy backstop, §2).
+// Adopt returns a handle to an already-running guest (re-adopt after an agent
+// restart, DESIGN §8.8) without launching QEMU. The caller reconnects over the
+// persisted control socket; the guest's bring-up is idempotent (B.22b), so
+// re-driving it is a no-op on an already-converged node.
+func Adopt(s QEMUSpec) *Guest {
+	return &Guest{ControlSock: s.ControlSock, unit: s.unit()}
+}
+
+// Running reports whether the guest's transient service is currently active — the
+// re-adopt probe. Any non-"active" state (inactive/failed/absent) reads as false,
+// so the caller launches fresh.
+func Running(ctx context.Context, s QEMUSpec) bool {
+	out, _ := exec.CommandContext(ctx, "systemctl", "is-active", s.unit()).Output()
+	return strings.TrimSpace(string(out)) == "active"
+}
+
+// Stop terminates the guest VM by stopping its transient service (the §2 self-fence
+// VM-destroy backstop). It is NOT called on a normal agent shutdown — an agent
+// restart must be transparent to the guest (DESIGN §8.8). No-op-safe if gone.
 func (g *Guest) Stop() error {
-	if g.cmd == nil || g.cmd.Process == nil {
+	if g == nil || g.unit == "" {
 		return nil
 	}
-	return g.cmd.Process.Kill()
+	return stopUnit(g.unit)
+}
+
+func stopUnit(unit string) error {
+	if out, err := exec.Command("systemctl", "stop", unit).CombinedOutput(); err != nil {
+		return fmt.Errorf("platform: stop %s: %w: %s", unit, err, out)
+	}
+	return nil
 }
 
 func waitForSocket(ctx context.Context, path string) error {

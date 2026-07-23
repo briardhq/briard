@@ -71,9 +71,19 @@ let
           pkgs.iproute2 # ip, for net.configure (the system/DRBD NIC)
           pkgs.podman # podman, for payload.pin (retag the serve image — §7.7)
         ];
+        # Restart=always (not on-failure): the guest agent serves ONE host connection
+        # then Serve() returns nil on the clean EOF when the host disconnects (wire.go)
+        # -- so `agent --guest` exits 0. The reconnect design (host.go, B.22a) needs it
+        # back on the port for the *next* host connection, which a genuine disconnect
+        # (host-agent restart -> V3.4 self-update; or a re-adopt) produces. `on-failure`
+        # would NOT restart a clean exit, leaving the port dead and the new host's
+        # handshake blocked. A virtio-serial read blocks (never EOF-loops) while no host
+        # is connected, so a reopened port just waits -- no restart flapping. StartLimit
+        # off so this critical channel never permanently gives up. (V3.4a)
+        startLimitIntervalSec = 0; # [Unit] section: never permanently give up on this channel
         serviceConfig = {
           ExecStart = "${briardAgent}/bin/agent --guest";
-          Restart = "on-failure";
+          Restart = "always";
           RestartSec = 1;
         };
       };

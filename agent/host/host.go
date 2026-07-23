@@ -128,7 +128,7 @@ type guestReader interface {
 // up, it never promotes), then observes the node's status until ctx is cancelled.
 // The guest is always stopped on return.
 func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
-	g, err := platform.Launch(ctx, platform.QEMUSpec{
+	qspec := platform.QEMUSpec{
 		Binary:      cfg.QEMUBinary,
 		Accel:       cfg.Accel,
 		MemoryMB:    cfg.MemoryMB,
@@ -141,11 +141,28 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		SystemTap:   cfg.SystemTap,
 		SystemMAC:   deriveMAC(cfg.Node, "sys"),
 		SerialLog:   cfg.SerialLog,
-	})
-	if err != nil {
-		return fmt.Errorf("host: launch guest: %w", err)
 	}
-	defer g.Stop()
+	// Launch the guest as a transient systemd service, or RE-ADOPT one already
+	// running (DESIGN §8.8). The guest's lifecycle is decoupled from the agent's, so a
+	// `systemctl restart briard-agent` (e.g. an agent self-update, V3.4) leaves qemu
+	// serving; the restarted agent finds it active and re-adopts over the persisted
+	// control socket instead of booting a second VM. Bring-up below is idempotent
+	// (B.22b), so re-driving it on an adopted, already-converged guest is a no-op.
+	var g *platform.Guest
+	adopted := platform.Running(ctx, qspec)
+	if adopted {
+		logf("re-adopting running guest (%s)", platform.GuestUnit)
+		g = platform.Adopt(qspec)
+	} else {
+		var err error
+		if g, err = platform.Launch(ctx, qspec); err != nil {
+			return fmt.Errorf("host: launch guest: %w", err)
+		}
+	}
+	// NOTE: no `defer g.Stop()` — an agent shutdown/restart must be transparent to the
+	// guest (DESIGN §8.8). g.Stop() is the explicit §2 self-fence VM-destroy backstop,
+	// invoked only on a wedged guest (the B.22b host-side reboot ladder), never here.
+	_ = g
 
 	spec := guestagent.BringUpSpec{
 		Resource:  cfg.Resource,
@@ -161,20 +178,40 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// agent starts, and exiting crash-loops the agent -- systemd restarts it, the guest-disk
 	// reformat (briard-fleet-pre) re-runs, and the guest never boots, so the node stays down.
 	// The mid-run channel is already this resilient (B.22a); the initial connection must be too.
-	conn, err := dialControl(bringup, cfg.ControlSock)
-	if err != nil {
-		cancel()
-		return nil // ctx ended while waiting for the socket -> clean shutdown
+	// Establish the control channel. On a fresh launch, wait patiently for qemu to bind the
+	// socket rather than exiting on the first "connection refused" (B.22b): exiting crash-loops
+	// the agent and the guest never boots. On a RE-ADOPT (V3.4a), the prior host's disconnect
+	// bounced the in-guest agent (it serves one connection then exits, systemd restarts it), so
+	// the handshake must RETRY with a bounded per-attempt deadline until the guest re-serves —
+	// a single blocking handshake would eat the whole bring-up budget. reconnect() is exactly
+	// that retry loop (B.22a); use it for adopt, and the patient one-shot dial for fresh launch.
+	var client *guestagent.Client
+	var err error
+	if adopted {
+		if client, err = reconnect(bringup, cfg.ControlSock, logf); err != nil {
+			cancel()
+			return nil // ctx cancelled while reconnecting -> clean shutdown
+		}
+	} else {
+		conn, derr := dialControl(bringup, cfg.ControlSock)
+		if derr != nil {
+			cancel()
+			return nil // ctx ended while waiting for the socket -> clean shutdown
+		}
+		client = guestagent.NewClient(conn)
+		// Handshake first (B.8): learn the guest's protocol version + capabilities and refuse
+		// a guest this host can't drive, before sending any real verb -- a skewed guest (e.g.
+		// a survivor on a newer OS generation after a rolling update) is a safe deferral, not
+		// silent misbehaviour.
+		hello, herr := client.Handshake(bringup)
+		if herr != nil {
+			err = herr
+		} else {
+			logf("guest protocol v%d, %d capabilities", hello.Version, len(hello.Capabilities))
+		}
 	}
-	client := guestagent.NewClient(conn)
 	defer client.Close()
-	// Handshake first (B.8): learn the guest's protocol version + capabilities and refuse
-	// a guest this host can't drive, before sending any real verb -- a skewed guest (e.g.
-	// a survivor on a newer OS generation after a rolling update) is a safe deferral, not
-	// silent misbehaviour.
-	hello, err := client.Handshake(bringup)
 	if err == nil {
-		logf("guest protocol v%d, %d capabilities", hello.Version, len(hello.Capabilities))
 		// Rename the guest to this node first: DRBD matches the running hostname against
 		// the `on <name>` stanzas, so create-md fails until the (baked "guest") image is
 		// renamed to cfg.Node. Then address the system/DRBD NIC (if any) -- DRBD

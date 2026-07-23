@@ -59,6 +59,7 @@ let
   driverPkg = pkgs.callPackage ./driver/package.nix { };
   agentPkg = pkgs.callPackage ../agent/package.nix { }; # the product agent binary (host + --guest)
   agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk; agent = agentPkg; };
+  agentReadopt = import ./agent-readopt.nix { inherit pkgs guestDisk; agent = agentPkg; }; # V3.4a: restart transparent to guest
   managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; };
   convergeSystem = import ./converge-system.nix { inherit pkgs guestDisk; driver = driverPkg; };
 
@@ -144,6 +145,7 @@ in
     # QEMU over the virtio-serial channel. Needs nested KVM.
     integration = {
       agent-bringup = agentBringup;
+      agent-readopt = agentReadopt; # V3.4a: an agent restart re-adopts the running guest (DESIGN §8.8)
       managed-upgrade = managedUpgrade;
       converge-system = convergeSystem;
       maintenance-contract = maintenanceContract;
