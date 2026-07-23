@@ -40,6 +40,42 @@ type Health struct {
 	Ready   bool // passed its /healthz
 }
 
+// ReadinessAssessor is an optional *differential* health signal layered above the
+// HTTP-200 liveness floor (DESIGN §7.4, the S1 gate). The floor answers "is the payload
+// answering?"; an assessor answers "did the upgrade break something that worked before?"
+// — service-specific (HA config-entry state, V3.2c), so it stays behind this seam and
+// the generic Manager keeps no service knowledge. nil = the floor alone (v0/dummy/
+// non-HA payloads are unaffected).
+//
+// The Manager captures a Baseline before quiesce (old payload still serving), then after
+// the floor reports ready calls Assess to settle and judge the post-upgrade signal. A
+// Rollback verdict trips the {code+data} rollback; Hold keeps the upgrade but surfaces
+// it (freeze/notify delivery is V3.5 — until then Hold leans on the rollback window +
+// user-as-sensor); Pass keeps it silently. A failure to capture or assess degrades to
+// the floor alone — S1 never blocks or reverts an upgrade because its own telemetry
+// failed (the safe direction).
+type ReadinessAssessor interface {
+	// Baseline captures the pre-upgrade steady-state signal, returning an opaque token
+	// handed back to Assess. Called while the old payload still serves.
+	Baseline(ctx context.Context) (Baseline, error)
+	// Assess settles the post-upgrade signal and judges it against base. Called only
+	// after the liveness floor reports ready.
+	Assess(ctx context.Context, base Baseline) (Verdict, string, error)
+}
+
+// Baseline is an assessor's opaque pre-upgrade sample, carried from Baseline to Assess.
+type Baseline any
+
+// Verdict is a ReadinessAssessor's decision, mapped from the service-specific gate (e.g.
+// entrygate.Verdict) so the Manager stays service-agnostic.
+type Verdict string
+
+const (
+	VerdictPass     Verdict = "pass"
+	VerdictHold     Verdict = "hold"
+	VerdictRollback Verdict = "rollback"
+)
+
 // SnapshotRef identifies a pre-upgrade {data} snapshot, self-contained so the
 // upgrade sequence can restore it without re-deriving. Per-service (one subvolume,
 // never the whole volume — §7.4) and pinned to the system closure it was taken
@@ -94,6 +130,10 @@ type Config struct {
 	// VIP/data stay up and no target re-raise is needed. Empty = no promoter
 	// coordination (unit tests / non-promoter payloads). DESIGN §7.4 (quiesce note).
 	ReactorSnippet string
+	// ReadinessAssessor, if set, layers the differential S1 health-gate above the
+	// HTTP-200 floor (§7.4): Upgrade/UpgradePayload capture its Baseline before quiesce
+	// and consult its verdict after the floor passes. nil = floor-only (the default).
+	ReadinessAssessor ReadinessAssessor
 	// Logf, if set, receives one line per upgrade step (progress/observability).
 	Logf func(format string, args ...any)
 	// SnapshotRetention bounds accumulating pre-upgrade snapshots (V1.2b): after a
@@ -231,6 +271,9 @@ func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
 // generation-composition path are later orchestration (§7.4 staging); this is the
 // forced-scope single-service mechanism.
 func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (ref SnapshotRef, err error) {
+	// Sample the pre-upgrade readiness baseline while the old code still serves (§7.4);
+	// no-op unless an assessor is configured.
+	rd := m.captureBaseline(ctx)
 	// Hold drbd-reactor's promoter (maintenance mode) so a planned payload stop isn't
 	// treated as a failure; resume ALWAYS (even on rollback) or the resource is left
 	// unmanaged. Resume runs on a detached context so a tripped deadline can't skip it.
@@ -274,6 +317,10 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 		m.cfg.Logf("upgrade %s: health-gate tripped (%v) -> rollback", spec.Name, e)
 		return ref, m.rollback(ctx, spec, ref, e)
 	}
+	if e := m.assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
+		m.cfg.Logf("upgrade %s: readiness gate tripped (%v) -> rollback", spec.Name, e)
+		return ref, m.rollback(ctx, spec, ref, e)
+	}
 	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
 	m.gcSnapshots(ctx, spec) // V1.2b: bound accumulated snapshots (best-effort)
 	return ref, nil
@@ -287,6 +334,7 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 // mid-window safely converges to the same image (converge-at-promotion). newImage /
 // oldImage must be pre-staged on this node (warm-standby); the pin is a selector.
 func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (ref SnapshotRef, err error) {
+	rd := m.captureBaseline(ctx) // pre-upgrade readiness signal, old payload still serving (§7.4)
 	m.cfg.Logf("upgrade %s -> %s: enter maintenance", spec.Name, newImage)
 	if e := m.enterMaintenance(ctx); e != nil {
 		return SnapshotRef{}, fmt.Errorf("enter maintenance: %w", e)
@@ -316,6 +364,10 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 	}
 	if e := m.awaitReady(ctx, spec); e != nil {
 		m.cfg.Logf("upgrade %s: health-gate tripped (%v) -> rollback", spec.Name, e)
+		return ref, m.rollbackPayload(ctx, spec, ref, e)
+	}
+	if e := m.assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
+		m.cfg.Logf("upgrade %s: readiness gate tripped (%v) -> rollback", spec.Name, e)
 		return ref, m.rollbackPayload(ctx, spec, ref, e)
 	}
 	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
@@ -427,6 +479,52 @@ func (m *Manager) awaitReady(ctx context.Context, spec model.ServiceSpec) error 
 		case <-time.After(m.cfg.gateInterval):
 		}
 	}
+}
+
+// readiness carries the pre-upgrade baseline from capture (before quiesce) to the
+// post-floor assessment. The zero value (no assessor, or a baseline that couldn't be
+// captured) makes assess a no-op — the floor + rollback window stand alone.
+type readiness struct {
+	base Baseline
+	on   bool
+}
+
+// captureBaseline samples the assessor's pre-upgrade signal while the old payload still
+// serves. A missing assessor or a capture failure degrades to the floor-only gate (S1
+// never blocks an upgrade because its own telemetry failed — the safe direction).
+func (m *Manager) captureBaseline(ctx context.Context) readiness {
+	if m.cfg.ReadinessAssessor == nil {
+		return readiness{}
+	}
+	base, err := m.cfg.ReadinessAssessor.Baseline(ctx)
+	if err != nil {
+		m.cfg.Logf("readiness: baseline capture failed (%v) -> floor-only gate", err)
+		return readiness{}
+	}
+	return readiness{base: base, on: true}
+}
+
+// assess runs the differential S1 gate above the liveness floor (§7.4). It returns a
+// non-nil error only on a Rollback verdict (the caller trips {code+data} rollback); a
+// Hold keeps the upgrade but is surfaced loudly (freeze/notify delivery is V3.5), and a
+// Pass keeps it silently. A nil assessor, uncaptured baseline, or an assess failure is a
+// no-op — never an auto-rollback on our own signal breaking.
+func (m *Manager) assess(ctx context.Context, r readiness) error {
+	if !r.on {
+		return nil
+	}
+	verdict, reason, err := m.cfg.ReadinessAssessor.Assess(ctx, r.base)
+	if err != nil {
+		m.cfg.Logf("readiness: assess failed (%v) -> keep (floor stood)", err)
+		return nil
+	}
+	switch verdict {
+	case VerdictRollback:
+		return fmt.Errorf("readiness gate: %s", reason)
+	case VerdictHold:
+		m.cfg.Logf("readiness: HOLD -- %s (kept; awaiting review)", reason)
+	}
+	return nil
 }
 
 // rollback restores {code + data} together to ref (§7.4). It runs on a detached

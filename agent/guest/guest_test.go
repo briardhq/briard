@@ -318,6 +318,144 @@ func TestUpgradeRollsBackOnHealthGate(t *testing.T) {
 	}
 }
 
+// fakeAssessor drives the differential S1 gate: a canned verdict + a record of when it
+// was consulted, to assert the baseline is taken before quiesce and Assess after the
+// floor.
+type fakeAssessor struct {
+	verdict     Verdict
+	baselineErr error
+	assessErr   error
+	baseCalls   int
+	assessCalls int
+	baseline    Baseline
+}
+
+func (a *fakeAssessor) Baseline(context.Context) (Baseline, error) {
+	a.baseCalls++
+	return "pre-sample", a.baselineErr
+}
+
+func (a *fakeAssessor) Assess(_ context.Context, base Baseline) (Verdict, string, error) {
+	a.assessCalls++
+	a.baseline = base
+	return a.verdict, string(a.verdict) + "-reason", a.assessErr
+}
+
+func managerWithAssessor(ctl control, healthURL string, a ReadinessAssessor) *Manager {
+	return NewManager(ctl, Config{
+		HealthURL:         healthURL,
+		gateInterval:      time.Millisecond,
+		ReadinessAssessor: a,
+		idFn:              func() string { return "ID" },
+	})
+}
+
+// A Rollback verdict from the assessor trips the {code+data} rollback even though the
+// HTTP-200 floor is satisfied — the differential gate catches what liveness cannot.
+func TestUpgradeReadinessRollback(t *testing.T) {
+	srv := codeServer(t, http.StatusOK) // floor passes
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	a := &fakeAssessor{verdict: VerdictRollback}
+	m := managerWithAssessor(f, srv.URL, a)
+	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err == nil {
+		t.Fatal("expected a rollback error from the readiness gate")
+	}
+	if a.baseCalls != 1 || a.assessCalls != 1 {
+		t.Errorf("assessor calls: baseline=%d assess=%d, want 1/1", a.baseCalls, a.assessCalls)
+	}
+	if a.baseline != "pre-sample" {
+		t.Errorf("Assess got baseline %v, want the token Baseline returned", a.baseline)
+	}
+	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new", "/nix/store/old"}) {
+		t.Errorf("switches = %v, want [new, old] (floor passed, gate reverted)", f.switches)
+	}
+	if !f.restored {
+		t.Error("readiness rollback must restore data too ({code+data})")
+	}
+}
+
+// A Hold verdict keeps the upgrade (delivery is V3.5) — no rollback, new code stays.
+func TestUpgradeReadinessHoldKeeps(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	a := &fakeAssessor{verdict: VerdictHold}
+	m := managerWithAssessor(f, srv.URL, a)
+	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
+		t.Fatalf("Hold must keep the upgrade, got error: %v", err)
+	}
+	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new"}) {
+		t.Errorf("switches = %v, want [new] (Hold keeps, no revert)", f.switches)
+	}
+	if f.restored {
+		t.Error("Hold must not restore data")
+	}
+}
+
+// A Pass verdict keeps the upgrade silently.
+func TestUpgradeReadinessPass(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	a := &fakeAssessor{verdict: VerdictPass}
+	m := managerWithAssessor(f, srv.URL, a)
+	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
+		t.Fatalf("Upgrade: %v", err)
+	}
+	if f.restored || !reflect.DeepEqual(f.switches, []string{"/nix/store/new"}) {
+		t.Errorf("Pass must keep the upgrade (switches=%v restored=%v)", f.switches, f.restored)
+	}
+}
+
+// The gate degrades safely: a baseline-capture failure falls through to the floor-only
+// gate (Assess is never consulted) and the upgrade is kept — S1 never blocks an upgrade
+// because its own telemetry failed.
+func TestUpgradeReadinessBaselineFailureDegrades(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	a := &fakeAssessor{verdict: VerdictRollback, baselineErr: errors.New("HA API down")}
+	m := managerWithAssessor(f, srv.URL, a)
+	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
+		t.Fatalf("baseline failure must degrade to floor-only, got error: %v", err)
+	}
+	if a.assessCalls != 0 {
+		t.Errorf("Assess consulted %d times after a baseline failure, want 0", a.assessCalls)
+	}
+	if f.restored {
+		t.Error("degraded gate must not roll back (the floor stood)")
+	}
+}
+
+// An assess failure also degrades to keep (never auto-rollback on our own signal
+// breaking), even when the canned verdict would have been Rollback.
+func TestUpgradeReadinessAssessFailureDegrades(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	a := &fakeAssessor{verdict: VerdictRollback, assessErr: errors.New("settle timed out")}
+	m := managerWithAssessor(f, srv.URL, a)
+	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
+		t.Fatalf("assess failure must degrade to keep, got error: %v", err)
+	}
+	if f.restored {
+		t.Error("assess failure must not roll back")
+	}
+}
+
+// UpgradePayload consults the same gate.
+func TestUpgradePayloadReadinessRollback(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	a := &fakeAssessor{verdict: VerdictRollback}
+	m := managerWithAssessor(f, srv.URL, a)
+	if _, err := m.UpgradePayload(context.Background(), haSpec, "img:old", "img:new"); err == nil {
+		t.Fatal("expected a rollback error from the readiness gate")
+	}
+	if a.assessCalls != 1 {
+		t.Errorf("assess calls = %d, want 1", a.assessCalls)
+	}
+	if !f.restored {
+		t.Error("payload readiness rollback must restore data")
+	}
+}
+
 // Under promoter coordination, a healthy upgrade brackets the swap with pause→resume
 // and re-raises the promoter target (payload + VIP) instead of a bare payload start.
 func TestUpgradePromoterSuccessSequence(t *testing.T) {
