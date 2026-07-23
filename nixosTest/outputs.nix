@@ -30,6 +30,15 @@ let
   # migration (v52 unit_class) through the pipeline, its data intact (FableReport C7).
   haUpgrade = import ./ha-upgrade.nix { inherit pkgs; guestModule = haUpgradeGuestModule; };
 
+  # V3.2d: the forced-failure half — a real regressed migration (briard_canary) trips
+  # the S1 health-gate (entrygate-eval judges HA's real config-entry states) and the
+  # {code + data} rollback restores HA to `from` with its recorder history intact.
+  entrygateEval = pkgs.callPackage ./entrygate-eval-pkg.nix { };
+  haUpgradeRollback = import ./ha-upgrade-rollback.nix {
+    inherit pkgs entrygateEval;
+    guestModule = haUpgradeGuestModule;
+  };
+
   # The agent boots the real guest disk under nested QEMU and drives bring-up /
   # managed upgrade. Heavy (nested VM + a multi-GB guest disk). The disk also bakes a
   # second, distinct-but-good generation (`.v1System`, via stageSystemModule) as a
@@ -119,6 +128,7 @@ in
       ha-payload = haPayload;
       ha-failover = haFailover;
       ha-upgrade = haUpgrade; # V3.2b: real recorder schema migration through the upgrade
+      ha-upgrade-rollback = haUpgradeRollback; # V3.2d: real regression trips the gate → {code+data} rollback
     };
 
     # Agent-in-the-loop (DESIGN §9.3): the agent drives a real guest under *nested*
