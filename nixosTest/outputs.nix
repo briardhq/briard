@@ -39,6 +39,14 @@ let
     guestModule = haUpgradeGuestModule;
   };
 
+  # V3.3: off-site encrypted `.storage` backup — the sacred config sealed client-side
+  # (age) to an off-box target and restored byte-faithfully (the cheap DR half, §7.6).
+  briardBackup = pkgs.callPackage ./briard-backup-pkg.nix { };
+  haBackup = import ./ha-backup.nix {
+    inherit pkgs briardBackup;
+    guestModule = haGuestModule;
+  };
+
   # The agent boots the real guest disk under nested QEMU and drives bring-up /
   # managed upgrade. Heavy (nested VM + a multi-GB guest disk). The disk also bakes a
   # second, distinct-but-good generation (`.v1System`, via stageSystemModule) as a
@@ -129,6 +137,7 @@ in
       ha-failover = haFailover;
       ha-upgrade = haUpgrade; # V3.2b: real recorder schema migration through the upgrade
       ha-upgrade-rollback = haUpgradeRollback; # V3.2d: real regression trips the gate → {code+data} rollback
+      ha-backup = haBackup; # V3.3: off-site encrypted .storage backup + restore
     };
 
     # Agent-in-the-loop (DESIGN §9.3): the agent drives a real guest under *nested*

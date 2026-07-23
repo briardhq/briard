@@ -18,6 +18,7 @@ import (
 
 	"briard.io/agent/drbd"
 	"briard.io/shared/api"
+	"briard.io/shared/backup"
 	"briard.io/shared/model"
 	"briard.io/shared/telemetry"
 )
@@ -108,6 +109,8 @@ const (
 	verbHello         = "hello"          // protocol handshake: version + capabilities (B.8)
 	verbCertWrite     = "cert.write"     // write a renewed cert/key to the DRBD volume (V1.6b)
 	verbResources     = "sys.resources"  // read appliance resource telemetry (V1.7b, soak trends)
+	verbBackupSave    = "backup.save"    // tar+age-encrypt .storage/config to an off-site path (V3.3)
+	verbBackupRestore = "backup.restore" // age-decrypt+extract a backup into the data dir (V3.3)
 )
 
 // guestCapabilities is the verb set the guest advertises in its handshake -- the honest
@@ -122,6 +125,7 @@ var guestCapabilities = []string{
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
 	verbResources,
+	verbBackupSave, verbBackupRestore,
 }
 
 const (
@@ -188,6 +192,27 @@ type payloadPinRequest struct {
 type certWriteRequest struct {
 	Cert string `json:"cert"`
 	Key  string `json:"key"`
+}
+
+// backupSaveRequest seals the home's sacred config to an off-site path (backup.save,
+// V3.3). Base is the payload's data-dir mount (== /config in the container); Includes are
+// paths under it (".storage", "configuration.yaml", …); Recipient is the household's age
+// public key (seal only — the private key never reaches the guest); Dest is where the
+// encrypted blob lands (a mounted off-site target).
+type backupSaveRequest struct {
+	Base      string   `json:"base"`
+	Includes  []string `json:"includes"`
+	Recipient string   `json:"recipient"`
+	Dest      string   `json:"dest"`
+}
+
+// backupRestoreRequest decrypts a backup blob and extracts it into the data dir
+// (backup.restore, V3.3). Identity is the household's age private key (restore only, a
+// rare recovery op; the blob at rest stays encrypted).
+type backupRestoreRequest struct {
+	Base     string `json:"base"`
+	Src      string `json:"src"`
+	Identity string `json:"identity"`
 }
 
 // gcRequest prunes old snapshots: keep the newest Keep matching Dir/Prefix* (data.gc).
@@ -391,6 +416,49 @@ func dispatch(x Executor) dispatchFunc {
 			// Flush so the cert replicates before a failover relies on it (as payload.pin).
 			_, err := x.Run(ctx, "sync", "-f", tlsCertPath)
 			return nil, err
+		case verbBackupSave:
+			var req backupSaveRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			// Direct file I/O (not via Executor): the archive/encrypt is Go-level work over
+			// the mounted volume, like the shared/backup unit tests. Bulk never crosses the
+			// control channel — the guest seals + writes the blob locally (data.snapshot idiom).
+			recip, err := backup.ParseRecipient(req.Recipient)
+			if err != nil {
+				return nil, err
+			}
+			if err := os.MkdirAll(filepath.Dir(req.Dest), 0o755); err != nil {
+				return nil, err
+			}
+			f, err := os.Create(req.Dest)
+			if err != nil {
+				return nil, err
+			}
+			if err := backup.Save(req.Base, req.Includes, recip, f); err != nil {
+				f.Close()
+				return nil, err
+			}
+			if err := f.Close(); err != nil {
+				return nil, err
+			}
+			_, err = x.Run(ctx, "sync", "-f", req.Dest) // durability: the blob is the off-site copy
+			return nil, err
+		case verbBackupRestore:
+			var req backupRestoreRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			id, err := backup.ParseIdentity(req.Identity)
+			if err != nil {
+				return nil, err
+			}
+			f, err := os.Open(req.Src)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			return nil, backup.Load(f, id, req.Base)
 		case verbPayloadStart:
 			req, err := unitReq(payload)
 			if err != nil {
@@ -922,6 +990,19 @@ func (g *Client) Resources(ctx context.Context, unit, dataDir string) (telemetry
 // synced, so a failover serves the same cert.
 func (g *Client) WriteCert(ctx context.Context, cert, key string) error {
 	return g.c.call(ctx, verbCertWrite, certWriteRequest{Cert: cert, Key: key}, nil)
+}
+
+// BackupSave has the guest seal the home's sacred config (base/includes) to an
+// encrypted blob at dest, using the household's age public recipient (V3.3). The guest
+// does the tar+encrypt locally and writes the blob itself — no bulk over the channel.
+func (g *Client) BackupSave(ctx context.Context, base string, includes []string, recipient, dest string) error {
+	return g.c.call(ctx, verbBackupSave, backupSaveRequest{Base: base, Includes: includes, Recipient: recipient, Dest: dest}, nil)
+}
+
+// BackupRestore has the guest decrypt the blob at src with the household identity and
+// extract it into base (V3.3). A recovery op; the caller supplies the private key.
+func (g *Client) BackupRestore(ctx context.Context, base, src, identity string) error {
+	return g.c.call(ctx, verbBackupRestore, backupRestoreRequest{Base: base, Src: src, Identity: identity}, nil)
 }
 
 // GCSnapshots prunes old pre-upgrade snapshots under dir matching prefix*, keeping the

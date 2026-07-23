@@ -7,7 +7,7 @@ buildGoModule {
   pname = "entrygate-eval";
   version = "0.0.0";
   src = ../.;
-  vendorHash = "sha256-AzVehIUKtPmriWGvuRxlcXBoL/oV2cOBlINsa34+kpM=";
+  vendorHash = "sha256-SsBD5njFPafXWpR34Qx02gCzMp/LihFhWT6VB7Vi5FA=";
   subPackages = [ "agent/guest/entrygate/cmd/entrygate-eval" ];
   meta.description = "Briard S1 health-gate verdict CLI (V3.2d nixosTest)";
 }

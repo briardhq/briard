@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"briard.io/agent/drbd"
 	"briard.io/shared/api"
+	"briard.io/shared/backup"
 )
 
 // fakeExec records writes/runs and returns canned output; stands in for the guest.
@@ -799,5 +801,55 @@ func TestBringUpGuestOverUnixSocket(t *testing.T) {
 	}
 	if f.files["/etc/drbd.d/r0.res"] == "" {
 		t.Error("bring-up wrote no .res over the socket")
+	}
+}
+
+// TestBackupSaveRestore drives the backup.save + backup.restore verbs end-to-end over
+// the control channel: seal a .storage tree to an encrypted blob, wipe it, restore, and
+// assert the config returns (the guest does the tar/age work locally; only the small
+// verb crosses the pipe).
+func TestBackupSaveRestore(t *testing.T) {
+	g := dial(t, &fakeExec{}) // fake Run for the `sync` flush; backup does real file I/O
+
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, ".storage"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const sentinel = `{"entries":["briard_canary"]}`
+	if err := os.WriteFile(filepath.Join(base, ".storage/core.config_entries"), []byte(sentinel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	key, err := backup.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "home.age")
+
+	ctx := context.Background()
+	if err := g.BackupSave(ctx, base, []string{".storage"}, key.Recipient, dest); err != nil {
+		t.Fatalf("BackupSave: %v", err)
+	}
+	blob, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("backup blob not written: %v", err)
+	}
+	if strings.Contains(string(blob), "briard_canary") {
+		t.Fatal("plaintext leaked into the backup blob")
+	}
+
+	// Wipe the config, then restore from the blob.
+	if err := os.RemoveAll(filepath.Join(base, ".storage")); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.BackupRestore(ctx, base, dest, key.Identity); err != nil {
+		t.Fatalf("BackupRestore: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(base, ".storage/core.config_entries"))
+	if err != nil {
+		t.Fatalf("config not restored: %v", err)
+	}
+	if string(got) != sentinel {
+		t.Errorf("restored config = %q, want %q", got, sentinel)
 	}
 }

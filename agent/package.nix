@@ -16,7 +16,7 @@ buildGoModule {
   pname = "briard-agent" + (if tags == [ ] then "" else "-" + builtins.concatStringsSep "-" tags);
   version = "0.0.0";
   src = ../.;
-  vendorHash = "sha256-AzVehIUKtPmriWGvuRxlcXBoL/oV2cOBlINsa34+kpM=";
+  vendorHash = "sha256-SsBD5njFPafXWpR34Qx02gCzMp/LihFhWT6VB7Vi5FA=";
   subPackages = [ "agent/cmd/agent" ];
   inherit tags;
   meta.description = "Briard host/guest agent";
