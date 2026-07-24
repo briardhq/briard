@@ -185,6 +185,10 @@ const (
 	//                        CSR (the private key stays home — [[cloud-issues-certs-not-node]]) and
 	//                        uploads the CSR on its next report (ReportRequest.CSR). The cloud signs
 	//                        it (DNS-01) and returns the cert via DirectiveCert (V2.2b, 3-leg).
+	DirectiveAgentUpdate = "agent-update" // Payload = a JSON AgentUpdate; the node fetches the signed
+	//                        host-agent binary, verifies it against its release keyring, and — only on
+	//                        a valid signature — stages+arms it for the V3.4b Type=notify trial. A
+	//                        bad/absent signature is refused, current kept (V3.4c, self-update).
 )
 
 // CertBundle is a renewed cert the controller pushes down (JSON-encoded into a DirectiveCert's
@@ -195,6 +199,19 @@ const (
 type CertBundle struct {
 	Name string `json:"name"`
 	Cert string `json:"cert"` // full chain PEM
+}
+
+// AgentUpdate is the payload of a DirectiveAgentUpdate (V3.4c): a signed host-agent binary the
+// cloud offers a node for self-update. The node fetches URL, verifies the detached signature
+// Sig against its release keyring (Ed25519), and stages+arms it for the V3.4b Type=notify trial
+// ONLY on a valid signature — a bad or absent signature is refused and the running binary is
+// kept ([[cloud-issues-certs-not-node]]'s sibling principle: the node validates, never trusts
+// the transport). Version is the offered release, echoed in NodeStatus.AgentVersion once it
+// commits, so the cloud can tell a canary converged before it offers the fleet.
+type AgentUpdate struct {
+	Version string `json:"version"` // the offered release id (idempotency + convergence signal)
+	URL     string `json:"url"`     // where to fetch the raw binary artifact
+	Sig     string `json:"sig"`     // base64 detached Ed25519 signature over the exact artifact bytes
 }
 
 // The north-bound control seam (V1.1d). A node POSTs its status up and gets any
