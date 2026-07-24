@@ -1,4 +1,4 @@
-# TEST-ONLY build of the V3.4b self-update trial stub (nixosTest/selfupdate-stub/main.go),
+# TEST-ONLY build of the V3.4b self-update trial stub (nixosTest/briard-selfupdate-stub/main.go),
 # used by agent-selfupdate.nix to exercise the frozen commit/revert pivot hermetically —
 # NOT part of the shipped agent (agent/package.nix builds only the product binary).
 #
@@ -10,6 +10,6 @@ buildGoModule {
   version = "0.0.0";
   src = ../.;
   vendorHash = "sha256-SsBD5njFPafXWpR34Qx02gCzMp/LihFhWT6VB7Vi5FA=";
-  subPackages = [ "nixosTest/selfupdate-stub" ];
+  subPackages = [ "nixosTest/briard-selfupdate-stub" ];
   meta.description = "Test stand-in agent for the V3.4b self-update pivot proof";
 }

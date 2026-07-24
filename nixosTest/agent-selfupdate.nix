@@ -2,7 +2,7 @@
 # mechanism gated purely by systemd `Type=notify` (DESIGN §8.8). This test proves the
 # mechanism itself, hermetically (a single VM, NO nested guest): it installs the frozen
 # briard-agent.service + the two dumb wrapper scripts, then drives stand-in trial binaries
-# (nixosTest/selfupdate-stub) through it and asserts the commit-or-revert outcome.
+# (nixosTest/briard-selfupdate-stub) through it and asserts the commit-or-revert outcome.
 #
 # The layout is flat — two on-disk binaries + ephemeral tmpfs decision flags:
 #   /var/lib/briard/briard-agent        committed binary ExecStart runs (seeded on install)

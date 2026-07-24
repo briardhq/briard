@@ -21,7 +21,7 @@
       lib = nixpkgs.lib;
       # Flatten the tag groups into the full test set, and a helper to turn a group
       # into one buildable aggregate (linkFarm) — building it forces each test to run.
-      allTests = tests.tags.drbd // tests.tags.upgrade // tests.tags.ha // tests.tags.integration // tests.tags.store;
+      allTests = tests.tags.drbd // tests.tags.upgrade // tests.tags.ha // tests.tags.integration // tests.tags.store // tests.tags.selfupdate;
       mkTag = name: group:
         pkgsX.linkFarm "briard-tests-${name}"
           (lib.mapAttrsToList (n: p: { name = n; path = p; }) group);
@@ -185,6 +185,7 @@
       ha = mkTag "ha" tests.tags.ha;
       integration = mkTag "integration" tests.tags.integration;
       store = mkTag "store" tests.tags.store;
+      selfupdate = mkTag "selfupdate" tests.tags.selfupdate; # V3.4b: the frozen self-update pivot
       all = mkTag "all" allTests;
       # Flat `.#tests.<name>` includes debug harnesses (managed-upgrade-probe); `.#all`
       # above deliberately does not, so the nightly never runs them.

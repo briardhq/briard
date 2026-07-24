@@ -61,6 +61,15 @@ let
   agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk; agent = agentPkg; };
   agentReadopt = import ./agent-readopt.nix { inherit pkgs guestDisk; agent = agentPkg; }; # V3.4a: restart transparent to guest
   managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; };
+
+  # V3.4b: the host-agent self-update PIVOT — the frozen, agent-independent commit/revert
+  # mechanism (Type=notify gate). Hermetic (a single VM, no nested guest): the stub stands in
+  # for the trial binary that decides whether to signal READY. Rides `.#all`.
+  selfupdateStub = pkgs.callPackage ./selfupdate-stub.nix { };
+  agentSelfupdate = import ./agent-selfupdate.nix {
+    inherit pkgs;
+    stub = selfupdateStub;
+  };
   convergeSystem = import ./converge-system.nix { inherit pkgs guestDisk; driver = driverPkg; };
 
   # B.30: the maintenance-mode contract suite. Same nested-guest harness (PAUSE_ONLY driver
@@ -155,6 +164,12 @@ in
     # (~one PG-service VM boot), so it rides `.#all` as its own tag.
     store = {
       store = storeBits.test;
+    };
+
+    # V3.4b: the frozen host-agent self-update pivot (Type=notify commit/revert gate).
+    # Hermetic — one VM, no nested guest, so it rides `.#all`.
+    selfupdate = {
+      agent-selfupdate = agentSelfupdate;
     };
 
     # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix
