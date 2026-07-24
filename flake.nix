@@ -209,6 +209,12 @@
         type = "app";
         program = "${tests.migrateStore}/bin/migrate";
       };
+      # `nix run .#provision-tenant <verb> …` — hand-provision a home + its bearer token (V3.5a):
+      # create / mint / revoke / list. Operator tool; no self-serve (§1).
+      apps.x86_64-linux.provision-tenant = {
+        type = "app";
+        program = "${tests.provisionTenant}/bin/tenant";
+      };
       # Build artifacts + the V1.2 demo guest disks (payload v1 pre-staged; a v1 system
       # staged) — consumed by the fleet + lab/scripts demos, reachable by name.
       artifacts = tests.artifacts // {

@@ -216,4 +216,7 @@ in
   # The migration runner, surfaced so flake.nix can expose `nix run .#migrate-store` -- the
   # V2.5d deploy's separate, controlled migration step (decoupled from controller boot).
   migrateStore = storeBits.migrate;
+
+  # The V3.5a hand-provisioning tool, surfaced so flake.nix can expose `nix run .#provision-tenant`.
+  provisionTenant = storeBits.provisionTenant;
 }
