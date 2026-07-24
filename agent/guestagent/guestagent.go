@@ -645,10 +645,14 @@ const deadmanStatePath = "/var/lib/briard-deadman/episode.json"
 // Plain Serve stays for tests (no reboot side effect).
 func ServeDeadman(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
 	node, _ := os.Hostname()
+	// BRIARD_DEADMAN / BRIARD_DEADMAN_JITTER tune the threshold (production calibration + a short
+	// value for the integration test); defaults are the DESIGN §8.8-invariant-safe base + spread.
+	base := durationEnv("BRIARD_DEADMAN", deadman.DefaultDeadman)
+	jitter := durationEnv("BRIARD_DEADMAN_JITTER", deadman.DefaultJitter)
 	mon := &deadman.Monitor{
 		Node:   node,
-		Base:   deadman.DefaultDeadman,
-		Window: deadman.DefaultJitter,
+		Base:   base,
+		Window: jitter,
 		Quorum: func(ctx context.Context) (int, int, error) {
 			out, err := x.Run(ctx, "drbdsetup", "status", "--json")
 			if err != nil {
@@ -692,6 +696,14 @@ const reactorBeforeOverride = "/run/systemd/system/drbd-services@r0.target.d/rea
 const vipEnvPath = "/run/briard/vip.env"
 
 func resPath(resource string) string { return filepath.Join("/etc/drbd.d", resource+".res") }
+
+// durationEnv reads a time.Duration from env key k, or returns def when unset/unparseable.
+func durationEnv(k string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(os.Getenv(k)); err == nil && d > 0 {
+		return d
+	}
+	return def
+}
 
 // gcSnapshots deletes all but the newest Keep snapshots matching Dir/Prefix* -- the
 // retention bound for accumulating pre-upgrade data snapshots (V1.2b). Names are
