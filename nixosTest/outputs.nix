@@ -129,6 +129,9 @@ let
   # V2.0k: the cloud store's real-PG test + schema-drift gate, and the shared
   # regen-schema mechanism (also surfaced as the `nix run .#regen-schema` app).
   storeBits = import ./store.nix { inherit pkgs; };
+
+  # V3.6a de-risk: the relocatable qemu bundle (runs on a host with no /nix/store) + its proof.
+  qemuBundle = import ./qemu-bundle.nix { inherit pkgs; };
 in
 {
   # The hermetic mechanism tests, grouped into tags. flake.nix turns each group into
@@ -189,6 +192,12 @@ in
       agent-selfupdate = agentSelfupdate;
     };
 
+    # V3.6a: the free-local install path. qemu-bundle proves the relocatable qemu bundle runs
+    # with /nix/store masked (the stock-host condition). Hermetic — one VM, rides `.#all`.
+    install = {
+      qemu-bundle = qemuBundle.test;
+    };
+
     # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix
     # merges this into the flat `.#tests.*` only). Run by hand in a repro loop.
     debug = {
@@ -205,6 +214,7 @@ in
     guest-disk = guestDisk;
     agent = agentPkg;
     driver = driverPkg;
+    qemu-bundle = qemuBundle.bundle; # V3.6a: the relocatable qemu the free-local installer ships
   };
 
   # The regen-schema mechanism, surfaced so flake.nix can expose `nix run .#regen-schema`.
