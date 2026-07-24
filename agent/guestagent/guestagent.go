@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"briard.io/agent/drbd"
+	"briard.io/agent/guestagent/deadman"
 	"briard.io/shared/api"
 	"briard.io/shared/backup"
 	"briard.io/shared/model"
@@ -628,6 +629,54 @@ func dispatch(x Executor) dispatchFunc {
 // Serve runs the guest dispatch loop over conn until it closes or ctx is done.
 func Serve(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
 	return serve(ctx, conn, dispatch(x))
+}
+
+// deadmanStatePath holds the deadman's backoff episode — a NODE-LOCAL path (a sibling of the
+// DRBD mount at /var/lib/briard, NOT on the replicated volume), so it survives a reboot without
+// being shared/overwritten across nodes (V3.4d).
+const deadmanStatePath = "/var/lib/briard-deadman/episode.json"
+
+// ServeDeadman is the production guest entry (runGuest): it serves the dispatch loop AND runs the
+// host-agent deadman (DESIGN §8.7, V3.4d) alongside it. Every served request refreshes the
+// deadman's last-seen-agent stamp; a background Monitor reboots the guest — gracefully, and only
+// when the cluster keeps quorum without this node — if the host agent goes silent past
+// T_deadman. The Monitor lives for this agent lifetime (the process blocks in serve waiting for
+// the host, so it keeps evaluating); Contact resets per lifetime, backoff persists via FileState.
+// Plain Serve stays for tests (no reboot side effect).
+func ServeDeadman(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
+	node, _ := os.Hostname()
+	mon := &deadman.Monitor{
+		Node:   node,
+		Base:   deadman.DefaultDeadman,
+		Window: deadman.DefaultJitter,
+		Quorum: func(ctx context.Context) (int, int, error) {
+			out, err := x.Run(ctx, "drbdsetup", "status", "--json")
+			if err != nil {
+				return 0, 0, err
+			}
+			return drbd.PeerCounts(out)
+		},
+		// GRACEFUL reboot: the promoter chain tears down in order and `drbdadm secondary`
+		// demotes cleanly, so the reboot IS the failover trigger (DESIGN §8.7) — never `reboot -f`.
+		Reboot: func(ctx context.Context) error {
+			out, err := x.Run(ctx, "systemctl", "reboot")
+			if err != nil {
+				return fmt.Errorf("systemctl reboot: %w: %s", err, bytes.TrimSpace(out))
+			}
+			return nil
+		},
+		Alert: func(msg string) { fmt.Fprintln(os.Stderr, "briard-deadman:", msg) }, // B.34: real owner delivery
+		Logf:  func(f string, a ...any) { fmt.Fprintf(os.Stderr, "briard-deadman: "+f+"\n", a...) },
+		State: deadman.FileState{Path: deadmanStatePath},
+	}
+	go mon.Run(ctx)
+
+	d := dispatch(x)
+	hooked := func(ctx context.Context, verb string, payload json.RawMessage) (any, error) {
+		mon.Contact() // the host agent just talked to us — reset the deadman
+		return d(ctx, verb, payload)
+	}
+	return serve(ctx, conn, hooked)
 }
 
 const reactorPath = "/etc/drbd-reactor.d/briard.toml"

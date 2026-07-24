@@ -51,5 +51,7 @@ func runGuest(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
-	return guestagent.Serve(ctx, conn, guestagent.NewOSExecutor())
+	// ServeDeadman runs the host-agent deadman (V3.4d) alongside the dispatch loop: it reboots
+	// the guest if the host agent goes silent past T_deadman (quorum-gated, graceful reboot).
+	return guestagent.ServeDeadman(ctx, conn, guestagent.NewOSExecutor())
 }
