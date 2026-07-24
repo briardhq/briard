@@ -1,5 +1,6 @@
 # Per-commit gate: fast. Go decision-logic + architecture invariants (AGENTS §4/§10),
-# plus a parse-only *.nix syntax check. It deliberately does NOT run
+# a docs lint (§-refs resolve, doc links exist, closed epochs stay closed), plus a
+# parse-only *.nix syntax check. It deliberately does NOT run
 # `nix flake check --no-build`: --no-build skips the VM *builds* but still evaluates
 # the full NixOS module system for every nixosTest cluster in one process (multi-GB
 # eval -- it grew past the hosted runner's memory and OOM'd it). Semantic flake
@@ -40,3 +41,11 @@ jobs:
       # nightly workflow; here we only guard against a broken/unparseable .nix.
       - name: Nix syntax check (parse only)
         run: git ls-files '*.nix' | xargs -P4 -n1 nix-instantiate --parse >/dev/null
+
+      # Docs lint (seconds): § references resolve to real headings, doc links exist, and
+      # closed epoch docs hold no open "- [ ]" items. Runs here per-push (moved off the
+      # nightly) so doc drift surfaces at push time with author context instead of a day
+      # later -- and can never abort the nightly VM suite. Reuses the nix develop shell,
+      # so it's near-free (~1s).
+      - name: Docs lint (references + closed epochs)
+        run: nix develop --command go run ./lab/docslint
