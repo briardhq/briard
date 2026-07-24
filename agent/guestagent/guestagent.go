@@ -631,30 +631,72 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
 	return serve(ctx, conn, dispatch(x))
 }
 
-// deadmanStatePath holds the deadman's backoff episode — a NODE-LOCAL path (a sibling of the
-// DRBD mount at /var/lib/briard, NOT on the replicated volume), so it survives a reboot without
-// being shared/overwritten across nodes (V3.4d).
+// ContactStampPath is the last-seen-host-agent stamp: the guest agent bumps its mtime on every
+// served request, and the SEPARATE briard-deadman process (RunDeadman) reads that mtime to tell
+// how long the host has been silent. It lives on tmpfs (/run) so it re-baselines cleanly each
+// boot — the deadman disarms until the host talks once (StampMtime → zero → not armed). It is a
+// stamp file, NOT in-process state, precisely because the per-connection guest agent crash-loops
+// while the host is down (the reopened virtio-serial port EOFs), which would reset any in-process
+// timer before it could fire.
+const ContactStampPath = "/run/briard/.host-contact"
+
+// ServeStamped serves the dispatch loop and bumps the contact stamp on every request (the
+// production runGuest entry). The deadman itself runs in its own process (RunDeadman) — decoupled
+// from this connection lifecycle, so a crash-looping agent can't reset it. Plain Serve stays for
+// tests (no stamp side effect).
+func ServeStamped(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
+	d := dispatch(x)
+	hooked := func(ctx context.Context, verb string, payload json.RawMessage) (any, error) {
+		touchStamp(ContactStampPath) // the host agent just talked to us — freshen the deadman's stamp
+		return d(ctx, verb, payload)
+	}
+	return serve(ctx, conn, hooked)
+}
+
+// touchStamp bumps path's mtime to now (creating it, and its dir, if absent). Best-effort: a
+// failure just means the deadman sees a slightly staler stamp, never a crash.
+func touchStamp(path string) {
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil {
+		_ = os.MkdirAll(filepath.Dir(path), 0o755)
+		if f, e := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644); e == nil {
+			f.Close()
+		}
+		_ = os.Chtimes(path, now, now)
+	}
+}
+
+// StampMtime returns the contact stamp's mtime, or the zero time when it doesn't exist yet (no
+// host contact this boot → the deadman treats that as "not armed").
+func StampMtime(path string) time.Time {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
+}
+
+// deadmanStatePath holds the deadman's backoff episode — a NODE-LOCAL path (a sibling of the DRBD
+// mount at /var/lib/briard, NOT on the replicated volume), so it survives a reboot without being
+// shared/overwritten across nodes (V3.4d).
 const deadmanStatePath = "/var/lib/briard-deadman/episode.json"
 
-// ServeDeadman is the production guest entry (runGuest): it serves the dispatch loop AND runs the
-// host-agent deadman (DESIGN §8.7, V3.4d) alongside it. Every served request refreshes the
-// deadman's last-seen-agent stamp; a background Monitor reboots the guest — gracefully, and only
-// when the cluster keeps quorum without this node — if the host agent goes silent past
-// T_deadman. The Monitor lives for this agent lifetime (the process blocks in serve waiting for
-// the host, so it keeps evaluating); Contact resets per lifetime, backoff persists via FileState.
-// Plain Serve stays for tests (no reboot side effect).
-func ServeDeadman(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
+// RunDeadman runs the host-agent deadman as its OWN long-running process — the briard-deadman
+// guest service (DESIGN §8.7, V3.4d). It watches the contact stamp ServeStamped bumps and, once
+// the host agent has been silent past T_deadman, reboots the guest — gracefully (so the promoter
+// teardown demotes cleanly and the reboot IS the failover trigger), and ONLY when the cluster
+// keeps quorum without this node (a lone node holds, never self-outages). It is a separate
+// process from the guest agent precisely so a crash-looping agent (while the host is down) can't
+// reset the timer. BRIARD_DEADMAN[/_JITTER/_TICK] tune the threshold.
+func RunDeadman(ctx context.Context) error {
 	node, _ := os.Hostname()
-	// BRIARD_DEADMAN / BRIARD_DEADMAN_JITTER tune the threshold (production calibration + a short
-	// value for the integration test); defaults are the DESIGN §8.8-invariant-safe base + spread.
-	base := durationEnv("BRIARD_DEADMAN", deadman.DefaultDeadman)
-	jitter := durationEnv("BRIARD_DEADMAN_JITTER", deadman.DefaultJitter)
+	x := NewOSExecutor()
 	mon := &deadman.Monitor{
-		Node:   node,
-		Base:   base,
-		Window: jitter,
-		Tick:   durationEnv("BRIARD_DEADMAN_TICK", 0), // 0 -> Monitor default (15s); the test shortens it
-
+		Node:        node,
+		Base:        durationEnv("BRIARD_DEADMAN", deadman.DefaultDeadman),
+		Window:      durationEnv("BRIARD_DEADMAN_JITTER", deadman.DefaultJitter),
+		Tick:        durationEnv("BRIARD_DEADMAN_TICK", 0),
+		LastContact: func() time.Time { return StampMtime(ContactStampPath) },
 		Quorum: func(ctx context.Context) (int, int, error) {
 			out, err := x.Run(ctx, "drbdsetup", "status", "--json")
 			if err != nil {
@@ -662,10 +704,8 @@ func ServeDeadman(ctx context.Context, conn io.ReadWriteCloser, x Executor) erro
 			}
 			return drbd.PeerCounts(out)
 		},
-		// GRACEFUL reboot: the promoter chain tears down in order and `drbdadm secondary`
-		// demotes cleanly, so the reboot IS the failover trigger (DESIGN §8.7) — never `reboot -f`.
 		Reboot: func(ctx context.Context) error {
-			out, err := x.Run(ctx, "systemctl", "reboot")
+			out, err := x.Run(ctx, "systemctl", "reboot") // GRACEFUL — never `reboot -f`
 			if err != nil {
 				return fmt.Errorf("systemctl reboot: %w: %s", err, bytes.TrimSpace(out))
 			}
@@ -675,14 +715,7 @@ func ServeDeadman(ctx context.Context, conn io.ReadWriteCloser, x Executor) erro
 		Logf:  func(f string, a ...any) { fmt.Fprintf(os.Stderr, "briard-deadman: "+f+"\n", a...) },
 		State: deadman.FileState{Path: deadmanStatePath},
 	}
-	go mon.Run(ctx)
-
-	d := dispatch(x)
-	hooked := func(ctx context.Context, verb string, payload json.RawMessage) (any, error) {
-		mon.Contact() // the host agent just talked to us — reset the deadman
-		return d(ctx, verb, payload)
-	}
-	return serve(ctx, conn, hooked)
+	return mon.Run(ctx)
 }
 
 const reactorPath = "/etc/drbd-reactor.d/briard.toml"

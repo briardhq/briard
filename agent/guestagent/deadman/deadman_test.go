@@ -165,6 +165,28 @@ func TestMonitorRecoversOnContact(t *testing.T) {
 	}
 }
 
+// LastContact (the stamp-based source) arms only after the first contact: a zero time (no host
+// contact yet this boot) → never fires, however long we've been ticking, so a slow bring-up can't
+// trip it; once contact lands, staleness past T_deadman fires (quorum-safe here).
+func TestMonitorLastContactArmsOnFirstContact(t *testing.T) {
+	h := newHarness()
+	h.peers, h.connected = 2, 2
+	var stamp time.Time // zero = not yet contacted
+	h.mon.LastContact = func() time.Time { return stamp }
+
+	h.advance(time.Hour) // ages pass with no contact...
+	if _, degraded := h.tick(Episode{}, false); h.reboots != 0 || degraded {
+		t.Fatalf("fired before the first-ever contact (reboots=%d degraded=%v) — must stay disarmed", h.reboots, degraded)
+	}
+
+	// First contact lands, then goes stale past T_deadman → now it fires.
+	stamp = h.now
+	h.advance(DefaultDeadman + time.Minute)
+	if _, _ = h.tick(Episode{}, false); h.reboots != 1 {
+		t.Errorf("did not fire after contact went stale (reboots=%d)", h.reboots)
+	}
+}
+
 // FileState round-trips the episode (the cross-reboot backoff persistence).
 func TestFileStateRoundTrip(t *testing.T) {
 	fs := FileState{Path: filepath.Join(t.TempDir(), "sub", "episode.json")}

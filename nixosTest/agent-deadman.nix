@@ -83,17 +83,10 @@ pkgs.testers.runNixOSTest {
     # no host contact, fires — and, being a lone (quorum-critical) node, must HOLD, not reboot.
     host.succeed("systemctl stop briard-agent")
 
-    # DIAGNOSTIC: let the deadman fire, then dump the guest serial so we can see what the in-guest
-    # agent + Monitor are doing (restart-looping? firing? log forwarded?).
-    host.sleep(30)
-    print("=== guest serial (last 80 lines) ===")
-    print(host.succeed("tail -80 /tmp/guest-serial.log"))
-    print("=== briard-guest-agent restart count in serial ===")
-    print(host.succeed("grep -c 'briard-guest-agent' /tmp/guest-serial.log || true"))
-
-    # Give the deadman ample time to fire and evaluate (T_deadman ~8s + a couple of ticks).
+    # The separate briard-deadman guest service (decoupled from the crash-looping guest agent) sees
+    # the contact stamp go stale past T_deadman (~8s) and evaluates.
     host.wait_until_succeeds(
-        "grep -q 'briard-deadman' /tmp/guest-serial.log", timeout=60
+        "grep -q 'briard-deadman' /tmp/guest-serial.log", timeout=90
     )
     # It must have chosen to HOLD (quorum-critical), never reboot.
     host.succeed("grep -q 'degraded, holding' /tmp/guest-serial.log")

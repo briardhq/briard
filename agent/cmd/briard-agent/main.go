@@ -23,6 +23,7 @@ import (
 
 func main() {
 	guest := flag.Bool("guest", false, "run as the in-guest control agent (serve the host channel)")
+	deadman := flag.Bool("deadman", false, "run as the in-guest host-agent deadman (V3.4d)")
 	flag.Parse()
 
 	// SIGTERM/SIGINT cancels the context: the guest agent's serve loop returns and
@@ -30,6 +31,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	if *deadman {
+		// The host-agent deadman runs as its OWN guest service (briard-deadman), decoupled from
+		// the per-connection guest agent (which crash-loops while the host is down) — DESIGN §8.7.
+		if err := guestagent.RunDeadman(ctx); err != nil {
+			log.Fatalf("deadman: %v", err)
+		}
+		return
+	}
 	if *guest {
 		if err := runGuest(ctx); err != nil {
 			log.Fatalf("guest agent: %v", err)
@@ -51,7 +60,7 @@ func runGuest(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
-	// ServeDeadman runs the host-agent deadman (V3.4d) alongside the dispatch loop: it reboots
-	// the guest if the host agent goes silent past T_deadman (quorum-gated, graceful reboot).
-	return guestagent.ServeDeadman(ctx, conn, guestagent.NewOSExecutor())
+	// ServeStamped bumps the deadman's contact stamp on each request; the deadman itself runs in
+	// its own process (briard-deadman → RunDeadman), decoupled from this connection lifecycle.
+	return guestagent.ServeStamped(ctx, conn, guestagent.NewOSExecutor())
 }

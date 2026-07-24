@@ -54,7 +54,10 @@ let
       # drbd.conf includes the .res files the agent drops at runtime into a
       # writable /etc/drbd.d (the framework drbd-* tests bake these via lib.nix).
       environment.etc."drbd.conf".text = ''include "/etc/drbd.d/*.res";'';
-      systemd.tmpfiles.rules = [ "d /etc/drbd.d 0755 root root -" ];
+      systemd.tmpfiles.rules = [
+        "d /etc/drbd.d 0755 root root -"
+        "d /run/briard 0755 root root -" # the deadman contact stamp (V3.4d) + kmsg cursor live here
+      ];
 
       # The in-guest control agent: opens the virtio-serial port and serves the
       # host's bring-up/observe/upgrade verbs. PATH carries the tools those verbs shell
@@ -83,11 +86,31 @@ let
         # is connected, so a reopened port just waits -- no restart flapping. StartLimit
         # off so this critical channel never permanently gives up. (V3.4a)
         startLimitIntervalSec = 0; # [Unit] section: never permanently give up on this channel
-        environment = guestAgentEnv; # V3.4d: e.g. a short BRIARD_DEADMAN for the deadman test
         serviceConfig = {
           ExecStart = "${briardAgent}/bin/briard-agent --guest";
           Restart = "always";
           RestartSec = 1;
+        };
+      };
+
+      # V3.4d: the host-agent deadman as its OWN long-running service — decoupled from the
+      # per-connection guest agent (which crash-loops while the host is down, so an in-process
+      # timer would keep resetting). It watches the contact stamp the guest agent bumps and, once
+      # the host agent is silent past T_deadman, reboots the guest — quorum-gated + graceful
+      # (DESIGN §8.7). guestAgentEnv carries a short BRIARD_DEADMAN for the deadman test.
+      systemd.services.briard-deadman = {
+        description = "Briard host-agent deadman (reboots the guest if the host agent goes silent)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "systemd-tmpfiles-setup.service" ];
+        path = [
+          pkgs.drbd # drbdsetup, for the quorum gate
+          pkgs.systemd # systemctl reboot
+        ];
+        environment = guestAgentEnv;
+        serviceConfig = {
+          ExecStart = "${briardAgent}/bin/briard-agent --deadman";
+          Restart = "always";
+          RestartSec = 2;
         };
       };
     };

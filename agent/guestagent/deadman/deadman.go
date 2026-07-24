@@ -48,6 +48,13 @@ type Monitor struct {
 	Logf   func(string, ...any)                                  // operational log
 	State  StateStore                                            // persisted backoff across a reboot
 
+	// LastContact, when set, is the source of truth for the last host-agent contact — a stamp file
+	// the (per-connection, crash-loop-prone) guest agent touches on each request, read by this
+	// SEPARATE long-running deadman process. It returns the zero time before the first-ever contact
+	// (still booting / bringing up) → the deadman stays disarmed until the host has talked once, so a
+	// slow bring-up can't trip it. When nil, the in-process Contact() stamp is used (unit tests).
+	LastContact func() time.Time
+
 	mu          sync.Mutex
 	lastContact time.Time
 }
@@ -79,6 +86,13 @@ func (m *Monitor) alert(msg string) {
 }
 
 func (m *Monitor) sinceContact(now time.Time) time.Duration {
+	if m.LastContact != nil {
+		lc := m.LastContact()
+		if lc.IsZero() {
+			return 0 // no contact yet this boot → not armed (still bringing up); never fire
+		}
+		return now.Sub(lc)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return now.Sub(m.lastContact)
@@ -88,7 +102,9 @@ func (m *Monitor) sinceContact(now time.Time) time.Duration {
 // start (so a routine bring-up has time to connect before the deadman counts) and loads any
 // persisted backoff episode (so a cross-reboot degraded stretch keeps growing its cadence).
 func (m *Monitor) Run(ctx context.Context) error {
-	m.Contact() // baseline: don't fire before the host has had a chance to connect this lifetime
+	if m.LastContact == nil {
+		m.Contact() // in-process mode: baseline so we don't fire before the host connects this lifetime
+	}
 	ep := Episode{}
 	if m.State != nil {
 		ep = m.State.Load()
