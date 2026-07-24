@@ -17,6 +17,12 @@
 # implicit + timerless: the trigger is single-use, so the next start finds no flag and
 # briard-exec falls back to the committed binary.
 #
+# It also proves the V3.4c signed-fetch path end-to-end (scenarios 5-6): a real
+# agent/selfupdate.Fetcher pulls a signed artifact over HTTP, verifies it against an Ed25519
+# keyring, and stages+arms it for the same pivot — a good signature commits, a tampered/unsigned
+# one is refused with the committed binary kept. Still hermetic (the release host is a local
+# http.FileServer in the stub; no nested guest — the guest-untouched half is V3.4a's proof).
+#
 # Hermetic (one VM, TCG-friendly), so it rides the default `.#all`. Run one:
 #   nix build .#tests.agent-selfupdate -L
 { pkgs, stub }:
@@ -37,6 +43,8 @@ let
   readyV1 = candidate "ready" "v1"; # the initial committed binary
   readyV2 = candidate "ready" "v2"; # a good update
   readyV3 = candidate "ready" "v3"; # a good update used only in the power-loss case
+  readyV4 = candidate "ready" "v4"; # the V3.4c signed artifact fetched over HTTP
+  evilCand = candidate "ready" "evil"; # different bytes, NOT signed by the release key (tamper)
   crashCand = candidate "crash" ""; # exits 1 immediately → start fails → revert
   hangCand = candidate "hang" ""; # blocks without READY → TimeoutStartSec → revert
 
@@ -75,6 +83,7 @@ pkgs.testers.runNixOSTest {
         "d /var/lib/briard 0755 root root -"
         "d /run/briard 0755 root root -"
       ];
+      environment.systemPackages = [ pkgs.curl ]; # V3.4c: probe the release HTTP host is up
 
       # The FROZEN pivot: it does not self-update (changing it is a rare base-install update),
       # so bugs in the volatile agent can't touch the mechanism. Type=notify + ExecStartPost is
@@ -169,6 +178,52 @@ pkgs.testers.runNixOSTest {
     machine.fail("test -e ${trialMarker}")     # no trial marker → no revert code path ran
     print("4) power loss mid-arm ran committed v2, no commit, no revert code")
 
-    print("V3.4b: the frozen Type=notify pivot commits good updates and reverts broken/lost ones")
+    # === 5) V3.4c END-TO-END: a SIGNED artifact fetched over HTTP is verified, staged, trialed
+    #        through the frozen pivot, and committed. The fetch+verify+stage+arm is the REAL
+    #        agent/selfupdate code (not a manual install), driven against a live HTTP release host
+    #        and a real Ed25519 keyring. ===
+    machine.succeed("mkdir -p /srv /etc/briard")
+    # A fresh release keypair; the public half becomes the node's trusted keyring.
+    machine.succeed("${stubExe} keygen /root/release.key /etc/briard/keyring.pem")
+    # Publish the new agent artifact (a ready-v4 launcher) and sign its EXACT served bytes.
+    machine.succeed("cp ${readyV4} /srv/briard-agent")
+    sig = machine.succeed("${stubExe} sign /root/release.key /srv/briard-agent").strip()
+    machine.succeed("systemd-run --unit=release-httpd --collect ${stubExe} serve 127.0.0.1:8099 /srv")
+    machine.wait_until_succeeds("curl -sf http://127.0.0.1:8099/briard-agent -o /dev/null", timeout=30)
+    # The agent fetches → verifies → stages → arms (real selfupdate.Fetcher).
+    machine.succeed(
+        f"${stubExe} fetch http://127.0.0.1:8099/briard-agent '{sig}' /etc/briard/keyring.pem /var/lib/briard /run/briard"
+    )
+    machine.succeed("test -e ${nextBin}")    # verified → staged
+    machine.succeed("test -e ${updateFlag}") # and armed
+    # Trial it through the frozen pivot → commit.
+    machine.succeed("systemctl restart briard-agent.service")
+    machine.wait_for_unit("briard-agent.service")
+    machine.wait_until_succeeds("grep -q ' v4' ${agentBin}", timeout=30)
+    machine.fail("test -e ${nextBin}") # committed (renamed away)
+    assert " v4" in committed(), f"signed fetch did NOT commit, committed={committed()!r}"
+    print("5) signed artifact fetched over HTTP, verified, trialed, committed v4")
+
+    # === 6) V3.4c REFUSE-AND-STAY end-to-end: a TAMPERED artifact (valid-looking but not signed
+    #        by the release key) and an UNSIGNED fetch are both refused — verify fails before any
+    #        disk write, so nothing stages and the committed binary is kept.
+    #        [[verification-assertions-must-fail]] — the refusal must actually fire. ===
+    machine.succeed("cp ${evilCand} /srv/briard-agent-evil")  # different bytes; the v4 sig won't match them
+    machine.fail(
+        f"${stubExe} fetch http://127.0.0.1:8099/briard-agent-evil '{sig}' /etc/briard/keyring.pem /var/lib/briard /run/briard"
+    )
+    machine.fail("test -e ${nextBin}")    # tampered → nothing staged
+    machine.fail("test -e ${updateFlag}") # nothing armed
+    assert " v4" in committed(), f"a refused fetch changed the committed binary, committed={committed()!r}"
+    # An UNSIGNED fetch (empty signature) is refused too. (Single-quoted Python string with a
+    # shell "" empty arg, to avoid an empty single-quote pair the Nix string would read as a close.)
+    machine.fail(
+        '${stubExe} fetch http://127.0.0.1:8099/briard-agent "" /etc/briard/keyring.pem /var/lib/briard /run/briard'
+    )
+    machine.fail("test -e ${nextBin}")
+    assert " v4" in committed(), f"an unsigned fetch changed the committed binary, committed={committed()!r}"
+    print("6) tampered + unsigned artifacts refused over HTTP — committed v4 kept (refuse-and-stay)")
+
+    print("V3.4b/c: the frozen Type=notify pivot commits good updates (incl. signed HTTP fetch) and reverts/refuses broken, lost, or unsigned ones")
   '';
 }
