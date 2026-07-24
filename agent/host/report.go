@@ -73,6 +73,20 @@ type upgrader interface {
 	WriteCert(ctx context.Context, cert, key string) error                     // V1.6b: apply a renewed cert to the vol
 }
 
+// selfUpdater is the slice of the V3.4c host-agent self-update the agent-update directive drives
+// -- narrow so the dispatch is unit-testable without a real binary/systemd. Stage fetches +
+// verifies + arms a signed agent binary (refuse-and-stay on a bad signature: current kept); the
+// host loop then triggers Restart once the outcome is acked, so the V3.4b Type=notify pivot
+// trials it (Armed reports whether a trial is pending). Current is the running agent version, so
+// a re-offer of the same version is an idempotent no-op. nil on a node with no release keyring
+// provisioned -> the directive refuses.
+type selfUpdater interface {
+	Stage(ctx context.Context, u api.AgentUpdate) error
+	Armed() bool
+	Restart(ctx context.Context) error
+	Current() string
+}
+
 // applyDirective acts on a directive from the controller (V1.1d down-channel). The
 // `upgrade` directive (V1.2) drives guest.Manager.UpgradePayload -- health-gated with
 // auto-rollback, pinning the image so a failover mid-window converges. `current` is the
@@ -86,7 +100,7 @@ type upgrader interface {
 // health-gate reverted), or failed (couldn't apply / no clean revert). The caller reports it
 // back so the cloud moves the intent terminal -- the durable answer a post-outage reconcile
 // polls. Re-delivery of an already-applied directive is an idempotent no-op that re-reports done.
-func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, n notify.Notifier, cr *certRequester, logf func(string, ...any)) api.DirectiveOutcome {
+func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, n notify.Notifier, cr *certRequester, su selfUpdater, logf func(string, ...any)) api.DirectiveOutcome {
 	done := api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone}
 	failed := func(detail string) api.DirectiveOutcome {
 		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: detail}
@@ -167,6 +181,34 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			return failed(err.Error())
 		}
 		logf("directive cert applied: renewed cert for %s written to the volume", b.Name)
+		return done
+	case api.DirectiveAgentUpdate:
+		if su == nil || d.Payload == "" {
+			logf("directive kind=agent-update ignored (no self-updater/keyring/payload on this node)")
+			return failed("no self-updater on this node")
+		}
+		var u api.AgentUpdate
+		if err := json.Unmarshal([]byte(d.Payload), &u); err != nil {
+			logf("directive agent-update: bad payload: %v", err)
+			return failed("bad payload")
+		}
+		if u.Version != "" && u.Version == su.Current() {
+			logf("directive agent-update: already running %s; nothing to do", u.Version)
+			return done // idempotent: a re-offer of the running version is a no-op
+		}
+		// Bound the fetch+verify; staging is atomic, so a timeout here can't leave a torn slot.
+		sctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		logf("directive kind=agent-update: fetch+verify %s (%s)", u.Version, u.URL)
+		if err := su.Stage(sctx, u); err != nil {
+			// Refuse-and-stay: a bad/absent signature or a failed fetch keeps the running binary.
+			logf("directive agent-update refused (current kept): %v", err)
+			escalate(ctx, n, "briard-agent", "agent self-update", u.Version, err)
+			return failed(err.Error())
+		}
+		// Staged + armed. The host loop restarts the unit once this outcome is acked, so the
+		// V3.4b pivot trials it; convergence is confirmed via NodeStatus.AgentVersion, not here.
+		logf("directive agent-update: staged + armed %s (restart pending)", u.Version)
 		return done
 	default:
 		logf("directive kind=%q unhandled", d.Kind)

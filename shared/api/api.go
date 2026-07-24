@@ -69,6 +69,12 @@ type NodeStatus struct {
 	// rollout -- the controller confirms the serving node switched to the target closure.
 	// Empty on a witness (or when unread).
 	System string `json:"system,omitempty"`
+	// AgentVersion is the release id of the host-agent binary now running (V3.4c). It makes a
+	// host-agent self-update observable through the seam the same way Image does for the
+	// payload: the cloud confirms a canary committed the offered version (its trial went
+	// healthy) before it offers the fleet -- a reverted trial keeps the old version, so a bad
+	// build never advances past the canary. Empty when the binary is built without a version.
+	AgentVersion string `json:"agent_version,omitempty"`
 	// Overlay is this node's remote-reach state (V1.5). Nil when the node runs no
 	// overlay (standalone / LAN-only, the default) -- the overlay is off the failover
 	// critical path, so it reports as a signal, never a gate.

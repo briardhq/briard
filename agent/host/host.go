@@ -112,6 +112,19 @@ type Config struct {
 	// NodeStatus.Overlay. Enrollment is coordinator-mediated: the setup key lives in the
 	// provider's own config, minted by the controller (the node never holds the token).
 	Overlay overlay.OverlayProvider
+
+	// Host-agent self-update (V3.4c). UpdateKeyring is the PEM bundle of trusted Ed25519
+	// release public keys the agent verifies an agent-update artifact against -- empty means
+	// self-update is OFF (an agent-update directive refuses, fail-closed). UpdateBase /
+	// UpdateRunDir locate the flat V3.4b slots (default selfupdate.Default*); UpdateUnit is the
+	// systemd unit restarted to trial a staged binary (default "briard-agent.service"). Version
+	// is this agent's running release id -- reported as NodeStatus.AgentVersion and used to make
+	// a re-offer of the running version an idempotent no-op.
+	UpdateKeyring []byte
+	UpdateBase    string
+	UpdateRunDir  string
+	UpdateUnit    string
+	Version       string
 }
 
 // statusReader is the DRBD/quorum slice of the guest client the snapshot needs -- kept
@@ -409,6 +422,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
 	cr := &certRequester{}                     // V2.2b: node-side CSR handshake state, lives for the observe loop
+	su := cfg.newSelfUpdater(logf)             // V3.4c: signed host-agent self-update; nil when no keyring provisioned
 	var pendingOutcomes []api.DirectiveOutcome // V2.3: terminal outcomes to report on the next cycle
 	for {
 		// The served image + running system are read from the guest each cycle (the
@@ -471,8 +485,18 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				}
 				pendingOutcomes = nil // V2.3: acked -- collect this cycle's fresh outcomes below
 				for _, d := range directives {
-					if o := applyDirective(ctx, d, up, cfg.Service, img, n, cr, logf); o.ID != "" {
+					if o := applyDirective(ctx, d, up, cfg.Service, img, n, cr, su, logf); o.ID != "" {
 						pendingOutcomes = append(pendingOutcomes, o)
+					}
+				}
+				// V3.4c: once a staged agent-update's outcome has drained (this report acked the
+				// prior cycle's outcomes and none are pending), restart the unit so the V3.4b
+				// pivot trials the new binary. Deferring past the outcome ack keeps announce-
+				// before-act intact; the restart is detached, so the guest is undisturbed (V3.4a).
+				if su != nil && su.Armed() && len(pendingOutcomes) == 0 {
+					logf("agent-update: armed and acked -- restarting to trial the staged binary")
+					if err := su.Restart(ctx); err != nil {
+						logf("agent-update: restart request failed (will retry next cycle): %v", err)
 					}
 				}
 			}
@@ -623,7 +647,7 @@ func parseSelfVmRSSKB(status []byte) int64 {
 // alongside so the loop can tell a dead channel (ErrChannelDown -> reconnect,
 // B.22a) from a mere degraded read (verb error -> keep observing, report degraded).
 func (cfg Config) snapshot(ctx context.Context, r statusReader, served, system string) (api.NodeStatus, error) {
-	st := api.NodeStatus{NodeName: cfg.Node, Role: cfg.Role, Image: served, System: system}
+	st := api.NodeStatus{NodeName: cfg.Node, Role: cfg.Role, Image: served, System: system, AgentVersion: cfg.Version}
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	qs, err := r.Status(rctx, cfg.Resource.Name)

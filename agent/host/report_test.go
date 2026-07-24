@@ -47,13 +47,35 @@ func (f *fakeUpgrader) WriteCert(_ context.Context, cert, key string) error {
 	return f.err
 }
 
+// fakeSelfUpdater records the agent-update the dispatch drives (V3.4c), without a real binary,
+// keyring, or systemd. staged records the offered update; armed/current are configurable.
+type fakeSelfUpdater struct {
+	staged    *api.AgentUpdate
+	stageErr  error  // non-nil -> Stage refuses (a bad signature / failed fetch)
+	current   string // the running version, for the idempotency check
+	restarted bool
+	isArmed   bool
+}
+
+func (s *fakeSelfUpdater) Stage(_ context.Context, u api.AgentUpdate) error {
+	if s.stageErr != nil {
+		return s.stageErr
+	}
+	s.staged = &u
+	s.isArmed = true
+	return nil
+}
+func (s *fakeSelfUpdater) Armed() bool                   { return s.isArmed }
+func (s *fakeSelfUpdater) Current() string               { return s.current }
+func (s *fakeSelfUpdater) Restart(context.Context) error { s.restarted = true; return nil }
+
 func TestApplyDirective(t *testing.T) {
 	var logs []string
 	logf := func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
 	spec := model.ServiceSpec{Name: "dummy", Image: "img:v0"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveLog, Payload: "x"}, nil, spec, "img:v0", nil, nil, logf)
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveNoop}, nil, spec, "img:v0", nil, nil, logf)
-	applyDirective(context.Background(), api.Directive{Kind: "weird"}, nil, spec, "img:v0", nil, nil, logf)
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveLog, Payload: "x"}, nil, spec, "img:v0", nil, nil, nil, logf)
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveNoop}, nil, spec, "img:v0", nil, nil, nil, logf)
+	applyDirective(context.Background(), api.Directive{Kind: "weird"}, nil, spec, "img:v0", nil, nil, nil, logf)
 	joined := strings.Join(logs, "\n")
 	for _, want := range []string{"kind=log payload=\"x\"", "kind=noop acked", `kind="weird" unhandled`} {
 		if !strings.Contains(joined, want) {
@@ -69,7 +91,7 @@ func TestApplyDirective(t *testing.T) {
 func TestApplyDirectiveUpgrade(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/var/lib/briard/dummy"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", nil, nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", nil, nil, nil, func(string, ...any) {})
 	if !up.called || up.oldImg != "briard-dummy:v0" || up.newImg != "briard-dummy:v1" || up.spec.Name != "dummy" {
 		t.Errorf("UpgradePayload call = %+v (called=%v), want dummy v0->v1", up, up.called)
 	}
@@ -80,7 +102,7 @@ func TestApplyDirectiveUpgrade(t *testing.T) {
 func TestApplyDirectiveUpgradeBaselineIsCurrent(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/d"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v2"}, up, spec, "briard-dummy:v1", nil, nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v2"}, up, spec, "briard-dummy:v1", nil, nil, nil, func(string, ...any) {})
 	if up.oldImg != "briard-dummy:v1" || up.newImg != "briard-dummy:v2" {
 		t.Errorf("upgrade baseline = %q->%q, want the current v1->v2", up.oldImg, up.newImg)
 	}
@@ -91,7 +113,7 @@ func TestApplyDirectiveUpgradeBaselineIsCurrent(t *testing.T) {
 func TestApplyDirectiveUpgradeSystem(t *testing.T) {
 	up := &fakeUpgrader{}
 	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/var/lib/briard/dummy"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", nil, nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", nil, nil, nil, func(string, ...any) {})
 	if !up.sysCalled || up.target != "/nix/store/abc-nixos-system" || up.called {
 		t.Errorf("Upgrade call = %+v, want the OS switch to the target closure (not UpgradePayload)", up)
 	}
@@ -103,13 +125,13 @@ func TestApplyDirectiveUpgradeEscalates(t *testing.T) {
 	up := &fakeUpgrader{err: fmt.Errorf("health-gate tripped -> rolled back")}
 	fn := &fakeNotifier{}
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0"}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", fn, nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", fn, nil, nil, func(string, ...any) {})
 	if len(fn.alerts) != 1 || fn.alerts[0].Level != notify.Warning {
 		t.Fatalf("a failed upgrade must escalate one warning, got %+v", fn.alerts)
 	}
 	// A successful upgrade must NOT escalate.
 	up2, fn2 := &fakeUpgrader{}, &fakeNotifier{}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up2, spec, "briard-dummy:v0", fn2, nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up2, spec, "briard-dummy:v0", fn2, nil, nil, func(string, ...any) {})
 	if len(fn2.alerts) != 0 {
 		t.Errorf("a successful upgrade must not escalate, got %+v", fn2.alerts)
 	}
@@ -122,7 +144,7 @@ func TestApplyDirectiveCert(t *testing.T) {
 	up := &fakeUpgrader{}
 	cr := &certRequester{}
 	// Leg 1: the cloud asks for a CSR.
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCertRequest, Payload: "briard.test"}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, cr, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCertRequest, Payload: "briard.test"}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, cr, nil, func(string, ...any) {})
 	if cr.pendingCSR == nil || cr.keyPEM == "" {
 		t.Fatal("cert-request must generate a keypair + a CSR queued for upload")
 	}
@@ -131,7 +153,7 @@ func TestApplyDirectiveCert(t *testing.T) {
 	}
 	// Leg 3: the signed cert (cert-only) arrives and is paired with the stashed key.
 	bundle, _ := json.Marshal(api.CertBundle{Name: "briard.test", Cert: "CERTPEM"})
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCert, Payload: string(bundle)}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, cr, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCert, Payload: string(bundle)}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, cr, nil, func(string, ...any) {})
 	if up.certCert != "CERTPEM" || up.certKey != cr.keyPEM {
 		t.Errorf("WriteCert got cert=%q key=%q, want the cert paired with the node's stashed key", up.certCert, up.certKey)
 	}
@@ -142,9 +164,69 @@ func TestApplyDirectiveCert(t *testing.T) {
 func TestApplyDirectiveCertNoKeySkips(t *testing.T) {
 	up := &fakeUpgrader{}
 	bundle, _ := json.Marshal(api.CertBundle{Name: "briard.test", Cert: "CERTPEM"})
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCert, Payload: string(bundle)}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, &certRequester{}, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveCert, Payload: string(bundle)}, up, model.ServiceSpec{Name: "briard-payload"}, "", nil, &certRequester{}, nil, func(string, ...any) {})
 	if up.certCert != "" {
 		t.Errorf("cert with no held key must be skipped, got WriteCert cert=%q", up.certCert)
+	}
+}
+
+// V3.4c: an agent-update directive drives the self-updater to fetch+verify+stage a signed
+// binary. A staged update reports done (the host loop then restarts to trial it); convergence
+// is confirmed later via NodeStatus.AgentVersion, not this outcome.
+func TestApplyDirectiveAgentUpdateStages(t *testing.T) {
+	su := &fakeSelfUpdater{current: "v1"}
+	payload, _ := json.Marshal(api.AgentUpdate{Version: "v2", URL: "https://rel/agent", Sig: "c2ln"})
+	o := applyDirective(context.Background(), api.Directive{ID: "u", Kind: api.DirectiveAgentUpdate, Payload: string(payload)},
+		nil, model.ServiceSpec{}, "", nil, nil, su, func(string, ...any) {})
+	if o.State != api.OutcomeDone {
+		t.Fatalf("agent-update outcome = %+v, want done", o)
+	}
+	if su.staged == nil || su.staged.Version != "v2" || su.staged.URL != "https://rel/agent" {
+		t.Errorf("Stage got %+v, want the offered v2", su.staged)
+	}
+}
+
+// The load-bearing negative: a refused update (bad signature / failed fetch) reports FAILED and
+// escalates -- and nothing was staged, so the running binary is kept. [[verification-assertions-must-fail]]
+func TestApplyDirectiveAgentUpdateRefusedEscalates(t *testing.T) {
+	su := &fakeSelfUpdater{current: "v1", stageErr: fmt.Errorf("signature does not verify")}
+	fn := &fakeNotifier{}
+	payload, _ := json.Marshal(api.AgentUpdate{Version: "v2", URL: "https://rel/agent", Sig: "bad"})
+	o := applyDirective(context.Background(), api.Directive{ID: "u", Kind: api.DirectiveAgentUpdate, Payload: string(payload)},
+		nil, model.ServiceSpec{}, "", fn, nil, su, func(string, ...any) {})
+	if o.State != api.OutcomeFailed {
+		t.Fatalf("a refused update outcome = %+v, want failed", o)
+	}
+	if su.staged != nil || su.isArmed {
+		t.Error("a refused update staged/armed something -- refuse-and-stay violated")
+	}
+	if len(fn.alerts) != 1 || fn.alerts[0].Level != notify.Warning {
+		t.Errorf("a refused self-update must escalate one warning, got %+v", fn.alerts)
+	}
+}
+
+// A re-offer of the version already running is an idempotent no-op (done, no fetch) -- so a
+// re-delivered directive after the update committed doesn't loop the agent.
+func TestApplyDirectiveAgentUpdateIdempotent(t *testing.T) {
+	su := &fakeSelfUpdater{current: "v2"}
+	payload, _ := json.Marshal(api.AgentUpdate{Version: "v2", URL: "https://rel/agent", Sig: "c2ln"})
+	o := applyDirective(context.Background(), api.Directive{ID: "u", Kind: api.DirectiveAgentUpdate, Payload: string(payload)},
+		nil, model.ServiceSpec{}, "", nil, nil, su, func(string, ...any) {})
+	if o.State != api.OutcomeDone {
+		t.Fatalf("re-offer of the running version outcome = %+v, want done", o)
+	}
+	if su.staged != nil {
+		t.Error("a re-offer of the running version re-staged -- not idempotent")
+	}
+}
+
+// A node with no self-updater wired (no keyring provisioned) refuses the directive -- fail closed.
+func TestApplyDirectiveAgentUpdateNoUpdaterRefuses(t *testing.T) {
+	payload, _ := json.Marshal(api.AgentUpdate{Version: "v2", URL: "u", Sig: "s"})
+	o := applyDirective(context.Background(), api.Directive{ID: "u", Kind: api.DirectiveAgentUpdate, Payload: string(payload)},
+		nil, model.ServiceSpec{}, "", nil, nil, nil, func(string, ...any) {})
+	if o.State != api.OutcomeFailed {
+		t.Errorf("agent-update with no updater = %+v, want failed", o)
 	}
 }
 
@@ -154,18 +236,18 @@ func TestApplyDirectiveOutcome(t *testing.T) {
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/d"}
 	nolog := func(string, ...any) {}
 
-	if o := applyDirective(context.Background(), api.Directive{ID: "1", Kind: api.DirectiveNoop}, nil, spec, "", nil, nil, nolog); o.ID != "1" || o.State != api.OutcomeDone {
+	if o := applyDirective(context.Background(), api.Directive{ID: "1", Kind: api.DirectiveNoop}, nil, spec, "", nil, nil, nil, nolog); o.ID != "1" || o.State != api.OutcomeDone {
 		t.Errorf("noop outcome = %+v, want done id=1", o)
 	}
 	up := &fakeUpgrader{}
-	if o := applyDirective(context.Background(), api.Directive{ID: "2", Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", nil, nil, nolog); o.State != api.OutcomeDone {
+	if o := applyDirective(context.Background(), api.Directive{ID: "2", Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, up, spec, "briard-dummy:v0", nil, nil, nil, nolog); o.State != api.OutcomeDone {
 		t.Errorf("upgrade outcome = %+v, want done", o)
 	}
 	upErr := &fakeUpgrader{err: fmt.Errorf("gate tripped")}
-	if o := applyDirective(context.Background(), api.Directive{ID: "3", Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, upErr, spec, "briard-dummy:v0", &fakeNotifier{}, nil, nolog); o.State != api.OutcomeRolledBack {
+	if o := applyDirective(context.Background(), api.Directive{ID: "3", Kind: api.DirectiveUpgrade, Payload: "briard-dummy:v1"}, upErr, spec, "briard-dummy:v0", &fakeNotifier{}, nil, nil, nolog); o.State != api.OutcomeRolledBack {
 		t.Errorf("failed-upgrade outcome = %+v, want rolled-back", o)
 	}
-	if o := applyDirective(context.Background(), api.Directive{ID: "4", Kind: "weird"}, nil, spec, "", nil, nil, nolog); o.State != api.OutcomeFailed {
+	if o := applyDirective(context.Background(), api.Directive{ID: "4", Kind: "weird"}, nil, spec, "", nil, nil, nil, nolog); o.State != api.OutcomeFailed {
 		t.Errorf("unhandled outcome = %+v, want failed", o)
 	}
 }
@@ -173,7 +255,7 @@ func TestApplyDirectiveOutcome(t *testing.T) {
 // A node with no payload (witness / empty spec) ignores an upgrade directive.
 func TestApplyDirectiveUpgradeIgnoredWithoutTarget(t *testing.T) {
 	up := &fakeUpgrader{}
-	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "x"}, up, model.ServiceSpec{}, "", nil, nil, func(string, ...any) {})
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgrade, Payload: "x"}, up, model.ServiceSpec{}, "", nil, nil, nil, func(string, ...any) {})
 	if up.called {
 		t.Error("must not upgrade when the node has no payload spec")
 	}
