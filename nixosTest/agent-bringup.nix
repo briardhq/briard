@@ -47,7 +47,7 @@ pkgs.testers.runNixOSTest {
         "--setenv=GUEST_DISK=/tmp/guest.qcow2 --setenv=DATA_DISK=/tmp/data.img "
         "--setenv=CONTROL_SOCK=/run/briard-ctl.sock --setenv=NODE=guest "
         "--setenv=SERVICE_TAP=tap0 --setenv=STATUS_EVERY=2s "
-        "${agent}/bin/agent"
+        "${agent}/bin/briard-agent"
     )
 
     # The agent prints CONVERGED once the guest reports quorate Primary.

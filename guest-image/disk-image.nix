@@ -82,7 +82,7 @@ let
         # off so this critical channel never permanently gives up. (V3.4a)
         startLimitIntervalSec = 0; # [Unit] section: never permanently give up on this channel
         serviceConfig = {
-          ExecStart = "${briardAgent}/bin/agent --guest";
+          ExecStart = "${briardAgent}/bin/briard-agent --guest";
           Restart = "always";
           RestartSec = 1;
         };

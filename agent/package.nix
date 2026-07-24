@@ -17,7 +17,7 @@ buildGoModule {
   version = "0.0.0";
   src = ../.;
   vendorHash = "sha256-SsBD5njFPafXWpR34Qx02gCzMp/LihFhWT6VB7Vi5FA=";
-  subPackages = [ "agent/cmd/agent" ];
+  subPackages = [ "agent/cmd/briard-agent" ];
   inherit tags;
   meta.description = "Briard host/guest agent";
 }

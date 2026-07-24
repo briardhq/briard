@@ -38,7 +38,7 @@ pkgs.testers.runNixOSTest {
           pkgs.systemd # systemd-run / systemctl: the agent launches + probes the guest unit
         ];
         serviceConfig = {
-          ExecStart = "${agent}/bin/agent";
+          ExecStart = "${agent}/bin/briard-agent";
           Restart = "on-failure";
           RestartSec = 2;
         };

@@ -1,12 +1,12 @@
 // Package selfupdate holds the on-disk half of the host-agent self-update mechanism
 // (DESIGN §8.8): a flat two-binary layout the frozen systemd wrappers act on.
 //
-//	<base>/agent        the COMMITTED binary — what ExecStart runs (mutable state, seeded
-//	                    on install, since a /nix/store path can't be overwritten in place)
-//	<base>/agent.next   a staged candidate on the SAME filesystem, so the commit the
-//	                    briard-commit wrapper does is a single atomic rename(2)
-//	<run>/update        tmpfs flag: "an update is armed — trial agent.next this boot"
-//	<run>/trial         tmpfs marker: "this boot IS a trial — commit agent.next on success"
+//	<base>/briard-agent       the COMMITTED binary — what ExecStart runs (mutable state, seeded
+//	                          on install, since a /nix/store path can't be overwritten in place)
+//	<base>/briard-agent.next  a staged candidate on the SAME filesystem, so the commit the
+//	                          briard-commit wrapper does is a single atomic rename(2)
+//	<run>/update              tmpfs flag: "an update is armed — trial briard-agent.next this boot"
+//	<run>/trial               tmpfs marker: "this boot IS a trial — commit briard-agent.next on success"
 //
 // The commit and revert are dumb, frozen, agent-INDEPENDENT shell wrappers
 // (briard-exec / briard-commit) + systemd `Type=notify` — so a bug in the volatile agent
@@ -32,8 +32,8 @@ const DefaultBase = "/var/lib/briard"
 const DefaultRunDir = "/run/briard"
 
 const (
-	agentName  = "agent"
-	nextName   = "agent.next"
+	agentName  = "briard-agent"
+	nextName   = "briard-agent.next"
 	updateFlag = "update"
 	trialFlag  = "trial"
 )
