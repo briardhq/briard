@@ -653,6 +653,8 @@ func ServeDeadman(ctx context.Context, conn io.ReadWriteCloser, x Executor) erro
 		Node:   node,
 		Base:   base,
 		Window: jitter,
+		Tick:   durationEnv("BRIARD_DEADMAN_TICK", 0), // 0 -> Monitor default (15s); the test shortens it
+
 		Quorum: func(ctx context.Context) (int, int, error) {
 			out, err := x.Run(ctx, "drbdsetup", "status", "--json")
 			if err != nil {

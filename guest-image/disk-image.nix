@@ -19,7 +19,9 @@
 # target. Its store path is exposed as the `.v1System` passthru so the OS rolling-update
 # demo can pin it (`rollout -system`). Content-addressed => identical across the fleet, so
 # a survivor can switch to the primary's exact closure (converge-at-promotion, §7.7).
-{ nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null }:
+# guestAgentEnv (default none) sets extra environment on the briard-guest-agent unit — used by
+# the V3.4d deadman test to bake a short BRIARD_DEADMAN so the reflex fires in seconds.
+{ nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null, guestAgentEnv ? { } }:
 let
   lib = nixpkgs.lib;
   # The guest VM only ever runs `agent --guest`, so build the trimmed guest-only binary
@@ -81,6 +83,7 @@ let
         # is connected, so a reopened port just waits -- no restart flapping. StartLimit
         # off so this critical channel never permanently gives up. (V3.4a)
         startLimitIntervalSec = 0; # [Unit] section: never permanently give up on this channel
+        environment = guestAgentEnv; # V3.4d: e.g. a short BRIARD_DEADMAN for the deadman test
         serviceConfig = {
           ExecStart = "${briardAgent}/bin/briard-agent --guest";
           Restart = "always";

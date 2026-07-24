@@ -60,6 +60,22 @@ let
   agentPkg = pkgs.callPackage ../agent/package.nix { }; # the product agent binary (host + --guest)
   agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk; agent = agentPkg; };
   agentReadopt = import ./agent-readopt.nix { inherit pkgs guestDisk; agent = agentPkg; }; # V3.4a: restart transparent to guest
+
+  # V3.4d: the host-agent deadman on a lone node must HOLD, never self-outage. Needs a guest with
+  # a SHORT T_deadman so the reflex fires in seconds (baked into the guest-agent unit's env).
+  deadmanGuestDisk = import ../guest-image/disk-image.nix {
+    inherit nixpkgs pkgs overlay;
+    guestAgentEnv = {
+      BRIARD_DEADMAN = "8s";
+      BRIARD_DEADMAN_JITTER = "1s";
+      BRIARD_DEADMAN_TICK = "2s";
+    };
+  };
+  agentDeadman = import ./agent-deadman.nix {
+    inherit pkgs;
+    agent = agentPkg;
+    guestDisk = deadmanGuestDisk;
+  };
   managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; };
 
   # V3.4b: the host-agent self-update PIVOT — the frozen, agent-independent commit/revert
@@ -155,6 +171,7 @@ in
     integration = {
       agent-bringup = agentBringup;
       agent-readopt = agentReadopt; # V3.4a: an agent restart re-adopts the running guest (DESIGN §8.8)
+      agent-deadman = agentDeadman; # V3.4d: a lone node holds (never self-outages) when its agent dies
       managed-upgrade = managedUpgrade;
       converge-system = convergeSystem;
       maintenance-contract = maintenanceContract;
