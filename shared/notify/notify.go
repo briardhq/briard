@@ -10,6 +10,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -36,6 +37,26 @@ type Alert struct {
 // fallback). Delivery is best-effort: a failed Notify is logged by the caller, never fatal.
 type Notifier interface {
 	Notify(ctx context.Context, a Alert) error
+}
+
+// Tee fans an Alert out to every notifier (V3.5b: the operator's copy plus the home owner's
+// email). Best-effort -- it delivers to all channels, then returns the joined errors (nil if all
+// succeeded), so one failed channel never suppresses the others. A nil/empty Tee is a no-op.
+func Tee(notifiers ...Notifier) Notifier { return teeNotifier(notifiers) }
+
+type teeNotifier []Notifier
+
+func (t teeNotifier) Notify(ctx context.Context, a Alert) error {
+	var errs []error
+	for _, n := range t {
+		if n == nil {
+			continue
+		}
+		if err := n.Notify(ctx, a); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Nop is a Notifier that delivers nowhere -- the default when no external endpoint is

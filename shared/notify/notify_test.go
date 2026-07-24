@@ -68,3 +68,37 @@ func TestLogNotifier(t *testing.T) {
 		t.Errorf("log line missing content: %q", logged)
 	}
 }
+
+// captureNotifier records the alerts it receives (and optionally fails) -- a test double for Tee.
+type captureNotifier struct {
+	got  []Alert
+	fail error
+}
+
+func (c *captureNotifier) Notify(_ context.Context, a Alert) error {
+	c.got = append(c.got, a)
+	return c.fail
+}
+
+// Tee fans one alert out to every notifier and joins their errors -- one dead channel must not
+// suppress delivery to the others (V3.5b: the operator copy still goes even if the owner email fails).
+func TestTeeFansOutAndJoinsErrors(t *testing.T) {
+	ok1, ok2 := &captureNotifier{}, &captureNotifier{}
+	bad := &captureNotifier{fail: fmt.Errorf("boom")}
+	al := Alert{Level: Warning, Title: "T", Body: "B"}
+
+	err := Tee(ok1, bad, ok2).Notify(context.Background(), al)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("Tee error = %v, want it to carry the failed channel's error", err)
+	}
+	// Every channel still received the alert -- the failure didn't short-circuit the others.
+	for i, c := range []*captureNotifier{ok1, bad, ok2} {
+		if len(c.got) != 1 || c.got[0] != al {
+			t.Errorf("channel %d got %+v, want the one alert", i, c.got)
+		}
+	}
+	// All-success Tee returns nil.
+	if err := Tee(ok1, ok2).Notify(context.Background(), al); err != nil {
+		t.Errorf("all-success Tee err = %v, want nil", err)
+	}
+}
