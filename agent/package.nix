@@ -12,12 +12,18 @@
 # and shedding the TLS CVE surface the guest never uses. The guest VM runs `agent
 # --guest`; the L1 host runs the untagged (full) binary.
 { buildGoModule, tags ? [ ] }:
+let
+  version = "0.0.0";
+in
 buildGoModule {
   pname = "briard-agent" + (if tags == [ ] then "" else "-" + builtins.concatStringsSep "-" tags);
-  version = "0.0.0";
+  inherit version;
   src = ../.;
   vendorHash = "sha256-SsBD5njFPafXWpR34Qx02gCzMp/LihFhWT6VB7Vi5FA=";
   subPackages = [ "agent/cmd/briard-agent" ];
   inherit tags;
+  # Stamp the release id the agent reports as NodeStatus.AgentVersion and converges to on a
+  # self-update (V3.4c). Overridable by a real release version at build time.
+  ldflags = [ "-X" "briard.io/agent/host.buildVersion=${version}" ];
   meta.description = "Briard host/guest agent";
 }

@@ -15,6 +15,15 @@ import (
 // order the M5.3b driver drives).
 var promoterUnits = []string{"briard-data.service", "podman-briard-payload.service", "briard-vip.service"}
 
+// buildVersion is the agent's release id, stamped at build time:
+//
+//	-ldflags "-X briard.io/agent/host.buildVersion=<id>"
+//
+// It is what a self-update converges TO (NodeStatus.AgentVersion) and the idempotency key for a
+// re-offered agent-update (V3.4c). Empty in a plain `go build` / test binary -> self-update
+// convergence is unobservable (fine: those binaries aren't the ones the cloud rolls out).
+var buildVersion string
+
 // ConfigFromEnv builds a Config from the environment, mirroring the M5.3b driver's
 // single-node contract. Multi-node peer wiring + witness topology is V1.1a; the
 // cloud-enrollment config source is V1.1d.
@@ -81,6 +90,16 @@ func ConfigFromEnv() Config {
 		}),
 		ReactorSnippet:    os.Getenv("REACTOR_SNIPPET"),
 		SnapshotRetention: atoi(os.Getenv("SNAPSHOT_RETENTION"), 0),
+		// Host-agent self-update (V3.4c). UPDATE_KEYRING points at a PEM file of trusted
+		// Ed25519 release public keys; unset (or unreadable) -> self-update is OFF (an
+		// agent-update directive refuses, fail-closed). Base/RunDir/Unit default in
+		// newSelfUpdater. Version is baked at build time (buildVersion), overridable by env for
+		// tests -- it is the running binary's own id, so a committed update reports the new one.
+		UpdateKeyring: readFileOrNil(os.Getenv("UPDATE_KEYRING")),
+		UpdateBase:    os.Getenv("UPDATE_BASE"),
+		UpdateRunDir:  os.Getenv("UPDATE_RUN_DIR"),
+		UpdateUnit:    os.Getenv("UPDATE_UNIT"),
+		Version:       env("AGENT_VERSION", buildVersion),
 	}
 	if role == model.RoleDiskless {
 		cfg.Diskless = true // no metadata, no promoter (M5.2c)
@@ -132,6 +151,19 @@ func disklessOrSpec(role model.Role, s model.ServiceSpec) model.ServiceSpec {
 		return model.ServiceSpec{}
 	}
 	return s
+}
+
+// readFileOrNil returns the contents of path, or nil when path is empty or unreadable -- a
+// missing/unreadable release keyring simply leaves self-update off (fail-closed), not a crash.
+func readFileOrNil(path string) []byte {
+	if path == "" {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 func env(k, def string) string {
