@@ -56,3 +56,26 @@ func ParseStatus(raw []byte, resource string) (model.QuorumState, error) {
 	}
 	return model.QuorumState{}, fmt.Errorf("drbd: resource %q not in status", resource)
 }
+
+// PeerCounts reads `drbdsetup status --json` for the first resource and returns how many peers
+// are CONFIGURED (connected or not — DRBD lists every configured connection) and how many are
+// currently CONNECTED. These are the inputs to the deadman's "would the cluster keep quorum
+// without me" gate (V3.4d): total cluster votes = peers + 1 (self). v0 is single-resource, so the
+// first resource is the one; it errors if the status is empty. It only reads (AGENTS §4.2).
+func PeerCounts(raw []byte) (peers, connected int, err error) {
+	var resources []statusResource
+	if err := json.Unmarshal(raw, &resources); err != nil {
+		return 0, 0, fmt.Errorf("drbd: parse status: %w", err)
+	}
+	if len(resources) == 0 {
+		return 0, 0, fmt.Errorf("drbd: no resource in status")
+	}
+	r := resources[0]
+	peers = len(r.Connections)
+	for _, c := range r.Connections {
+		if c.ConnectionState == "Connected" {
+			connected++
+		}
+	}
+	return peers, connected, nil
+}
