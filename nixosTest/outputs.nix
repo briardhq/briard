@@ -132,6 +132,9 @@ let
 
   # V3.6a de-risk: the relocatable qemu bundle (runs on a host with no /nix/store) + its proof.
   qemuBundle = import ./qemu-bundle.nix { inherit pkgs; };
+
+  # V3.6a (c): the machine report card on a real host (the free-local install gate).
+  reportCard = import ./report-card.nix { inherit pkgs; agent = agentPkg; };
 in
 {
   # The hermetic mechanism tests, grouped into tags. flake.nix turns each group into
@@ -196,6 +199,7 @@ in
     # with /nix/store masked (the stock-host condition). Hermetic — one VM, rides `.#all`.
     install = {
       qemu-bundle = qemuBundle.test;
+      report-card = reportCard;
     };
 
     # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix

@@ -19,12 +19,24 @@ import (
 	"syscall"
 
 	"briard.io/agent/guestagent"
+	"briard.io/agent/reportcard"
 )
 
 func main() {
 	guest := flag.Bool("guest", false, "run as the in-guest control agent (serve the host channel)")
 	deadman := flag.Bool("deadman", false, "run as the in-guest host-agent deadman (V3.4d)")
+	reportCard := flag.Bool("report-card", false, "inspect the host for briard readiness and exit (V3.6a install gate; exit 0 = admit, 1 = refused)")
 	flag.Parse()
+
+	// V3.6a: the machine report card -- the free-local installer's first gate (DESIGN §8.4.1).
+	// Pure host inspection (no host subsystems), so it runs on any build; refuses the unfit with
+	// the fix named before anything is installed.
+	if *reportCard {
+		if !reportcard.Run(os.Stdout) {
+			os.Exit(1)
+		}
+		return
+	}
 
 	// SIGTERM/SIGINT cancels the context: the guest agent's serve loop returns and
 	// the host agent stops its guest -- so `systemctl stop` is a clean shutdown.
