@@ -31,9 +31,22 @@ DATA_SIZE="${BRIARD_DATA_SIZE:-1G}"
 NET_GUARD_SECS="${BRIARD_NET_GUARD_SECS:-45}"
 UNIT_DIR="${BRIARD_UNIT_DIR:-/etc/systemd/system}" # /run/systemd/system for a read-only-/etc host
 NET_PEER="${BRIARD_NET_PEER:-}"       # a LAN host to ping to confirm we kept our footing
+CHANNEL="${BRIARD_CHANNEL_URL:-https://briard.casa/dl}" # signed release channel base (network fetch)
+KEYRING="${BRIARD_KEYRING:-$PREFIX/keyring.pem}"       # the bundled release public key (verify root)
+
+# The release signing public key(s), embedded at release time. install.sh is fetched over TLS from
+# the release channel, so the key travels WITH the script (the standard installer-carries-the-pubkey
+# pattern) -- a placeholder in the source tree that the release pipeline fills. Used only when no
+# keyring is already on disk (BRIARD_KEYRING unset and no prior install).
+RELEASE_KEYRING_PEM='__BRIARD_RELEASE_KEYRING_PEM__'
 
 say() { printf 'briard: %s\n' "$*"; }
 die() { printf 'briard: ERROR: %s\n' "$*" >&2; exit 1; }
+fetch_url() { # url dest -- TLS download for the bootstrap agent (curl or wget, whatever the box has)
+	if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"
+	elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$1"
+	else die "need curl or wget to fetch $1"; fi
+}
 
 # ---- 0. root -----------------------------------------------------------------------
 [ "$(id -u)" = 0 ] || die "run as root (curl ... | sudo sh)"
@@ -43,15 +56,39 @@ die() { printf 'briard: ERROR: %s\n' "$*" >&2; exit 1; }
 # image are the self-updating cattle; the base guest image is read-only backing.
 mkdir -p "$PREFIX/agent" "$PREFIX/qemu" "$PREFIX/guest-image" "$STATE" "$RUNDIR"
 if [ -n "${BRIARD_ARTIFACTS:-}" ]; then
+	# Offline / hermetic-test path: install from an already-verified local staging dir.
 	src="$BRIARD_ARTIFACTS"
-	[ -x "$src/briard-agent" ] || die "staging dir $src has no briard-agent"
-	install -m0755 "$src/briard-agent" "$PREFIX/agent/briard-agent"
-	cp -a "$src/qemu/." "$PREFIX/qemu/"
-	chmod -R u+w "$PREFIX/qemu"
-	cp -f "$src/nixos.qcow2" "$PREFIX/guest-image/nixos.qcow2"
 else
-	die "network fetch is assertion (e) (V3.4c signed channel); set BRIARD_ARTIFACTS=<dir> for now"
+	# Signed network fetch (assertion e). Bootstrap a briard-agent over TLS -- the release channel's
+	# integrity anchors this FIRST binary -- then let it fetch+verify the whole set (qemu bundle,
+	# guest image, and a fresh briard-agent) against the bundled release keyring, refusing any
+	# tampered/unsigned artifact. The bootstrap agent only RUNS the verified fetch; the binaries that
+	# land under /opt are the Ed25519-verified set, so a compromised bootstrap can't seed bad cattle.
+	if [ ! -f "$KEYRING" ]; then
+		case "$RELEASE_KEYRING_PEM" in
+		*"BEGIN PUBLIC KEY"*) printf '%s\n' "$RELEASE_KEYRING_PEM" >"$KEYRING" ;;
+		*) die "no release keyring at $KEYRING (the embedded key is a build placeholder; set BRIARD_KEYRING)" ;;
+		esac
+	fi
+	say "bootstrapping the installer agent from $CHANNEL ..."
+	boot="$RUNDIR/bootstrap-agent"
+	fetch_url "$CHANNEL/briard-agent" "$boot" || die "could not fetch the bootstrap agent from $CHANNEL"
+	chmod +x "$boot"
+	src="$PREFIX/staging"
+	rm -rf "$src"
+	say "fetching + verifying the signed artifact set ..."
+	BRIARD_CHANNEL_URL="$CHANNEL" BRIARD_KEYRING="$KEYRING" \
+		"$boot" --fetch-install "$src" || die "artifact verification failed; nothing installed"
+	# The verified qemu bundle arrives as a tarball; expand it to the qemu/ tree the install step
+	# expects. Its bytes are already trusted (hash-checked against the signed manifest above).
+	tar -xf "$src/qemu-bundle.tar" -C "$src" && rm -f "$src/qemu-bundle.tar"
+	rm -f "$boot"
 fi
+[ -x "$src/briard-agent" ] || die "staging dir $src has no briard-agent"
+install -m0755 "$src/briard-agent" "$PREFIX/agent/briard-agent"
+cp -a "$src/qemu/." "$PREFIX/qemu/"
+chmod -R u+w "$PREFIX/qemu"
+cp -f "$src/nixos.qcow2" "$PREFIX/guest-image/nixos.qcow2"
 AGENT="$PREFIX/agent/briard-agent"
 QEMU="$PREFIX/qemu/bin/qemu-system-x86_64"
 QEMU_DATADIR="$PREFIX/qemu/share/qemu"

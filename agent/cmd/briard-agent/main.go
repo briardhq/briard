@@ -26,6 +26,7 @@ func main() {
 	guest := flag.Bool("guest", false, "run as the in-guest control agent (serve the host channel)")
 	deadman := flag.Bool("deadman", false, "run as the in-guest host-agent deadman (V3.4d)")
 	reportCard := flag.Bool("report-card", false, "inspect the host for briard readiness and exit (V3.6a install gate; exit 0 = admit, 1 = refused)")
+	fetchInstall := flag.String("fetch-install", "", "fetch+verify the signed artifact set into <dir> and exit (V3.6a install; env BRIARD_CHANNEL_URL + BRIARD_KEYRING)")
 	flag.Parse()
 
 	// V3.6a: the machine report card -- the free-local installer's first gate (DESIGN §8.4.1).
@@ -42,6 +43,16 @@ func main() {
 	// the host agent stops its guest -- so `systemctl stop` is a clean shutdown.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+
+	// V3.6a: the installer's signed-artifact fetch (assertion e) -- verify the qemu bundle +
+	// guest image against the release keyring before install.sh uses them. Host-only (it pulls
+	// in net/http); runFetchInstall is stubbed out of a `-tags guest` build.
+	if *fetchInstall != "" {
+		if err := runFetchInstall(ctx, *fetchInstall); err != nil {
+			log.Fatalf("fetch-install: %v", err)
+		}
+		return
+	}
 
 	if *deadman {
 		// The host-agent deadman runs as its OWN guest service (briard-deadman), decoupled from
