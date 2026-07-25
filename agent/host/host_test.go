@@ -57,20 +57,26 @@ func TestOverlayStatus_downOnError(t *testing.T) {
 // fakeStatus is a guestReader stand-in so snapshot()/currentImage() are testable without
 // a live control channel.
 type fakeStatus struct {
-	qs     model.QuorumState
-	err    error
-	image  string // PayloadImage return (the guest's pin)
-	imgErr error
-	system string // SystemPath return (running system closure)
-	sysErr error
-	req    string // RequiredSystem return (the data's pinned closure; "" = none)
-	reqErr error
-	res    telemetry.NodeResources // Resources return (appliance telemetry)
-	resErr error
+	qs      model.QuorumState
+	err     error
+	image   string // PayloadImage return (the guest's pin)
+	imgErr  error
+	system  string // SystemPath return (running system closure)
+	sysErr  error
+	req     string // RequiredSystem return (the data's pinned closure; "" = none)
+	reqErr  error
+	res     telemetry.NodeResources // Resources return (appliance telemetry)
+	resErr  error
+	health  bool  // PayloadHealth return (the in-guest probe result)
+	hlthErr error // when set, PayloadHealth errors -> snapshot falls back to the host-side probe
 }
 
 func (f fakeStatus) Status(context.Context, string) (model.QuorumState, error) {
 	return f.qs, f.err
+}
+
+func (f fakeStatus) PayloadHealth(context.Context, string) (bool, error) {
+	return f.health, f.hlthErr
 }
 
 func (f fakeStatus) PayloadImage(context.Context) (string, error) {
@@ -445,29 +451,47 @@ func TestSnapshot_StatusErrorIsUnhealthy(t *testing.T) {
 }
 
 func TestSnapshot_HealthURLProbedNotQuorum(t *testing.T) {
-	// A quorate node whose payload is sick must read unhealthy: prove health comes
-	// from the probe, not the quorum bit.
+	// Health comes from the probe, not the quorum bit, AND it prefers the in-guest verb
+	// (fakeStatus.health) over the host-side LAN probe.
+	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: "http://unused.invalid/healthz"}
+
+	// Quorate but the in-guest probe says sick -> unhealthy (health != quorum).
+	st, _ := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}, health: false}, "", "")
+	if !st.Quorum.Quorate {
+		t.Fatal("precondition: node is quorate")
+	}
+	if st.Healthy {
+		t.Error("in-guest probe false must read unhealthy despite quorum")
+	}
+	// Non-quorate but the in-guest probe says healthy -> healthy (health != quorum).
+	st, _ = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: false}, health: true}, "", "")
+	if !st.Healthy {
+		t.Error("in-guest probe true must read healthy")
+	}
+}
+
+// When the guest predates payload.health (the verb errors), snapshot falls back to the legacy
+// host-side probe of the VIP -- so an old, tap-based guest keeps a correct health signal.
+func TestSnapshot_HealthFallsBackToHostProbe(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ok.Close()
 	sick := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer sick.Close()
 
-	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: sick.URL}
-	st, _ := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}}, "", "")
-	if !st.Quorum.Quorate {
-		t.Fatal("precondition: node is quorate")
-	}
-	if st.Healthy {
-		t.Error("500 from the payload must read unhealthy despite quorum")
-	}
+	verbErr := errors.New("guestagent: unknown verb \"payload.health\"")
 
-	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer ok.Close()
-	cfg.HealthURL = ok.URL
-	st, _ = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: false}}, "", "")
+	cfg := Config{Node: "n1", Role: model.RoleAnchor, HealthURL: ok.URL}
+	st, _ := cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}, hlthErr: verbErr}, "", "")
 	if !st.Healthy {
-		t.Error("200 from the payload must read healthy")
+		t.Error("verb error must fall back to the host probe (200 -> healthy)")
+	}
+	cfg.HealthURL = sick.URL
+	st, _ = cfg.snapshot(context.Background(), fakeStatus{qs: model.QuorumState{Quorate: true}, hlthErr: verbErr}, "", "")
+	if st.Healthy {
+		t.Error("verb error + host probe 500 -> unhealthy")
 	}
 }

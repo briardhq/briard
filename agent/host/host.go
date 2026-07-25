@@ -132,6 +132,10 @@ type Config struct {
 // small so it's unit-testable without a live control channel.
 type statusReader interface {
 	Status(ctx context.Context, resource string) (model.QuorumState, error)
+	// PayloadHealth probes the payload's /healthz from INSIDE the guest (macvtap-safe: the
+	// host may not be able to reach the VIP). An error (e.g. an old guest that predates the
+	// verb) falls the caller back to the legacy host-side probeHealth.
+	PayloadHealth(ctx context.Context, url string) (bool, error)
 }
 
 // guestReader is what the observe loop reads each cycle: quorum state, the payload image
@@ -660,7 +664,15 @@ func (cfg Config) snapshot(ctx context.Context, r statusReader, served, system s
 	if cfg.HealthURL == "" {
 		st.Healthy = qs.Quorate // witness / no payload probe: healthy == participating
 	} else {
-		st.Healthy = probeHealth(rctx, cfg.HealthURL)
+		// Prefer the in-guest probe (payload.health) so the health signal survives a substrate
+		// where the host can't reach the VIP (macvtap). Fall back to the legacy host->VIP GET only
+		// when the verb errors — an old guest built before it existed, which is always tap-based, so
+		// the LAN probe still works there.
+		healthy, herr := r.PayloadHealth(rctx, cfg.HealthURL)
+		if herr != nil {
+			healthy = probeHealth(rctx, cfg.HealthURL)
+		}
+		st.Healthy = healthy
 	}
 	return st, nil
 }

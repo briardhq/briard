@@ -35,6 +35,8 @@ type fakeControl struct {
 	ops                     []string // ordered log of maintenance/lifecycle ops (for sequencing)
 	paused, resumed         int
 	activeHook              func(ctx context.Context) // B.13: inspect the ctx PayloadActive receives
+	health                  bool                      // PayloadHealth in-guest result (used when healthVerb is set)
+	healthVerb              bool                      // when false, PayloadHealth errors so probeReady falls back to the host-side GET (the default keeps HTTP-server-based tests exercising the fallback)
 }
 
 func (f *fakeControl) PayloadStart(_ context.Context, unit string) error {
@@ -52,6 +54,12 @@ func (f *fakeControl) PayloadActive(ctx context.Context, _ string) (bool, error)
 		f.activeHook(ctx)
 	}
 	return f.active, f.activeErr
+}
+func (f *fakeControl) PayloadHealth(context.Context, string) (bool, error) {
+	if !f.healthVerb {
+		return false, errors.New(`guestagent: unknown verb "payload.health"`) // old guest -> probeReady falls back
+	}
+	return f.health, nil
 }
 func (f *fakeControl) SystemPath(context.Context) (string, error) { return f.system, nil }
 func (f *fakeControl) Switch(_ context.Context, closure string) error {
@@ -197,6 +205,24 @@ func TestHealthPropagatesControlError(t *testing.T) {
 	m := newManager(&fakeControl{activeErr: errors.New("channel down")}, "")
 	if _, err := m.Health(context.Background(), haSpec); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// When the guest supports payload.health, readiness follows the IN-GUEST probe, NOT a host-side
+// GET of the VIP — so the health-gate works under a substrate where the host can't reach the VIP
+// (macvtap). A failable pair: the host URL always says the opposite of the verb.
+func TestHealthPrefersInGuestProbe(t *testing.T) {
+	// Host-side GET of this URL would 200, but the in-guest verb says sick: Ready must be false.
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer up.Close()
+	m := newManager(&fakeControl{active: true, healthVerb: true, health: false}, up.URL)
+	if h, err := m.Health(context.Background(), haSpec); err != nil || !h.Running || h.Ready {
+		t.Errorf("Health = %+v, err=%v; want Running && !Ready (in-guest false wins over host 200)", h, err)
+	}
+	// Converse: verb true -> Ready even though the host URL is unreachable (never touched).
+	m = newManager(&fakeControl{active: true, healthVerb: true, health: true}, "http://127.0.0.1:1/unreachable")
+	if h, err := m.Health(context.Background(), haSpec); err != nil || !h.Ready {
+		t.Errorf("Health = %+v, err=%v; want Ready (in-guest true, host URL never touched)", h, err)
 	}
 }
 

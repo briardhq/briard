@@ -95,6 +95,7 @@ type control interface {
 	PayloadStart(ctx context.Context, unit string) error
 	PayloadStop(ctx context.Context, unit string) error
 	PayloadActive(ctx context.Context, unit string) (bool, error)
+	PayloadHealth(ctx context.Context, url string) (bool, error)
 	Snapshot(ctx context.Context, dataDir, dest string) error
 	Restore(ctx context.Context, dataDir, src string) error
 	GCSnapshots(ctx context.Context, dir, prefix string, keep int) error
@@ -214,9 +215,22 @@ func (m *Manager) Switch(ctx context.Context, closure string) error {
 	return m.ctl.Switch(ctx, closure)
 }
 
-// probeReady GETs the health endpoint; a 200 means ready. Any error is "not ready" —
-// the health-gate treats a non-answering payload as a rollback trigger (§7.4).
+// probeReady reports whether the payload's health endpoint answers 200. It prefers the in-guest
+// probe (payload.health over the control channel) so the readiness gate survives a networking
+// substrate where the host can't reach the VIP (macvtap); it falls back to a direct host-side GET
+// only when that verb errors — an old guest built before it existed, which is always tap-based, so
+// the LAN GET still works there. Any error/non-200 is "not ready" — the health-gate treats a
+// non-answering payload as a rollback trigger (§7.4).
 func (m *Manager) probeReady(ctx context.Context) bool {
+	if ready, err := m.ctl.PayloadHealth(ctx, m.cfg.HealthURL); err == nil {
+		return ready
+	}
+	return m.hostProbeReady(ctx)
+}
+
+// hostProbeReady is the legacy host-side GET of the VIP, kept as the fallback for a guest that
+// predates the payload.health verb.
+func (m *Manager) hostProbeReady(ctx context.Context) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.cfg.HealthURL, nil)
 	if err != nil {
 		return false

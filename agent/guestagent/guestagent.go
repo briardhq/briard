@@ -1,12 +1,14 @@
 package guestagent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +69,7 @@ const (
 	verbPayloadStart  = "payload.start"  // systemctl start <unit>
 	verbPayloadStop   = "payload.stop"   // systemctl stop <unit> (quiesce before snapshot)
 	verbPayloadActive = "payload.active" // systemctl is-active <unit> -> bool
+	verbPayloadHealth = "payload.health" // in-guest GET of the payload health URL -> bool (the probe done from inside the guest, so it survives a substrate — e.g. macvtap — where the host can't reach the VIP)
 	verbPayloadSince  = "payload.since"  // ActiveEnterTimestampMonotonic -> usec (0=inactive); adopt-not-bounce proof
 	verbDataSnapshot  = "data.snapshot"  // btrfs subvolume snapshot -r <DataDir> <dest>
 	verbDataRestore   = "data.restore"   // replace the live subvolume with a snapshot
@@ -120,7 +123,7 @@ const (
 // the switch handles it. (A drift guard test asserts a representative subset is present.)
 var guestCapabilities = []string{
 	verbSetHostname, verbProvision, verbUp, verbReactor, verbStatus, verbNetConfigure,
-	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadSince, verbPayloadPin, verbPayloadImage,
+	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadHealth, verbPayloadSince, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
 	verbOSSystem, verbOSSwitch, verbOSPin, verbOSReqSystem,
 	verbReactorPause, verbReactorResume,
@@ -170,6 +173,12 @@ type resourceRequest struct {
 // unitRequest names a systemd unit (payload start/stop/is-active).
 type unitRequest struct {
 	Unit string `json:"unit"`
+}
+
+// healthRequest carries the payload health URL the guest GETs from inside itself
+// (payload.health). The host owns the URL (its HealthURL config); the guest just probes it.
+type healthRequest struct {
+	URL string `json:"url"`
 }
 
 // snapshotRequest is a btrfs subvolume op: DataDir is the live rw subvolume, Path is
@@ -485,6 +494,17 @@ func dispatch(x Executor) dispatchFunc {
 			// word regardless -- so trust the word, not the exit code.
 			out, _ := x.Run(ctx, "systemctl", "is-active", req.Unit)
 			return strings.TrimSpace(string(out)) == "active", nil
+		case verbPayloadHealth:
+			var req healthRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			// The readiness probe, done from INSIDE the guest (not host->VIP over the LAN):
+			// the guest owns the VIP on its own NIC, so this works regardless of the host
+			// networking substrate (macvtap blocks host->guest, but not guest->itself). A raw
+			// net.Dial HTTP/1.0 GET keeps the guest binary free of net/http + the TLS stack the
+			// -tags guest build deliberately trims (B.8). 200 == healthy; any error == not.
+			return probeHTTPOK(ctx, req.URL), nil
 		case verbPayloadSince:
 			req, err := unitReq(payload)
 			if err != nil {
@@ -867,6 +887,44 @@ func parseUint(b []byte) uint64 {
 	return n
 }
 
+// probeHTTPOK does a minimal plaintext HTTP/1.0 GET of rawURL and reports whether the response
+// status is 200. It is deliberately net/http-free (raw net.Dial + a hand-written request) so the
+// `-tags guest` binary stays clear of net/http and the TLS stack that trim removed (B.8). Plaintext
+// is all the local /healthz needs. Any parse/dial/read error, non-http scheme, or non-200 status is
+// "not healthy" — the same fail-closed semantics as the old host-side probe.
+func probeHTTPOK(ctx context.Context, rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "http" || u.Host == "" {
+		return false
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	addr := u.Host
+	if u.Port() == "" {
+		addr = net.JoinHostPort(u.Hostname(), "80")
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", u.RequestURI(), u.Host); err != nil {
+		return false
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return false
+	}
+	// Status line: "HTTP/1.0 200 OK" — match the 200 code token, not a substring elsewhere.
+	return strings.HasPrefix(line, "HTTP/") && strings.Contains(line, " 200 ")
+}
+
 // parseVmRSSKB pulls the "VmRSS:\t   N kB" line out of /proc/<pid>/status. 0 if absent.
 func parseVmRSSKB(status []byte) int64 {
 	for _, line := range strings.Split(string(status), "\n") {
@@ -1118,6 +1176,17 @@ func (g *Client) PayloadActive(ctx context.Context, unit string) (bool, error) {
 	var active bool
 	err := g.c.call(ctx, verbPayloadActive, unitRequest{Unit: unit}, &active)
 	return active, err
+}
+
+// PayloadHealth asks the guest to GET the payload health URL from inside itself and report 200
+// (the Ready half of the health-gate). Probing in-guest — not host->VIP over the LAN — keeps the
+// readiness check working under a networking substrate where the host can't reach the guest's VIP
+// (macvtap). Callers that need the legacy host-side behaviour on an OLD guest fall back when this
+// returns an error (an unknown-verb error from a guest built before this verb existed).
+func (g *Client) PayloadHealth(ctx context.Context, url string) (bool, error) {
+	var ok bool
+	err := g.c.call(ctx, verbPayloadHealth, healthRequest{URL: url}, &ok)
+	return ok, err
 }
 
 // PayloadActiveSince reports the unit's ActiveEnterTimestampMonotonic (usec since boot),

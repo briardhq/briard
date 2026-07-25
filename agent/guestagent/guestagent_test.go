@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -222,6 +224,28 @@ func TestPayloadActiveSince(t *testing.T) {
 	f2 := &fakeExec{runFn: func(string, []string) ([]byte, error) { return []byte("\n"), nil }}
 	if got, err := dial(t, f2).PayloadActiveSince(context.Background(), unit); err != nil || got != 0 {
 		t.Errorf("inactive: got (%d,%v), want (0,nil)", got, err)
+	}
+}
+
+// PayloadHealth is the in-guest readiness probe (macvtap-safe): the guest GETs the payload's
+// health URL itself and reports 200. Exercises the real raw-net.Dial HTTP/1.0 path end to end
+// (Client -> dispatch -> probeHTTPOK), since it deliberately avoids net/http in the guest binary.
+func TestPayloadHealth(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer ok.Close()
+	sick := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer sick.Close()
+
+	f := &fakeExec{runFn: func(string, []string) ([]byte, error) { return nil, nil }} // health path doesn't shell out
+	if got, err := dial(t, f).PayloadHealth(context.Background(), ok.URL); err != nil || !got {
+		t.Errorf("200 payload: got (%v,%v), want (true,nil)", got, err)
+	}
+	if got, err := dial(t, f).PayloadHealth(context.Background(), sick.URL); err != nil || got {
+		t.Errorf("503 payload: got (%v,%v), want (false,nil)", got, err)
+	}
+	// Unreachable endpoint -> not healthy, still no transport error (the probe swallows dial errors).
+	if got, err := dial(t, f).PayloadHealth(context.Background(), "http://127.0.0.1:1/healthz"); err != nil || got {
+		t.Errorf("unreachable: got (%v,%v), want (false,nil)", got, err)
 	}
 }
 
