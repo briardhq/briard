@@ -195,6 +195,12 @@ const (
 	//                        host-agent binary, verifies it against its release keyring, and — only on
 	//                        a valid signature — stages+arms it for the V3.4b Type=notify trial. A
 	//                        bad/absent signature is refused, current kept (V3.4c, self-update).
+	DirectivePair = "pair" // Payload = a JSON MeshSpec: reconcile this node's DRBD to a target mesh
+	//                        (runtime anchor pairing, V3.6b). The serving primary adjusts in place
+	//                        (keeps its data); a blank joiner (anchor/witness) brings up and resyncs
+	//                        as SyncTarget. The cloud computes the mesh and is the authorized sender
+	//                        (V3.6c); a stub injects it in the V3.6b test. Blank-join only — re-homing
+	//                        an already-seeded island is V3.6c.
 )
 
 // CertBundle is a renewed cert the controller pushes down (JSON-encoded into a DirectiveCert's
@@ -218,6 +224,31 @@ type AgentUpdate struct {
 	Version string `json:"version"` // the offered release id (idempotency + convergence signal)
 	URL     string `json:"url"`     // where to fetch the raw binary artifact
 	Sig     string `json:"sig"`     // base64 detached Ed25519 signature over the exact artifact bytes
+}
+
+// MeshPeer is one node's placement in a DRBD pairing mesh (V3.6b). The sender (the cloud, or the
+// V3.6b test) computes the whole mesh and sends the same peer set to every node; each renders it
+// into its DRBD .res. Disk empty marks the diskless witness (the quorum tiebreaker, DESIGN §2).
+type MeshPeer struct {
+	Name    string `json:"name"`
+	NodeID  int    `json:"node_id"`
+	Address string `json:"address"`        // ip:port on the replication subnet (DESIGN §3)
+	Disk    string `json:"disk,omitempty"` // "" = diskless witness
+}
+
+// MeshSpec is a DirectivePair payload: the target DRBD mesh plus how THIS recipient joins it.
+// Join selects the side of the pairing: false = the existing serving primary (adjust the running
+// resource in place, keep its data), true = a blank joiner (bring up fresh + resync as SyncTarget;
+// blank-join only, never merging existing data). SystemDev/SystemCIDR give this node its
+// replication-subnet NIC address — a single node replicated over loopback, so pairing first needs
+// a routable address DRBD can bind/connect on. The sender fills SystemCIDR per recipient.
+type MeshSpec struct {
+	Resource   string     `json:"resource"`
+	Device     string     `json:"device"`
+	Peers      []MeshPeer `json:"peers"`
+	Join       bool       `json:"join"`
+	SystemDev  string     `json:"system_dev,omitempty"`
+	SystemCIDR string     `json:"system_cidr,omitempty"`
 }
 
 // The north-bound control seam (V1.1d). A node POSTs its status up and gets any

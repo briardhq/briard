@@ -491,7 +491,19 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				}
 				pendingOutcomes = nil // V2.3: acked -- collect this cycle's fresh outcomes below
 				for _, d := range directives {
-					if o := applyDirective(ctx, d, up, cfg.Service, img, n, cr, su, logf); o.ID != "" {
+					var o api.DirectiveOutcome
+					if d.Kind == api.DirectivePair {
+						// V3.6b runtime anchor pairing needs the guest client's mesh verbs
+						// (adjust/bring-up), not the narrow upgrader; r is that client.
+						if m, ok := r.(guestMesher); ok {
+							o = cfg.applyPair(ctx, m, d, logf)
+						} else {
+							o = api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot reconcile a mesh"}
+						}
+					} else {
+						o = applyDirective(ctx, d, up, cfg.Service, img, n, cr, su, logf)
+					}
+					if o.ID != "" {
 						pendingOutcomes = append(pendingOutcomes, o)
 					}
 				}
