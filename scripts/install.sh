@@ -73,17 +73,33 @@ mkdir -p /etc/modules-load.d && printf 'tun\n' > /etc/modules-load.d/briard.conf
 # is one netlink batch (minimal window) AND armed with a self-cancelling watchdog that
 # reverts if we can't confirm we kept our footing (DESIGN §8.4.1 "do it atomically /
 # guard it"). On reboot the same net-up runs from a oneshot unit -- no SSH to guard.
-[ -n "$NIC" ] || NIC="$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')"
+# Where does the host's L3 identity live right now? On a FRESH install it's on the physical NIC.
+# On a REINSTALL (the cattle-reset gesture: `rm -rf /opt/briard` + re-run, assertion d / B.22b) the
+# bridge already exists and carries it -- a prior install enslaved the NIC and moved addr+route onto
+# the bridge; removing /opt drops the cattle but NOT the live bridge (kernel state) or the pet
+# /var/lib. So read the snapshot from wherever the identity is now: the bridge if it's already up
+# with a physical port, else the NIC directly. Reading an already-bridged host from the NIC would
+# snapshot an empty addr and regenerate a net-up that can't restore it.
+SRC=""
+if ip link show "$BRIDGE" >/dev/null 2>&1 &&
+	ports="$(ls "/sys/class/net/$BRIDGE/brif" 2>/dev/null | grep -vx "$TAP")" && [ -n "$ports" ]; then
+	SRC="$BRIDGE"
+	[ -n "$NIC" ] || NIC="$(printf '%s\n' "$ports" | head -n1)"
+	say "reinstall: $BRIDGE already present (port $NIC); reading host identity from the bridge"
+else
+	[ -n "$NIC" ] || NIC="$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')"
+	SRC="$NIC"
+fi
 [ -n "$NIC" ] || die "no host NIC given and no default route to infer one (set BRIARD_NIC)"
 ip link show "$NIC" >/dev/null 2>&1 || die "host NIC $NIC not found"
 
-# Snapshot the NIC's current IPv4 (addr/prefix) + default gateway so net-up can carry
-# them onto the bridge and net-revert can restore them.
-ADDR="$(ip -o -4 addr show dev "$NIC" scope global 2>/dev/null | awk '{print $4; exit}')"
-# Capture the default gateway ONLY if it currently routes over the NIC we're bridging -- on a
-# single-NIC home box it does (and must move to the bridge); on a multi-NIC box the default may
-# live on another NIC, which we must NOT disturb.
-GW="$(ip -o -4 route show default 2>/dev/null | awk -v n="$NIC" 'index($0, "dev " n){print $3; exit}')"
+# Snapshot the current IPv4 (addr/prefix) + default gateway from SRC (the NIC on a fresh install,
+# the bridge on a reinstall) so net-up can carry them onto the bridge and net-revert can restore them.
+ADDR="$(ip -o -4 addr show dev "$SRC" scope global 2>/dev/null | awk '{print $4; exit}')"
+# Capture the default gateway ONLY if it currently routes over SRC -- on a single-NIC home box it
+# does (and must live on the bridge); on a multi-NIC box the default may live on another NIC, which
+# we must NOT disturb.
+GW="$(ip -o -4 route show default 2>/dev/null | awk -v n="$SRC" 'index($0, "dev " n){print $3; exit}')"
 
 # net-up: idempotent, guardless -- the reboot path. Baked with this host's values.
 cat > "$PREFIX/net-up.sh" <<EOF
