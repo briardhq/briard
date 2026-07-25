@@ -159,6 +159,7 @@ in
       drbd-witness = import ./drbd-witness.nix { inherit pkgs guestModule; };
       drbd-witness-loss = import ./drbd-witness-loss.nix { inherit pkgs guestModule; };
       single-node-promoter = import ./single-node-promoter.nix { inherit pkgs guestModule; }; # V2.0a: peer-less mode
+      runtime-join = import ./runtime-join.nix { inherit pkgs guestModule; }; # V3.6b: grow single-node -> 3-node mesh at runtime
       drbd-loopback-path = import ./drbd-loopback-path.nix { inherit pkgs guestModule; }; # V3.1d gating experiment
       witness-proxy = witnessProxy; # V3.1d: DRBD quorum through the mTLS cloud-witness relay
     };
