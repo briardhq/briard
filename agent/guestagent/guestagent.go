@@ -648,13 +648,19 @@ func dispatch(x Executor) dispatchFunc {
 			if err := json.Unmarshal(payload, &req); err != nil {
 				return nil, err
 			}
-			// `addr replace` is idempotent (no-op if already set); then ensure the link
-			// is up. Both take an explicit `dev` (portable across iproute2 versions).
-			if err := run("ip", "addr", "replace", req.CIDR, "dev", req.Dev); err != nil {
-				return nil, err
-			}
-			if err := run("ip", "link", "set", "dev", req.Dev, "up"); err != nil {
-				return nil, err
+			// Address the DRBD NIC when one is given (multi-node / a paired anchor): `addr
+			// replace` is idempotent (no-op if already set), then ensure the link is up. Both
+			// take an explicit `dev` (portable across iproute2 versions). A SINGLE node
+			// replicates over loopback and has no DRBD address yet -- it only needs its VIP
+			// device recorded -- so an empty Dev/CIDR skips addressing (the unified NIC layout:
+			// eth1 is the idle DRBD NIC until pairing addresses it, V3.6c).
+			if req.Dev != "" && req.CIDR != "" {
+				if err := run("ip", "addr", "replace", req.CIDR, "dev", req.Dev); err != nil {
+					return nil, err
+				}
+				if err := run("ip", "link", "set", "dev", req.Dev, "up"); err != nil {
+					return nil, err
+				}
 			}
 			// The VIP device is agent-determined: record it where briard-vip.service
 			// reads it (an optional EnvironmentFile). Idempotent (whole-file write).

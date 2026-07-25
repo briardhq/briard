@@ -25,7 +25,8 @@ STATE="${BRIARD_STATE:-/var/lib/briard}"
 RUNDIR="${BRIARD_RUN:-/run/briard}"
 NIC="${BRIARD_NIC:-}"                 # host NIC to enslave; empty = the default-route NIC
 BRIDGE="${BRIARD_BRIDGE:-br-briard}"
-TAP="${BRIARD_TAP:-briard0}"          # the guest's service NIC tap, on the bridge
+TAP="${BRIARD_TAP:-briard0}"          # the guest's service NIC tap (eth2, the VIP), on the bridge
+DRBD_TAP="${BRIARD_DRBD_TAP:-briard-drbd0}" # the guest's DRBD NIC tap (eth1); idle single-node, addressed on pairing
 VIP="${BRIARD_VIP:-192.168.1.100}"
 DATA_SIZE="${BRIARD_DATA_SIZE:-1G}"
 NET_GUARD_SECS="${BRIARD_NET_GUARD_SECS:-45}"
@@ -119,7 +120,7 @@ mkdir -p /etc/modules-load.d && printf 'tun\n' > /etc/modules-load.d/briard.conf
 # snapshot an empty addr and regenerate a net-up that can't restore it.
 SRC=""
 if ip link show "$BRIDGE" >/dev/null 2>&1 &&
-	ports="$(ls "/sys/class/net/$BRIDGE/brif" 2>/dev/null | grep -vx "$TAP")" && [ -n "$ports" ]; then
+	ports="$(ls "/sys/class/net/$BRIDGE/brif" 2>/dev/null | grep -vxE "$TAP|$DRBD_TAP")" && [ -n "$ports" ]; then
 	SRC="$BRIDGE"
 	[ -n "$NIC" ] || NIC="$(printf '%s\n' "$ports" | head -n1)"
 	say "reinstall: $BRIDGE already present (port $NIC); reading host identity from the bridge"
@@ -159,19 +160,25 @@ if ! { ip link show $BRIDGE >/dev/null 2>&1 && [ "\$(ip -o -4 addr show dev $BRI
 	ip link set $BRIDGE up
 	[ -n "$GW" ] && ip route replace default via $GW dev $BRIDGE || true
 fi
-# The guest's service NIC tap, on the bridge.
-if ! ip link show $TAP >/dev/null 2>&1; then
-	ip tuntap add $TAP mode tap
-	ip link set $TAP master $BRIDGE
-	ip link set $TAP up
-fi
+# The guest's two NIC taps on the bridge: the DRBD NIC (eth1, idle single-node -> addressed on
+# pairing) and the service NIC (eth2, the VIP). Both on the same L2 so a paired second anchor
+# reaches this one directly. Order sets the guest's ethN: SYSTEM_TAP is eth1, SERVICE_TAP eth2.
+for t in $DRBD_TAP $TAP; do
+	if ! ip link show \$t >/dev/null 2>&1; then
+		ip tuntap add \$t mode tap
+		ip link set \$t master $BRIDGE
+		ip link set \$t up
+	fi
+done
 EOF
 chmod +x "$PREFIX/net-up.sh"
 
 net_revert() {
 	say "net guard: reverting bridge (kept the host on $NIC)"
-	ip link set "$TAP" nomaster 2>/dev/null || true
-	ip link del "$TAP" 2>/dev/null || true
+	for t in "$TAP" "$DRBD_TAP"; do
+		ip link set "$t" nomaster 2>/dev/null || true
+		ip link del "$t" 2>/dev/null || true
+	done
 	ip link set "$NIC" nomaster 2>/dev/null || true
 	ip addr flush dev "$BRIDGE" scope global 2>/dev/null || true
 	ip link del "$BRIDGE" 2>/dev/null || true
@@ -272,7 +279,13 @@ Environment=GUEST_DISK=$OVERLAY
 Environment=DATA_DISK=$DATA
 Environment=CONTROL_SOCK=$RUNDIR/ctl.sock
 Environment=NODE=guest
+# Unified NIC layout (V3.6c): SYSTEM_TAP -> the guest's eth1 (the DRBD NIC, idle single-node --
+# DRBD replicates over loopback until a pairing addresses eth1); SERVICE_TAP -> eth2, where the VIP
+# lives (VIP_DEV), held ready so a second anchor can join without a guest reboot. SYSTEM_DEV is left
+# unset: single-node needs no DRBD address, just the NIC present.
+Environment=SYSTEM_TAP=$DRBD_TAP
 Environment=SERVICE_TAP=$TAP
+Environment=VIP_DEV=eth2
 Environment=HEALTH_URL=http://$VIP:8080/healthz
 Environment=STATUS_EVERY=5s
 Environment=ASSIGNMENT_CACHE=$STATE/assignment.json

@@ -138,6 +138,23 @@ func TestAdjustRewritesConfigAndAdjustsNeverCreatesMD(t *testing.T) {
 	}
 }
 
+// A single node has no DRBD address yet (it replicates over loopback) -- ConfigureNet with an
+// empty dev/CIDR must skip addressing entirely and ONLY record the VIP device (the unified layout:
+// eth1 is the idle DRBD NIC, the VIP lives on eth2, V3.6c). Failable: any `ip` call would be wrong.
+func TestConfigureNetVIPOnlySkipsAddressing(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.ConfigureNet(context.Background(), "", "", "eth2"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.runs) != 0 {
+		t.Errorf("single-node VIP-only config must run no ip commands, got %v", f.runs)
+	}
+	if f.files[vipEnvPath] != "VIP_DEV=eth2\n" {
+		t.Errorf("vip.env = %q, want VIP_DEV=eth2", f.files[vipEnvPath])
+	}
+}
+
 // ConfigureNet addresses the system/DRBD NIC (eth1): an idempotent `addr replace`
 // then a link up, both with an explicit `dev`. With no vipDev it writes no VIP file
 // (the guest keeps its baked default).

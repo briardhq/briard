@@ -317,10 +317,12 @@ in
 
     # 3. vip — claim the service address and gratuitous-ARP it so the L2 segment
     #    learns its (new) home. v0 uses a fixed VIP address; the *device* is
-    #    agent-determined (net.configure writes VIP_DEV to ${vipEnvPath}), because
-    #    the two-subnet layout (§3) puts the VIP on eth1 on a single-node/legacy
-    #    guest but eth2 on a data node (DRBD takes eth1). VIP_DEV falls back to the
-    #    baked default when the agent hasn't set it -- the file overrides Environment.
+    #    agent-determined (net.configure writes VIP_DEV to ${vipEnvPath}). Under the
+    #    unified NIC layout (V3.6c) eth1 is always the DRBD NIC and the VIP lives on
+    #    eth2 — the installer sets VIP_DEV=eth2 even single-node (eth1 sits idle until
+    #    a pairing addresses it), so a second anchor can join without a guest reboot.
+    #    The baked eth1 default is only the fallback for agent-less harnesses (the
+    #    lib.nix framework tests, whose lone service NIC is eth1) — the file overrides it.
     systemd.services.briard-vip = {
       description = "Briard service VIP";
       wantedBy = [ ];

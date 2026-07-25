@@ -246,7 +246,11 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		// binds/connects on it, so it must be up before drbd@<res>.target starts.
 		err = client.SetHostname(bringup, cfg.Node)
 	}
-	if err == nil && cfg.SystemDev != "" {
+	// Configure the guest's NICs when either a DRBD NIC is given (multi-node / a paired anchor --
+	// address it so DRBD binds/connects there) OR a VIP device is (the unified layout puts the VIP
+	// on eth2 even single-node, since eth1 is the idle DRBD NIC held ready for pairing -- then
+	// ConfigureNet just records VIP_DEV and skips addressing).
+	if err == nil && (cfg.SystemDev != "" || cfg.VIPDev != "") {
 		err = client.ConfigureNet(bringup, cfg.SystemDev, cfg.SystemCIDR, cfg.VIPDev)
 	}
 	if err == nil {
