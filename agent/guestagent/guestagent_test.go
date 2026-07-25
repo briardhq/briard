@@ -114,6 +114,30 @@ func TestProvisionAttachesWhenMetadataExists(t *testing.T) {
 	}
 }
 
+// Adjust (runtime mesh growth, V3.6b) rewrites the .res with the new peer set and runs
+// `drbdadm adjust` -- and CRUCIALLY never create-md's: the serving primary's disk is never
+// touched when a second anchor joins, so its UpToDate replica can't be wiped or re-seeded.
+func TestAdjustRewritesConfigAndAdjustsNeverCreatesMD(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	req := ProvisionRequest{Resource: "r0", ResConfig: "THREE-PEER-RES", ReactorConfig: "REACTOR"}
+	if err := g.Adjust(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if f.files["/etc/drbd.d/r0.res"] != "THREE-PEER-RES" {
+		t.Errorf(".res = %q, want the rewritten peer set", f.files["/etc/drbd.d/r0.res"])
+	}
+	if f.files["/etc/drbd-reactor.d/briard.toml"] != "REACTOR" {
+		t.Errorf("reactor toml = %q", f.files["/etc/drbd-reactor.d/briard.toml"])
+	}
+	// Exactly `drbdadm adjust r0` -- no create-md (the load-bearing negative: adjust must not be
+	// able to wipe the primary's replica the way a stray create-md --force could).
+	want := [][]string{{"drbdadm", "adjust", "r0"}}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v (adjust only, never create-md)", f.runs, want)
+	}
+}
+
 // ConfigureNet addresses the system/DRBD NIC (eth1): an idempotent `addr replace`
 // then a link up, both with an explicit `dev`. With no vipDev it writes no VIP file
 // (the guest keeps its baked default).

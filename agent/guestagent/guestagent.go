@@ -46,6 +46,7 @@ const (
 	verbInitUUID  = "drbd.init-uptodate" // new-current-uuid: declare a fresh resource UpToDate
 	verbReactor   = "drbd.reactor.start" // start drbd-reactor (it then promotes)
 	verbStatus    = "drbd.status"        // drbdsetup status --json -> QuorumState
+	verbAdjust    = "drbd.adjust"        // rewrite the .res + `drbdadm adjust` (runtime mesh growth, V3.6b)
 )
 
 // net.configure sets a static address on a guest NIC -- the system/DRBD NIC on the
@@ -328,6 +329,27 @@ func dispatch(x Executor) dispatchFunc {
 				return ProvisionResult{CreatedMetadata: false}, nil // existing replica / refusal: attach, don't wipe
 			}
 			return ProvisionResult{CreatedMetadata: true}, nil
+		case verbAdjust:
+			var req ProvisionRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			// Runtime mesh growth (V3.6b): rewrite the resource config with the new peer set and
+			// apply the delta to the ALREADY-RUNNING resource -- `drbdadm adjust` brings up the
+			// connection(s) to the joining node(s) with no restart and no create-md, so the serving
+			// primary's local disk stays attached and UpToDate. The joining anchor/witness themselves
+			// come up fresh via Provision+Up (FreshInit=false) and resync as SyncTarget; this side is
+			// the primary learning it now has peers. Idempotent: adjust to an unchanged config is a
+			// no-op, so a retried pair directive is safe.
+			if err := x.WriteFile(resPath(req.Resource), []byte(req.ResConfig)); err != nil {
+				return nil, err
+			}
+			if req.ReactorConfig != "" {
+				if err := x.WriteFile(reactorPath, []byte(req.ReactorConfig)); err != nil {
+					return nil, err
+				}
+			}
+			return nil, run("drbdadm", "adjust", req.Resource)
 		case verbUp:
 			req, err := resourceReq(payload)
 			if err != nil {
@@ -1087,6 +1109,14 @@ func (g *Client) Provision(ctx context.Context, req ProvisionRequest) (Provision
 // Up starts drbd@<res>.target (attach + connect; leaves the node Secondary).
 func (g *Client) Up(ctx context.Context, resource string) error {
 	return g.c.call(ctx, verbUp, resourceRequest{Resource: resource}, nil)
+}
+
+// Adjust rewrites the resource config and runs `drbdadm adjust` -- apply a peer-set change to the
+// already-running resource without a restart (runtime mesh growth, V3.6b). Called on the serving
+// primary to add a joining anchor/witness; the joining nodes come up via Provision+Up
+// (FreshInit=false) and resync. No create-md here, so the primary's disk is never touched.
+func (g *Client) Adjust(ctx context.Context, req ProvisionRequest) error {
+	return g.c.call(ctx, verbAdjust, req, nil)
 }
 
 // InitUpToDate declares a brand-new resource's data current (skips the initial
