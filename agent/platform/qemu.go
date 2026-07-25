@@ -30,6 +30,11 @@ type QEMUSpec struct {
 	SystemMAC   string // MAC for that NIC; empty = QEMU default
 	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
 	Unit        string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
+	// DataDir is qemu's firmware/BIOS blob directory, passed as `-L`. Empty = qemu's
+	// compiled-in default (correct when qemu is a distro/Nix package). The V3.6a relocatable
+	// bundle sets it to <prefix>/share/qemu: that qemu's built-in datadir is a /nix/store path
+	// absent on a stock host, so SeaBIOS/vgabios would not be found and the guest would not boot.
+	DataDir string
 }
 
 // qemuArgs renders the QEMU argv (excluding the binary). Pure; unit-tested.
@@ -45,6 +50,12 @@ func qemuArgs(s QEMUSpec) []string {
 		"-device", "virtio-serial-pci",
 		"-chardev", "socket,id=briardctl,path=" + s.ControlSock + ",server=on,wait=off",
 		"-device", "virtserialport,chardev=briardctl,name=" + guestagent.ControlPort,
+	}
+	if s.DataDir != "" {
+		// Point qemu at the bundled firmware dir (V3.6a): its compiled-in datadir is a
+		// /nix/store path that does not exist on a stock host, so SeaBIOS/vgabios must be
+		// found here or the guest never boots.
+		args = append(args, "-L", s.DataDir)
 	}
 	if s.SerialLog != "" {
 		// Capture the guest's ttyS0 console (kernel + systemd) for debugging.

@@ -1,0 +1,248 @@
+#!/bin/sh
+# briard free-local one-command install (V3.6a, assertion b).
+#
+#   curl -fsSL https://briard.casa/install.sh | sh
+#
+# Brings a stock single-node Linux host to GREEN: a wired L2 bridge enslaving the host
+# NIC, a guest VM (booted by our BUNDLED qemu -- no distro qemu, DESIGN §8.4.1) holding
+# the VIP, a single-node DRBD data volume (guest-side), and a payload service reachable
+# at the VIP on the LAN. No cloud, no name (rung 0).
+#
+# Cattle/pet FHS (DESIGN §8.4.1, [[v3-6-stranger-install]]):
+#   /opt/briard   = cattle: signed, self-updating binaries + qemu bundle + guest image.
+#                   `rm -rf /opt/briard` + reinstall = a fresh host.
+#   /var/lib/briard = pet: the DRBD data volume + identity -- survives reinstall (B.22b).
+#   /run/briard   = tmpfs flags.
+#
+# Artifact source: BRIARD_ARTIFACTS=<dir> installs from a local, already-verified staging
+# dir (the hermetic install-bringup test, and a future offline install). Unset = the
+# signed network fetch over the V3.4c channel -- assertion (e), not yet wired here.
+set -eu
+
+# ---- knobs (env-overridable; the test pins the deterministic ones) -----------------
+PREFIX="${BRIARD_PREFIX:-/opt/briard}"
+STATE="${BRIARD_STATE:-/var/lib/briard}"
+RUNDIR="${BRIARD_RUN:-/run/briard}"
+NIC="${BRIARD_NIC:-}"                 # host NIC to enslave; empty = the default-route NIC
+BRIDGE="${BRIARD_BRIDGE:-br-briard}"
+TAP="${BRIARD_TAP:-briard0}"          # the guest's service NIC tap, on the bridge
+VIP="${BRIARD_VIP:-192.168.1.100}"
+DATA_SIZE="${BRIARD_DATA_SIZE:-1G}"
+NET_GUARD_SECS="${BRIARD_NET_GUARD_SECS:-45}"
+UNIT_DIR="${BRIARD_UNIT_DIR:-/etc/systemd/system}" # /run/systemd/system for a read-only-/etc host
+NET_PEER="${BRIARD_NET_PEER:-}"       # a LAN host to ping to confirm we kept our footing
+
+say() { printf 'briard: %s\n' "$*"; }
+die() { printf 'briard: ERROR: %s\n' "$*" >&2; exit 1; }
+
+# ---- 0. root -----------------------------------------------------------------------
+[ "$(id -u)" = 0 ] || die "run as root (curl ... | sudo sh)"
+
+# ---- 1. stage the artifacts (cattle) -----------------------------------------------
+# Lay down /opt/briard from the staging dir. The agent binary + qemu bundle + guest
+# image are the self-updating cattle; the base guest image is read-only backing.
+mkdir -p "$PREFIX/agent" "$PREFIX/qemu" "$PREFIX/guest-image" "$STATE" "$RUNDIR"
+if [ -n "${BRIARD_ARTIFACTS:-}" ]; then
+	src="$BRIARD_ARTIFACTS"
+	[ -x "$src/briard-agent" ] || die "staging dir $src has no briard-agent"
+	install -m0755 "$src/briard-agent" "$PREFIX/agent/briard-agent"
+	cp -a "$src/qemu/." "$PREFIX/qemu/"
+	chmod -R u+w "$PREFIX/qemu"
+	cp -f "$src/nixos.qcow2" "$PREFIX/guest-image/nixos.qcow2"
+else
+	die "network fetch is assertion (e) (V3.4c signed channel); set BRIARD_ARTIFACTS=<dir> for now"
+fi
+AGENT="$PREFIX/agent/briard-agent"
+QEMU="$PREFIX/qemu/bin/qemu-system-x86_64"
+QEMU_DATADIR="$PREFIX/qemu/share/qemu"
+
+# ---- 2. the machine report card (the admission gate) -------------------------------
+# Refuse-with-the-fix-named on an unbringable host, before we touch networking or boot
+# a VM -- never a half-install (assertion c, already built).
+say "checking host readiness ..."
+"$AGENT" --report-card || die "host is not ready (see the fix above); nothing was changed"
+
+# ---- 3. host footprint: the tun module ---------------------------------------------
+modprobe tun 2>/dev/null || true
+[ -e /dev/net/tun ] || die "/dev/net/tun absent (kernel built without CONFIG_TUN)"
+mkdir -p /etc/modules-load.d && printf 'tun\n' > /etc/modules-load.d/briard.conf
+
+# ---- 4. networking: the wired L2 bridge (the NIC-enslave / SSH-risk moment) ---------
+# Enslaving the host's primary NIC to the bridge briefly moves its L3 identity; on a
+# remote-adopted box that can cut the very SSH session running this script. So the move
+# is one netlink batch (minimal window) AND armed with a self-cancelling watchdog that
+# reverts if we can't confirm we kept our footing (DESIGN §8.4.1 "do it atomically /
+# guard it"). On reboot the same net-up runs from a oneshot unit -- no SSH to guard.
+[ -n "$NIC" ] || NIC="$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')"
+[ -n "$NIC" ] || die "no host NIC given and no default route to infer one (set BRIARD_NIC)"
+ip link show "$NIC" >/dev/null 2>&1 || die "host NIC $NIC not found"
+
+# Snapshot the NIC's current IPv4 (addr/prefix) + default gateway so net-up can carry
+# them onto the bridge and net-revert can restore them.
+ADDR="$(ip -o -4 addr show dev "$NIC" scope global 2>/dev/null | awk '{print $4; exit}')"
+# Capture the default gateway ONLY if it currently routes over the NIC we're bridging -- on a
+# single-NIC home box it does (and must move to the bridge); on a multi-NIC box the default may
+# live on another NIC, which we must NOT disturb.
+GW="$(ip -o -4 route show default 2>/dev/null | awk -v n="$NIC" 'index($0, "dev " n){print $3; exit}')"
+
+# net-up: idempotent, guardless -- the reboot path. Baked with this host's values.
+cat > "$PREFIX/net-up.sh" <<EOF
+#!/bin/sh
+set -eu
+# Run under systemd (briard-net.service), whose default PATH is minimal -- pin one that finds ip
+# on a stock host (/usr/sbin, /sbin) AND on NixOS (/run/current-system/sw/bin).
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin:/run/wrappers/bin"
+# Already bridged? (idempotent on reboot / re-run.)
+if ! { ip link show $BRIDGE >/dev/null 2>&1 && [ "\$(ip -o -4 addr show dev $BRIDGE scope global | awk '{print \$4; exit}')" = "$ADDR" ]; }; then
+	ip link add name $BRIDGE type bridge 2>/dev/null || true
+	ip link set $NIC master $BRIDGE
+	# Pin the bridge MAC to the enslaved NIC's own MAC (a fresh bridge otherwise keeps a random
+	# MAC): keeps the host's L2 identity stable across the enslave, so peers' ARP caches for our
+	# address stay valid and frames still egress from the MAC the NIC was assigned.
+	ip link set $BRIDGE address \$(cat /sys/class/net/$NIC/address)
+	ip addr flush dev $NIC scope global 2>/dev/null || true
+	[ -n "$ADDR" ] && ip addr replace $ADDR dev $BRIDGE || true
+	ip link set $NIC up
+	ip link set $BRIDGE up
+	[ -n "$GW" ] && ip route replace default via $GW dev $BRIDGE || true
+fi
+# The guest's service NIC tap, on the bridge.
+if ! ip link show $TAP >/dev/null 2>&1; then
+	ip tuntap add $TAP mode tap
+	ip link set $TAP master $BRIDGE
+	ip link set $TAP up
+fi
+EOF
+chmod +x "$PREFIX/net-up.sh"
+
+net_revert() {
+	say "net guard: reverting bridge (kept the host on $NIC)"
+	ip link set "$TAP" nomaster 2>/dev/null || true
+	ip link del "$TAP" 2>/dev/null || true
+	ip link set "$NIC" nomaster 2>/dev/null || true
+	ip addr flush dev "$BRIDGE" scope global 2>/dev/null || true
+	ip link del "$BRIDGE" 2>/dev/null || true
+	[ -n "$ADDR" ] && ip addr replace "$ADDR" dev "$NIC" 2>/dev/null || true
+	[ -n "$GW" ] && ip route replace default via "$GW" dev "$NIC" 2>/dev/null || true
+}
+
+confirm_net() {
+	# We kept our footing iff the bridge carries our address and (if we have a peer or gateway)
+	# it is still reachable. The caller settles first: an ARP fired the instant the port comes up
+	# fails and parks the neighbor in FAILED, and rapid retries then reuse that dead entry instead
+	# of re-soliciting. So flush any stale neighbor and space the probes by a second so each is a
+	# fresh solicitation.
+	ip -o -4 addr show dev "$BRIDGE" scope global 2>/dev/null | grep -qw "${ADDR%%/*}" || return 1
+	target="${NET_PEER:-$GW}"
+	[ -z "$target" ] && return 0
+	ip neigh flush dev "$BRIDGE" 2>/dev/null || true
+	i=0
+	while [ "$i" -lt 6 ]; do
+		ping -c1 -W2 "$target" >/dev/null 2>&1 && return 0
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
+}
+
+say "bridging $NIC -> $BRIDGE (guard: auto-revert in ${NET_GUARD_SECS}s if this stalls)"
+rm -f "$RUNDIR/net-ok"
+# Watchdog: a pure backstop for the case where this script is KILLED between enslaving the NIC and
+# confirming (e.g. the operator's SSH dies mid-run) -- it reverts so the box isn't stranded off the
+# net. The normal success/failure paths below signal or cancel it explicitly, so it never fires
+# during an install that runs to completion. The subshell inherits net_revert + the vars.
+( sleep "$NET_GUARD_SECS"; [ -e "$RUNDIR/net-ok" ] || net_revert ) &
+guard=$!
+sh "$PREFIX/net-up.sh"
+# Let the bridge port + the NIC's L2 settle before probing (see confirm_net): a probe fired the
+# instant the port comes up parks the neighbor in FAILED and poisons the retries.
+sleep 3
+if confirm_net; then
+	: > "$RUNDIR/net-ok"
+	kill "$guard" 2>/dev/null || true
+	say "bridge up, host connectivity confirmed"
+else
+	net_revert # a genuine loss -- revert now (don't wait out the backstop) and bail
+	: > "$RUNDIR/net-ok"
+	kill "$guard" 2>/dev/null || true
+	die "lost host connectivity after bridging; reverted to $NIC"
+fi
+
+# ---- 5. disks: the pet data volume + the (cattle) guest overlay ---------------------
+# data.img is the single-node DRBD backing -- pet, created once, preserved across a
+# reinstall (B.22b). The guest overlay is cattle: a writable qcow2 backed by the
+# read-only base image, recreated every install (the base may have moved).
+DATA="$STATE/data.img"
+if [ ! -f "$DATA" ]; then
+	say "creating the pet data volume ($DATA_SIZE) at $DATA"
+	truncate -s "$DATA_SIZE" "$DATA"
+fi
+OVERLAY="$PREFIX/guest.qcow2"   # cattle: recreated each install, dropped by `rm -rf /opt/briard`
+say "creating the guest overlay at $OVERLAY"
+rm -f "$OVERLAY"
+if ! "$PREFIX/qemu/bin/qemu-img" create -f qcow2 \
+	-b "$PREFIX/guest-image/nixos.qcow2" -F qcow2 "$OVERLAY"; then
+	die "qemu-img create failed (rc=$?)"
+fi
+say "guest overlay created"
+
+# ---- 6. the units: net (reboot re-create) + the agent ------------------------------
+say "writing systemd units to $UNIT_DIR"
+mkdir -p "$UNIT_DIR"
+cat > "$UNIT_DIR/briard-net.service" <<EOF
+[Unit]
+Description=briard host networking (bridge + service tap)
+After=network-pre.target
+Wants=network-pre.target
+Before=briard-agent.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$PREFIX/net-up.sh
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > "$UNIT_DIR/briard-agent.service" <<EOF
+[Unit]
+Description=briard host agent (V3.6a free-local single node)
+After=briard-net.service
+Requires=briard-net.service
+[Service]
+# The agent shells out to systemd-run/systemctl by name; give it a PATH that resolves them on a
+# stock host (/usr/bin) AND on NixOS (/run/current-system/sw/bin), since a unit's default is minimal.
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin:/run/wrappers/bin
+Environment=QEMU=$QEMU
+Environment=QEMU_DATADIR=$QEMU_DATADIR
+Environment=ACCEL=kvm:tcg
+Environment=GUEST_DISK=$OVERLAY
+Environment=DATA_DISK=$DATA
+Environment=CONTROL_SOCK=$RUNDIR/ctl.sock
+Environment=NODE=guest
+Environment=SERVICE_TAP=$TAP
+Environment=HEALTH_URL=http://$VIP:8080/healthz
+Environment=STATUS_EVERY=5s
+Environment=ASSIGNMENT_CACHE=$STATE/assignment.json
+ExecStart=$AGENT
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+EOF
+
+if command -v systemctl >/dev/null 2>&1; then
+	say "daemon-reload"
+	systemctl daemon-reload
+	if [ "$UNIT_DIR" = /etc/systemd/system ]; then
+		# Persistent install: enable (survive reboot) + start now.
+		say "enabling briard-net + briard-agent"
+		systemctl enable --now briard-net.service briard-agent.service
+	else
+		# Units in a non-persistent dir (e.g. /run) can't be enabled; just start them.
+		say "starting briard-net + briard-agent"
+		systemctl start briard-net.service briard-agent.service
+	fi
+	say "installed. the guest is booting; the payload will answer at http://$VIP:8080/"
+else
+	die "no systemd (this install path targets systemd hosts)"
+fi

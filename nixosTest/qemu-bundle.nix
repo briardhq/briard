@@ -28,25 +28,31 @@ let
   # install to /opt/briard, so baking that prefix is correct + still fully off /nix.
   installPrefix = "/opt/briard/qemu";
 
-  # relocate: copy qemu-system-x86_64 + its transitive .so closure + the loader into a flat tree,
-  # then patchelf the interpreter to <prefix>/lib and every RPATH to $ORIGIN-relative. dlopen'd
-  # modules are NOT captured by ldd -- baseQemu with modules is a known gap for booting (block
-  # drivers); --version + accel probing don't dlopen, which is what assertion (a) proves.
+  # The binaries the free-local install needs: qemu-system-x86_64 to boot the guest, and
+  # qemu-img to make the writable guest overlay at install time (the installer ships its own
+  # qemu, so it can't lean on a distro qemu-img). They share one qemu build, so one identical
+  # .so closure -- relocate both into $out/bin over the shared $out/lib.
+  qemuBins = "qemu-system-x86_64 qemu-img";
+
+  # relocate: copy the qemu binaries + their transitive .so closure + the loader into a flat
+  # tree, then patchelf the interpreter to <prefix>/lib and every RPATH to $ORIGIN-relative.
+  # dlopen'd modules are NOT captured by ldd -- baseQemu with modules is a known gap for booting
+  # (block drivers); --version + accel probing don't dlopen, which is what assertion (a) proves.
   bundle = pkgs.runCommand "briard-qemu-bundle" {
     nativeBuildInputs = [ pkgs.patchelf pkgs.glibc.bin pkgs.coreutils ];
-    inherit installPrefix;
+    inherit installPrefix qemuBins;
   } ''
     mkdir -p "$out/bin" "$out/lib"
-    src=${baseQemu}/bin/qemu-system-x86_64
-    cp "$src" "$out/bin/qemu-system-x86_64"
-    chmod u+w "$out/bin/qemu-system-x86_64"
-
-    # Transitive shared-library closure (ldd shows the full transitive set for a non-dlopen binary).
-    for so in $(ldd "$src" | awk '{print $3}' | grep '^/'); do
-      cp -Ln "$so" "$out/lib/" 2>/dev/null || true
+    for b in $qemuBins; do
+      cp "${baseQemu}/bin/$b" "$out/bin/$b"
+      chmod u+w "$out/bin/$b"
+      # Transitive shared-library closure (ldd shows the full transitive set for a non-dlopen binary).
+      for so in $(ldd "${baseQemu}/bin/$b" | awk '{print $3}' | grep '^/'); do
+        cp -Ln "$so" "$out/lib/" 2>/dev/null || true
+      done
     done
-    # The dynamic loader itself.
-    loader=$(patchelf --print-interpreter "$src")
+    # The dynamic loader itself (identical for both binaries).
+    loader=$(patchelf --print-interpreter "${baseQemu}/bin/qemu-system-x86_64")
     cp -Ln "$loader" "$out/lib/$(basename "$loader")" 2>/dev/null || true
 
     chmod -R u+w "$out/lib"
@@ -57,8 +63,10 @@ let
     # locate libc.so.6 in lib/. The loader itself must stay pristine -- patchelf'ing ld-linux
     # corrupts it (segfault in _dl_start), so it is explicitly excluded from the rpath pass below.
     loaderBase=$(basename "$loader")
-    patchelf --set-interpreter "${installPrefix}/lib/$loaderBase" \
-             --set-rpath '$ORIGIN/../lib' "$out/bin/qemu-system-x86_64"
+    for b in $qemuBins; do
+      patchelf --set-interpreter "${installPrefix}/lib/$loaderBase" \
+               --set-rpath '$ORIGIN/../lib' "$out/bin/$b"
+    done
     for l in "$out"/lib/*.so*; do
       [ -f "$l" ] || continue
       case "$(basename "$l")" in
@@ -67,9 +75,27 @@ let
       patchelf --set-rpath '$ORIGIN' "$l" 2>/dev/null || true
     done
 
+    # Firmware/BIOS blobs (V3.6a, assertion b): --version needs none of these, but BOOTING a
+    # disk does -- qemu's compiled-in datadir is a /nix/store path absent on a stock host, so
+    # SeaBIOS/vgabios/option-ROMs must travel in the bundle and the launcher points `-L` here
+    # (QEMU_DATADIR -> platform.qemuArgs). baseQemu's share/qemu is ~300 MB (every arch's
+    # firmware + UEFI images); an x86 SeaBIOS disk boot with virtio needs only this handful, so
+    # we copy an allowlist (KB each) rather than the whole tree. A missing one surfaces as a
+    # firmware-not-found / "No bootable device" in the boot test, not a silent hang.
+    mkdir -p "$out/share/qemu"
+    for f in \
+      bios-256k.bin bios.bin \
+      kvmvapic.bin linuxboot_dma.bin pvh.bin \
+      vgabios-stdvga.bin vgabios-bochs-display.bin vgabios.bin \
+      efi-virtio.rom ; do
+      cp -Ln "${baseQemu}/share/qemu/$f" "$out/share/qemu/$f" 2>/dev/null || true
+    done
+
     # A record of what we bundled, for debugging drift.
-    ${pkgs.file}/bin/file "$out/bin/qemu-system-x86_64" > "$out/PROVENANCE" || true
+    for b in $qemuBins; do ${pkgs.file}/bin/file "$out/bin/$b" >> "$out/PROVENANCE" || true; done
     echo "prefix=${installPrefix}" >> "$out/PROVENANCE"
+    echo "firmware:" >> "$out/PROVENANCE"
+    ls "$out/share/qemu" >> "$out/PROVENANCE" || true
   '';
 
   # The hermetic proof: install the bundle at its real prefix, hide /nix behind an empty tmpfs in a
@@ -111,6 +137,23 @@ let
           "unshare --mount --propagation private "
           + "sh -c 'mount -t tmpfs none /nix && exec ${pkgs.hello}/bin/hello --version'"
       )
+
+      # Firmware travels with the bundle (assertion b prerequisite): the SeaBIOS blob a disk
+      # boot needs resolves off /opt under the /nix mask -- qemu's compiled-in datadir is a
+      # /nix path, so without this the guest would not boot. (The actual boot is proven in
+      # install-bringup.nix; here we only assert the blob is present + reachable off /nix.)
+      machine.succeed(
+          "unshare --mount --propagation private "
+          + "sh -c 'mount -t tmpfs none /nix && test -s /opt/briard/qemu/share/qemu/bios-256k.bin'"
+      )
+
+      # qemu-img travels too (the installer makes the guest overlay with it) and relocates the
+      # same way -- prove it runs off /opt with /nix masked.
+      out = machine.succeed(
+          "unshare --mount --propagation private "
+          + "sh -c 'mount -t tmpfs none /nix && exec /opt/briard/qemu/bin/qemu-img --version'"
+      )
+      assert "qemu-img" in out, "bundled qemu-img did not run with /nix hidden"
     '';
   };
 in

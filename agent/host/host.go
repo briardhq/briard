@@ -62,6 +62,7 @@ func deriveMAC(node, role string) string {
 type Config struct {
 	// Guest VM (mapped onto platform.QEMUSpec).
 	QEMUBinary  string
+	QEMUDataDir string // qemu `-L` firmware dir; "" = qemu's default (set for the V3.6a relocatable bundle)
 	Accel       string
 	MemoryMB    int
 	Cores       int
@@ -152,6 +153,7 @@ type guestReader interface {
 func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	qspec := platform.QEMUSpec{
 		Binary:      cfg.QEMUBinary,
+		DataDir:     cfg.QEMUDataDir,
 		Accel:       cfg.Accel,
 		MemoryMB:    cfg.MemoryMB,
 		Cores:       cfg.Cores,

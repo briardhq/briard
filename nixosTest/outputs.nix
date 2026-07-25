@@ -135,6 +135,14 @@ let
 
   # V3.6a (c): the machine report card on a real host (the free-local install gate).
   reportCard = import ./report-card.nix { inherit pkgs; agent = agentPkg; };
+
+  # V3.6a (b): the whole free-local `curl | sh` install -> green, proven by an OFF-BOX LAN client
+  # reaching the payload at the VIP. Uses the bundled qemu (no distro qemu) + a nested guest.
+  installBringup = import ./install-bringup.nix {
+    inherit pkgs guestDisk;
+    agent = agentPkg;
+    qemuBundle = qemuBundle.bundle;
+  };
 in
 {
   # The hermetic mechanism tests, grouped into tags. flake.nix turns each group into
@@ -200,6 +208,7 @@ in
     install = {
       qemu-bundle = qemuBundle.test;
       report-card = reportCard;
+      install-bringup = installBringup; # V3.6a (b): curl|sh -> green, off-box client reaches the VIP (nested KVM)
     };
 
     # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix

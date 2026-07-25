@@ -63,6 +63,19 @@ func TestQEMUArgsSystemTapOnly(t *testing.T) {
 	}
 }
 
+// DataDir renders `-L <dir>` (the V3.6a bundle's firmware path); empty omits it so a
+// distro/Nix qemu keeps its compiled-in default.
+func TestQEMUArgsDataDir(t *testing.T) {
+	with := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s", DataDir: "/opt/briard/qemu/share/qemu"}), " ")
+	if !strings.Contains(with, "-L /opt/briard/qemu/share/qemu") {
+		t.Errorf("DataDir should render -L:\n%s", with)
+	}
+	without := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s"}), " ")
+	if strings.Contains(without, "-L ") {
+		t.Errorf("empty DataDir should omit -L:\n%s", without)
+	}
+}
+
 // Without disks/bridge, no -drive/-netdev appear, but the control channel and
 // headless flags always do.
 func TestQEMUArgsMinimal(t *testing.T) {

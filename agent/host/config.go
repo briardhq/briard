@@ -43,6 +43,7 @@ func ConfigFromEnv() Config {
 	}
 	cfg := Config{
 		QEMUBinary:  env("QEMU", "qemu-system-x86_64"),
+		QEMUDataDir: os.Getenv("QEMU_DATADIR"), // "" -> qemu default; the V3.6a bundle sets <prefix>/share/qemu
 		Accel:       env("ACCEL", "kvm:tcg"),
 		MemoryMB:    atoi(os.Getenv("MEMORY_MB"), 2048),
 		Cores:       atoi(os.Getenv("CORES"), 2),
