@@ -27,12 +27,14 @@ NIC="${BRIARD_NIC:-}"                 # host NIC to enslave/parent; empty = the 
 BRIDGE="${BRIARD_BRIDGE:-br-briard}"
 TAP="${BRIARD_TAP:-briard0}"          # the guest's service NIC (eth2, the VIP)
 DRBD_TAP="${BRIARD_DRBD_TAP:-briard-drbd0}" # the guest's DRBD NIC (eth1); idle single-node, addressed on pairing
-# Net substrate (V3.6d, §5): "bridge" (default) enslaves the host NIC to an L2 bridge and puts the
-# guest's NICs on it as taps -- invasive (moves the host IP, the SSH-risk moment) but universal.
-# "macvtap" makes the guest's NICs macvtap children of the host NIC directly: L2 citizenship with NO
-# bridge and NO host-IP move, so no SSH-risk moment and no net guard. TAP/DRBD_TAP name the devices
-# either way. macvtap is the intended direction, gated on the §5 caveats -- opt-in until green.
-NET_MODE="${BRIARD_NET_MODE:-bridge}"
+# Net substrate (V3.6d, §5). "macvtap" (DEFAULT) makes the guest's NICs macvtap children of the host
+# NIC directly: L2 citizenship with NO bridge and NO host-IP move, so no SSH-risk moment and no net
+# guard -- the least invasive substrate, proven green (install-macvtap) and validated ≤ bridge on the
+# §5 caveats. "bridge" is the validated fallback (BRIARD_NET_MODE=bridge): enslaves the host NIC to an
+# L2 bridge and puts the guest's NICs on it as taps -- more invasive (moves the host IP), but lets a
+# user AT the host reach the guest VIP (macvtap isolates host↔guest). TAP/DRBD_TAP name the devices
+# either way.
+NET_MODE="${BRIARD_NET_MODE:-macvtap}"
 VIP="${BRIARD_VIP:-192.168.1.100}"
 DATA_SIZE="${BRIARD_DATA_SIZE:-1G}"
 NET_GUARD_SECS="${BRIARD_NET_GUARD_SECS:-45}"

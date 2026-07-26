@@ -1,5 +1,6 @@
-# V3.6d step (2): the free-local install on the MACVTAP substrate (§5), proving exactly the
-# delta over the bridge path (install-bringup.nix), not re-proving the mode-independent chain.
+# V3.6d step (2): the free-local install on the MACVTAP substrate (§5) -- the DEFAULT substrate as
+# of V3.6d (install-bringup.nix now pins the bridge fallback). Proves exactly the delta over the
+# bridge path, not re-proving the mode-independent chain.
 #
 # The bridge path already proves the report-card gate, the bundled qemu, DRBD converge, the
 # VIP, off-box reach, and the cattle/pet reinstall. Under macvtap those are unchanged; what is
