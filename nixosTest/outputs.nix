@@ -83,8 +83,7 @@ let
     agent = agentPkg;
     guestDisk = deadmanGuestDisk;
   };
-  managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; }; # V3.6d: stays on bridge (see note in the test)
-  managedUpgradeMacvtap = import ./managed-upgrade-macvtap.nix { inherit pkgs guestDisk netWrap; driver = driverPkg; }; # B.37: the shim-vs-real-defect experiment (client-based, no shim)
+  managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk netWrap; driver = driverPkg; }; # V3.6d/B.37: macvtap default, client-based VIP reach
 
   # V3.4b: the host-agent self-update PIVOT — the frozen, agent-independent commit/revert
   # mechanism (Type=notify gate). Hermetic (a single VM, no nested guest): the stub stands in
@@ -213,7 +212,6 @@ in
       agent-readopt = agentReadopt; # V3.4a: an agent restart re-adopts the running guest (DESIGN §8.8)
       agent-deadman = agentDeadman; # V3.4d: a lone node holds (never self-outages) when its agent dies
       managed-upgrade = managedUpgrade;
-      managed-upgrade-macvtap = managedUpgradeMacvtap; # B.37: same rollback, macvtap + off-box client (no shim)
       converge-system = convergeSystem;
       maintenance-contract = maintenanceContract;
     };
