@@ -8,11 +8,21 @@ import (
 // Peer is one node's placement in a DRBD resource. Address is "ip:port" on the
 // private replication subnet (DESIGN §3); Disk is the backing device, or empty
 // for a diskless witness (DESIGN §2 quorum tiebreaker).
+//
+// WitnessLocal, when set on a disk anchor, is that anchor's own "ip:port" on the
+// private guest↔host witness link (e.g. "10.9.9.2:7789"). Its presence — together
+// with a diskless witness peer whose Address is the host forwarder — switches
+// Config to explicit `connection` stanzas (V3.6c iii-a): the anchor reaches the
+// cloud witness through its OWN host's forwarder, so the witness path needs a
+// per-connection local address distinct from the anchor's LAN mesh Address, which
+// connection-mesh (one address per node) cannot express. Empty = the plain
+// single-node / LAN-witness case, rendered as before.
 type Peer struct {
-	Name    string
-	NodeID  int
-	Address string
-	Disk    string
+	Name         string
+	NodeID       int
+	Address      string
+	Disk         string
+	WitnessLocal string
 }
 
 // Resource describes a single-volume DRBD 9 resource. The safety options are
@@ -26,7 +36,10 @@ type Resource struct {
 	Peers  []Peer
 }
 
-// Config renders the resource as a drbd.d/<name>.res file.
+// Config renders the resource as a drbd.d/<name>.res file. A plain resource uses
+// the connection-mesh form (one address per node, DRBD wires the pairs). A
+// forwarded-witness resource (V3.6c) instead uses explicit `connection` stanzas
+// so the anchor↔witness path can carry its own local address — see witnessSplit.
 func (r Resource) Config() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "resource %s {\n", r.Name)
@@ -37,26 +50,92 @@ func (r Resource) Config() string {
 	b.WriteString("\t\ton-no-quorum io-error;\n")
 	b.WriteString("\t\ton-suspended-primary-outdated force-secondary;\n")
 	b.WriteString("\t}\n")
+	if witness, anchors, ok := r.witnessSplit(); ok {
+		r.writeExplicit(&b, witness, anchors)
+	} else {
+		r.writeMesh(&b)
+	}
+	b.WriteString("}\n")
+	return b.String()
+}
+
+// writeOn renders one node's `on` block. withAddr controls the `address` line:
+// connection-mesh puts each node's address here; the explicit-connection form
+// keeps addresses in the connections (a node's two links use different locals).
+func (r Resource) writeOn(b *strings.Builder, p Peer, withAddr bool) {
+	fmt.Fprintf(b, "\ton %s {\n", p.Name)
+	fmt.Fprintf(b, "\t\tnode-id %d;\n", p.NodeID)
+	if withAddr {
+		fmt.Fprintf(b, "\t\taddress %s;\n", p.Address)
+	}
+	b.WriteString("\t\tvolume 0 {\n")
+	fmt.Fprintf(b, "\t\t\tdevice %s;\n", r.Device)
+	if p.Disk == "" {
+		b.WriteString("\t\t\tdisk none;\n")
+	} else {
+		fmt.Fprintf(b, "\t\t\tdisk %s;\n", p.Disk)
+		b.WriteString("\t\t\tmeta-disk internal;\n")
+	}
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t}\n")
+}
+
+// writeMesh is the plain form: each node carries its address, connection-mesh
+// wires every pair. Unchanged from the pre-V3.6c renderer.
+func (r Resource) writeMesh(b *strings.Builder) {
 	hosts := make([]string, len(r.Peers))
 	for i, p := range r.Peers {
 		hosts[i] = p.Name
-		fmt.Fprintf(&b, "\ton %s {\n", p.Name)
-		fmt.Fprintf(&b, "\t\tnode-id %d;\n", p.NodeID)
-		fmt.Fprintf(&b, "\t\taddress %s;\n", p.Address)
-		b.WriteString("\t\tvolume 0 {\n")
-		fmt.Fprintf(&b, "\t\t\tdevice %s;\n", r.Device)
-		if p.Disk == "" {
-			b.WriteString("\t\t\tdisk none;\n")
-		} else {
-			fmt.Fprintf(&b, "\t\t\tdisk %s;\n", p.Disk)
-			b.WriteString("\t\t\tmeta-disk internal;\n")
-		}
-		b.WriteString("\t\t}\n")
+		r.writeOn(b, p, true)
+	}
+	fmt.Fprintf(b, "\tconnection-mesh {\n\t\thosts %s;\n\t}\n", strings.Join(hosts, " "))
+}
+
+// writeExplicit is the forwarded-witness form (V3.6c iii-a, the nixosTest/
+// witness-proxy.nix shape): addresses live in the connections. The disk anchors
+// interconnect directly on their LAN addresses; each anchor reaches the diskless
+// witness through its OWN host forwarder (WitnessLocal → witness.Address). Targets
+// the 2-anchor home — the anchor interconnect is a single pairwise `connection`.
+func (r Resource) writeExplicit(b *strings.Builder, witness Peer, anchors []Peer) {
+	for _, p := range r.Peers {
+		r.writeOn(b, p, false)
+	}
+	b.WriteString("\tconnection {\n")
+	for _, a := range anchors {
+		fmt.Fprintf(b, "\t\thost %s address %s;\n", a.Name, a.Address)
+	}
+	b.WriteString("\t}\n")
+	for _, a := range anchors {
+		b.WriteString("\tconnection {\n")
+		fmt.Fprintf(b, "\t\thost %s address %s;\n", a.Name, a.WitnessLocal)
+		fmt.Fprintf(b, "\t\thost %s address %s;\n", witness.Name, witness.Address)
 		b.WriteString("\t}\n")
 	}
-	fmt.Fprintf(&b, "\tconnection-mesh {\n\t\thosts %s;\n\t}\n", strings.Join(hosts, " "))
-	b.WriteString("}\n")
-	return b.String()
+}
+
+// witnessSplit recognises a forwarded-witness mesh (V3.6c): exactly one diskless
+// peer and every disk anchor carrying a WitnessLocal. Returns the witness + the
+// disk anchors so Config renders explicit connections. Otherwise ok=false and the
+// resource renders as a plain connection-mesh — so single-node and the V3.6b
+// LAN-witness case (a diskless peer but no WitnessLocal) are unchanged.
+func (r Resource) witnessSplit() (witness Peer, anchors []Peer, ok bool) {
+	var diskless []Peer
+	for _, p := range r.Peers {
+		if p.Disk == "" {
+			diskless = append(diskless, p)
+		} else {
+			anchors = append(anchors, p)
+		}
+	}
+	if len(diskless) != 1 || len(anchors) == 0 {
+		return Peer{}, nil, false
+	}
+	for _, a := range anchors {
+		if a.WitnessLocal == "" {
+			return Peer{}, nil, false
+		}
+	}
+	return diskless[0], anchors, true
 }
 
 // ReactorConfig renders the drbd-reactor promoter snippet: the ordered unit that
