@@ -36,9 +36,13 @@ type QEMUSpec struct {
 	// (`fd=N` on /dev/tap<ifindex>), which gives the guest L2 citizenship without a host bridge
 	// (§5). The witness NIC is ALWAYS a plain tap regardless -- macvtap isolates guest<->host,
 	// which is exactly the private link the witness-forwarder needs (V3.6c).
-	NetMode   string
-	SerialLog string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
-	Unit      string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
+	NetMode string
+	// NetWrapBin is the bundled fd-passing launch wrapper (briard-net-wrap) required by
+	// NetMacvtap: systemd-run starts the guest via PID 1, so the agent cannot hand qemu an
+	// inherited macvtap fd (§5). Empty in NetBridge mode (qemu opens taps by name).
+	NetWrapBin string
+	SerialLog  string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
+	Unit       string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
 	// DataDir is qemu's firmware/BIOS blob directory, passed as `-L`. Empty = qemu's
 	// compiled-in default (correct when qemu is a distro/Nix package). The V3.6a relocatable
 	// bundle sets it to <prefix>/share/qemu: that qemu's built-in datadir is a /nix/store path
@@ -140,6 +144,30 @@ func netdevArg(id, dev, mode string, fd int) string {
 	return "tap,id=" + id + ",ifname=" + dev + ",script=no,downscript=no"
 }
 
+// launchExec assembles the ExecStart argv (everything after systemd-run's `--`). Pure;
+// unit-tested. In NetBridge mode qemu runs directly. In NetMacvtap mode qemu runs behind
+// the bundled fd-passing wrapper (§5): `briard-net-wrap <dev> <mac> <fd> [<dev> <mac> <fd>]
+// -- qemu ...`. The wrapper pins each macvtap's MAC (matching qemu's mac=), brings it up,
+// opens its /dev/tap<ifindex> chardev on the given fd, then execs qemu, which inherits the
+// fds referenced by the `fd=` netdevs. The witness NIC is never listed here -- it is a plain
+// tap qemu opens by name. Triples are separate argv words (not delimited), so a MAC's colons
+// never need escaping.
+func launchExec(s QEMUSpec) []string {
+	qemu := append([]string{s.Binary}, qemuArgs(s)...)
+	if s.NetMode != NetMacvtap {
+		return qemu
+	}
+	exec := []string{s.NetWrapBin}
+	if s.SystemTap != "" {
+		exec = append(exec, s.SystemTap, s.SystemMAC, strconv.Itoa(sysFD))
+	}
+	if s.ServiceTap != "" {
+		exec = append(exec, s.ServiceTap, s.ServiceMAC, strconv.Itoa(svcFD))
+	}
+	exec = append(exec, "--")
+	return append(exec, qemu...)
+}
+
 // macArg renders the ",mac=" suffix for a virtio-net-pci device, or "" to let QEMU
 // pick its default. A default MAC is fine for a single guest but is identical across
 // guests, so a fleet on a shared bridge must set unique MACs (else the NICs collide).
@@ -183,14 +211,17 @@ func (s QEMUSpec) unit() string {
 // qemu to the agent's ctx would re-couple the lifecycles.
 func Launch(ctx context.Context, s QEMUSpec) (*Guest, error) {
 	unit := s.unit()
+	if s.NetMode == NetMacvtap && s.NetWrapBin == "" {
+		return nil, fmt.Errorf("platform: NetMacvtap requires NetWrapBin (the fd-passing launch wrapper)")
+	}
 	args := []string{
 		"--unit=" + unit,
 		"--collect", // GC a prior dead instance so re-launch doesn't hit a lingering failed unit
 		"-p", "Restart=no",
 		"-p", "Description=Briard guest VM (" + unit + ")",
-		"--", s.Binary,
+		"--",
 	}
-	args = append(args, qemuArgs(s)...)
+	args = append(args, launchExec(s)...)
 	if out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("platform: systemd-run guest: %w: %s", err, out)
 	}

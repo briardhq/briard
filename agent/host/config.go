@@ -52,7 +52,9 @@ func ConfigFromEnv() Config {
 		ControlSock: env("CONTROL_SOCK", "/run/briard-ctl.sock"),
 		ServiceTap:  os.Getenv("SERVICE_TAP"),
 		SystemTap:   os.Getenv("SYSTEM_TAP"),
-		WitnessTap:  os.Getenv("WITNESS_TAP"), // eth3 private witness link (V3.6c); "" -> no witness NIC
+		WitnessTap:  os.Getenv("WITNESS_TAP"),  // eth3 private witness link (V3.6c); "" -> no witness NIC
+		NetMode:     os.Getenv("NET_MODE"),     // "" (bridge, default) | "macvtap" (V3.6d, §5)
+		NetWrapBin:  os.Getenv("NET_WRAP_BIN"), // the fd-passing launch wrapper; required for NET_MODE=macvtap
 		SerialLog:   os.Getenv("GUEST_SERIAL"),
 		// Host-side witness-forwarder identity (V3.6c). Bin + the anchor cert/key/ca; a managed
 		// pairing directive (MeshSpec.Witness) starts the forwarder with these. Unset -> a pairing

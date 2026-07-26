@@ -73,6 +73,12 @@ type Config struct {
 	SystemTap   string
 	WitnessTap  string // host tap for the guest's private witness NIC (eth3, V3.6c); "" = no witness link
 	SerialLog   string
+	// Net substrate for the service + system NICs (V3.6d, §5). NetMode "" (NetBridge) = host
+	// taps on a bridge, opened by name (today's install.sh substrate); "macvtap" (NetMacvtap) =
+	// macvtap chardevs, which the NetWrapBin fd-passing wrapper attaches to qemu. NetWrapBin is
+	// required in macvtap mode and unused otherwise.
+	NetMode    string
+	NetWrapBin string
 
 	// Host-side cloud-witness forwarder (V3.6c). A managed pairing directive (MeshSpec.Witness)
 	// starts the witness-forwarder here -- host-side, so the mTLS identity + WAN hop stay off the
@@ -182,6 +188,8 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		SystemMAC:   deriveMAC(cfg.Node, "sys"),
 		WitnessTap:  cfg.WitnessTap,
 		WitnessMAC:  deriveMAC(cfg.Node, "wit"),
+		NetMode:     cfg.NetMode,
+		NetWrapBin:  cfg.NetWrapBin,
 		SerialLog:   cfg.SerialLog,
 	}
 	// Launch the guest as a transient systemd service, or RE-ADOPT one already

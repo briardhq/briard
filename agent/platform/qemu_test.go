@@ -137,6 +137,60 @@ func TestQEMUArgsBridgeDefault(t *testing.T) {
 	}
 }
 
+// launchExec in the default (bridge) mode runs qemu directly: the argv is the binary
+// followed by qemuArgs, with no wrapper.
+func TestLaunchExecBridge(t *testing.T) {
+	got := launchExec(QEMUSpec{Binary: "qemu-system-x86_64", Accel: "tcg", ControlSock: "/s", SystemTap: "sys0"})
+	if got[0] != "qemu-system-x86_64" {
+		t.Errorf("bridge mode must exec qemu directly, got %q", got[0])
+	}
+	for _, a := range got {
+		if a == "--" {
+			t.Errorf("bridge mode must not use the wrapper sentinel:\n%v", got)
+		}
+	}
+}
+
+// launchExec in macvtap mode runs the fd-passing wrapper: the wrapper binary, then a
+// `<dev> <mac> <fd>` triple per macvtap NIC (system fd 3, service fd 4), then `--`, then
+// qemu. The MAC is a plain argv word (its colons need no escaping). The witness NIC never
+// appears in the triples (it is a plain tap qemu opens by name).
+func TestLaunchExecMacvtap(t *testing.T) {
+	got := launchExec(QEMUSpec{
+		Binary: "qemu-system-x86_64", Accel: "tcg", ControlSock: "/s",
+		NetMode: NetMacvtap, NetWrapBin: "/opt/briard/bin/briard-net-wrap",
+		SystemTap: "briard-sys", SystemMAC: "52:54:00:11:22:33",
+		ServiceTap: "briard-svc", ServiceMAC: "52:54:00:aa:bb:cc",
+		WitnessTap: "briard-wit", WitnessMAC: "52:54:00:de:ad:be",
+	})
+	sep := -1
+	for i, a := range got {
+		if a == "--" {
+			sep = i
+			break
+		}
+	}
+	if sep < 0 {
+		t.Fatalf("macvtap launchExec must contain a `--` sentinel:\n%v", got)
+	}
+	head, qemu := got[:sep], got[sep+1:]
+	wantHead := []string{
+		"/opt/briard/bin/briard-net-wrap",
+		"briard-sys", "52:54:00:11:22:33", "3", // system NIC -> fd 3
+		"briard-svc", "52:54:00:aa:bb:cc", "4", // service NIC -> fd 4
+	}
+	if strings.Join(head, " ") != strings.Join(wantHead, " ") {
+		t.Errorf("wrapper head mismatch:\n got %v\nwant %v", head, wantHead)
+	}
+	if qemu[0] != "qemu-system-x86_64" {
+		t.Errorf("wrapper must exec qemu after `--`, got %q", qemu[0])
+	}
+	// The witness MAC must not appear as a triple word (it is not a macvtap).
+	if strings.Contains(strings.Join(head, " "), "briard-wit") {
+		t.Errorf("witness NIC must not be in the macvtap triples:\n%v", head)
+	}
+}
+
 // DataDir renders `-L <dir>` (the V3.6a bundle's firmware path); empty omits it so a
 // distro/Nix qemu keeps its compiled-in default.
 func TestQEMUArgsDataDir(t *testing.T) {
