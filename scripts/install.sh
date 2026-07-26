@@ -23,10 +23,16 @@ set -eu
 PREFIX="${BRIARD_PREFIX:-/opt/briard}"
 STATE="${BRIARD_STATE:-/var/lib/briard}"
 RUNDIR="${BRIARD_RUN:-/run/briard}"
-NIC="${BRIARD_NIC:-}"                 # host NIC to enslave; empty = the default-route NIC
+NIC="${BRIARD_NIC:-}"                 # host NIC to enslave/parent; empty = the default-route NIC
 BRIDGE="${BRIARD_BRIDGE:-br-briard}"
-TAP="${BRIARD_TAP:-briard0}"          # the guest's service NIC tap (eth2, the VIP), on the bridge
-DRBD_TAP="${BRIARD_DRBD_TAP:-briard-drbd0}" # the guest's DRBD NIC tap (eth1); idle single-node, addressed on pairing
+TAP="${BRIARD_TAP:-briard0}"          # the guest's service NIC (eth2, the VIP)
+DRBD_TAP="${BRIARD_DRBD_TAP:-briard-drbd0}" # the guest's DRBD NIC (eth1); idle single-node, addressed on pairing
+# Net substrate (V3.6d, §5): "bridge" (default) enslaves the host NIC to an L2 bridge and puts the
+# guest's NICs on it as taps -- invasive (moves the host IP, the SSH-risk moment) but universal.
+# "macvtap" makes the guest's NICs macvtap children of the host NIC directly: L2 citizenship with NO
+# bridge and NO host-IP move, so no SSH-risk moment and no net guard. TAP/DRBD_TAP name the devices
+# either way. macvtap is the intended direction, gated on the §5 caveats -- opt-in until green.
+NET_MODE="${BRIARD_NET_MODE:-bridge}"
 VIP="${BRIARD_VIP:-192.168.1.100}"
 DATA_SIZE="${BRIARD_DATA_SIZE:-1G}"
 NET_GUARD_SECS="${BRIARD_NET_GUARD_SECS:-45}"
@@ -87,6 +93,13 @@ else
 fi
 [ -x "$src/briard-agent" ] || die "staging dir $src has no briard-agent"
 install -m0755 "$src/briard-agent" "$PREFIX/agent/briard-agent"
+# The macvtap launch wrapper (V3.6d) -- the fd-passing shim the agent runs as the guest unit's
+# ExecStart under NET_MODE=macvtap. Bundled alongside the agent; a dumb, versioned shell artifact.
+NET_WRAP=""
+if [ -f "$src/briard-net-wrap" ]; then
+	install -m0755 "$src/briard-net-wrap" "$PREFIX/agent/briard-net-wrap"
+	NET_WRAP="$PREFIX/agent/briard-net-wrap"
+fi
 cp -a "$src/qemu/." "$PREFIX/qemu/"
 chmod -R u+w "$PREFIX/qemu"
 cp -f "$src/nixos.qcow2" "$PREFIX/guest-image/nixos.qcow2"
@@ -105,7 +118,37 @@ modprobe tun 2>/dev/null || true
 [ -e /dev/net/tun ] || die "/dev/net/tun absent (kernel built without CONFIG_TUN)"
 mkdir -p /etc/modules-load.d && printf 'tun\n' > /etc/modules-load.d/briard.conf
 
-# ---- 4. networking: the wired L2 bridge (the NIC-enslave / SSH-risk moment) ---------
+# ---- 4. networking: the guest's L2 substrate (bridge enslave, or macvtap) -----------
+if [ "$NET_MODE" = macvtap ]; then
+	# macvtap substrate (V3.6d, §5): the guest's NICs are macvtap children of the host NIC --
+	# full L2 citizens (unsolicited inbound, DHCP, multicast) with NO bridge and NO host-IP move.
+	# So there is no SSH-risk moment and no net guard: the host keeps its address on the physical
+	# NIC throughout, and the per-VM-start create/destroy the cattle-host model wants comes for
+	# free (macvtaps auto-vanish with the parent). Needs the fd-passing launch wrapper.
+	[ -n "$NET_WRAP" ] || die "NET_MODE=macvtap needs the briard-net-wrap wrapper (absent from staging)"
+	[ -n "$NIC" ] || NIC="$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')"
+	[ -n "$NIC" ] || die "no host NIC given and no default route to infer one (set BRIARD_NIC)"
+	ip link show "$NIC" >/dev/null 2>&1 || die "host NIC $NIC not found"
+	cat > "$PREFIX/net-up.sh" <<EOF
+#!/bin/sh
+set -eu
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin:/run/wrappers/bin"
+ip link set $NIC up
+# The guest's two NIC macvtaps on $NIC: DRBD (eth1) then service (eth2) -- order sets the guest's
+# ethN. Created with the kernel's random MAC; the launch wrapper (briard-net-wrap) pins the
+# agent-derived per-node MAC (matching qemu's mac=) at guest start. No bridge, no host-IP move --
+# idempotent on reboot / re-run.
+for t in $DRBD_TAP $TAP; do
+	if ! ip link show \$t >/dev/null 2>&1; then
+		ip link add link $NIC name \$t type macvtap mode bridge
+		ip link set \$t up
+	fi
+done
+EOF
+	chmod +x "$PREFIX/net-up.sh"
+	say "macvtap substrate on $NIC (no bridge; host keeps its IP on $NIC)"
+	sh "$PREFIX/net-up.sh"
+else
 # Enslaving the host's primary NIC to the bridge briefly moves its L3 identity; on a
 # remote-adopted box that can cut the very SSH session running this script. So the move
 # is one netlink batch (minimal window) AND armed with a self-cancelling watchdog that
@@ -227,6 +270,7 @@ else
 	kill "$guard" 2>/dev/null || true
 	die "lost host connectivity after bridging; reverted to $NIC"
 fi
+fi
 
 # ---- 5. disks: the pet data volume + the (cattle) guest overlay ---------------------
 # data.img is the single-node DRBD backing -- pet, created once, preserved across a
@@ -263,6 +307,13 @@ ExecStart=$PREFIX/net-up.sh
 WantedBy=multi-user.target
 EOF
 
+# In macvtap mode the agent renders the guest launch behind the fd-passing wrapper (V3.6d);
+# in bridge mode neither var is set and the agent opens taps by name (the default).
+NET_ENV=""
+if [ "$NET_MODE" = macvtap ]; then
+	NET_ENV="Environment=NET_MODE=macvtap
+Environment=NET_WRAP_BIN=$NET_WRAP"
+fi
 cat > "$UNIT_DIR/briard-agent.service" <<EOF
 [Unit]
 Description=briard host agent (V3.6a free-local single node)
@@ -286,6 +337,7 @@ Environment=NODE=guest
 Environment=SYSTEM_TAP=$DRBD_TAP
 Environment=SERVICE_TAP=$TAP
 Environment=VIP_DEV=eth2
+$NET_ENV
 Environment=HEALTH_URL=http://$VIP:8080/healthz
 Environment=STATUS_EVERY=5s
 Environment=ASSIGNMENT_CACHE=$STATE/assignment.json
