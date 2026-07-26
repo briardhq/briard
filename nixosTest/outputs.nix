@@ -118,6 +118,13 @@ let
   # survivor at 1/3 refuses to promote (break-only). Debug tag.
   witnessProxyFence = import ./witness-proxy-fence.nix { inherit pkgs guestModule; };
 
+  # V3.6c (vi): the cloud witness reached over the HOST-SIDE forwarder across a private guest↔host
+  # link (the eth3 tap), not the V3.1d fully-loopback scheme -- the routing proof the host-side
+  # placement (iii-c) rests on: DRBD binding a non-loopback on-link tap source reaches the forwarder
+  # through the mTLS relay with no martian drop. Three plain nodes + a private vlan (no nested KVM --
+  # the fact is pure routing + source-bind). Debug tag until first runner-green, then promote to drbd.
+  witnessTapLink = import ./witness-tap-link.nix { inherit pkgs guestModule; };
+
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
   # dummy guest (like the DRBD net), but each boots a multi-node cluster with
   # pre-staged images — converge-payload alone runs ~6 min.
@@ -218,6 +225,7 @@ in
       reactor-pause-deadlock = reactorPauseDeadlock;
       witness-proxy-gray = witnessProxyGray; # V3.1b(1)+(2): gray-failure sweep + reconnect stampede
       witness-proxy-fence = witnessProxyFence; # V3.1b(3): B.15 refuse-to-promote over a degraded link
+      witness-tap-link = witnessTapLink; # V3.6c(vi): host-side forwarder over the guest↔host tap link
     };
   };
 
