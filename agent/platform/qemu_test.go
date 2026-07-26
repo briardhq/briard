@@ -83,6 +83,60 @@ func TestQEMUArgsSystemTapOnly(t *testing.T) {
 	}
 }
 
+// NetMacvtap renders the service + system NICs as fd-attached macvtaps (§5): qemu
+// gets `-netdev tap,fd=N` (no ifname=), with the deterministic fd map system->3,
+// service->4. MACs still render (pinned onto the macvtap by the launch wrapper).
+func TestQEMUArgsMacvtap(t *testing.T) {
+	got := strings.Join(qemuArgs(QEMUSpec{
+		Accel: "tcg", ControlSock: "/s", NetMode: NetMacvtap,
+		SystemTap: "briard-sys", SystemMAC: "52:54:00:11:22:33",
+		ServiceTap: "briard-svc", ServiceMAC: "52:54:00:aa:bb:cc",
+	}), " ")
+	for _, want := range []string{
+		"tap,id=net1,fd=3", // system NIC on fd 3
+		"virtio-net-pci,netdev=net1,mac=52:54:00:11:22:33", // MAC still pinned
+		"tap,id=net2,fd=4", // service NIC on fd 4
+		"virtio-net-pci,netdev=net2,mac=52:54:00:aa:bb:cc",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("macvtap qemuArgs missing %q\ngot: %s", want, got)
+		}
+	}
+	// macvtap mode must NOT open the service/system taps by name.
+	if strings.Contains(got, "ifname=") {
+		t.Errorf("macvtap mode must not use ifname=:\n%s", got)
+	}
+}
+
+// Even under NetMacvtap, the witness NIC stays a PLAIN tap (ifname=), never fd=: it
+// is the private guest<->host link and macvtap would isolate it (V3.6c).
+func TestQEMUArgsMacvtapWitnessStaysTap(t *testing.T) {
+	got := strings.Join(qemuArgs(QEMUSpec{
+		Accel: "tcg", ControlSock: "/s", NetMode: NetMacvtap,
+		SystemTap: "briard-sys", ServiceTap: "briard-svc", WitnessTap: "wit0",
+	}), " ")
+	if !strings.Contains(got, "tap,id=net3,ifname=wit0,script=no,downscript=no") {
+		t.Errorf("witness NIC must stay a plain ifname= tap under macvtap:\n%s", got)
+	}
+	// The service/system NICs are fd-attached; only the witness uses ifname=.
+	if strings.Count(got, "ifname=") != 1 {
+		t.Errorf("exactly one ifname= (the witness) expected under macvtap:\n%s", got)
+	}
+}
+
+// Default (empty NetMode == NetBridge) is unchanged: taps opened by ifname=, no fd=.
+func TestQEMUArgsBridgeDefault(t *testing.T) {
+	got := strings.Join(qemuArgs(QEMUSpec{
+		Accel: "tcg", ControlSock: "/s", SystemTap: "sys0", ServiceTap: "svc0",
+	}), " ")
+	if strings.Contains(got, "fd=") {
+		t.Errorf("default (bridge) mode must not use fd=:\n%s", got)
+	}
+	if !strings.Contains(got, "ifname=sys0") || !strings.Contains(got, "ifname=svc0") {
+		t.Errorf("default (bridge) mode must open taps by name:\n%s", got)
+	}
+}
+
 // DataDir renders `-L <dir>` (the V3.6a bundle's firmware path); empty omits it so a
 // distro/Nix qemu keeps its compiled-in default.
 func TestQEMUArgsDataDir(t *testing.T) {

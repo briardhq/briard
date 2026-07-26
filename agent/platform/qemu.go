@@ -30,14 +30,36 @@ type QEMUSpec struct {
 	SystemMAC   string // MAC for that NIC; empty = QEMU default
 	WitnessTap  string // host tap for the guest's private witness NIC (guest<->host cloud-witness reach, V3.6c; -> eth3); empty = none
 	WitnessMAC  string // MAC for that NIC; empty = QEMU default
-	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
-	Unit        string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
+	// NetMode selects the substrate for the *service + system* NICs (V3.6d, DESIGN §3):
+	// NetBridge (default) = host taps qemu opens by name (`ifname=`, the install.sh bridge-
+	// enslave substrate); NetMacvtap = macvtap chardevs qemu attaches to via an inherited fd
+	// (`fd=N` on /dev/tap<ifindex>), which gives the guest L2 citizenship without a host bridge
+	// (§5). The witness NIC is ALWAYS a plain tap regardless -- macvtap isolates guest<->host,
+	// which is exactly the private link the witness-forwarder needs (V3.6c).
+	NetMode   string
+	SerialLog string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
+	Unit      string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
 	// DataDir is qemu's firmware/BIOS blob directory, passed as `-L`. Empty = qemu's
 	// compiled-in default (correct when qemu is a distro/Nix package). The V3.6a relocatable
 	// bundle sets it to <prefix>/share/qemu: that qemu's built-in datadir is a /nix/store path
 	// absent on a stock host, so SeaBIOS/vgabios would not be found and the guest would not boot.
 	DataDir string
 }
+
+// Net substrate modes for QEMUSpec.NetMode (V3.6d, §5).
+const (
+	NetBridge  = ""        // default: qemu opens the host tap by name (ifname=), the bridge substrate
+	NetMacvtap = "macvtap" // qemu attaches to /dev/tap<ifindex> via an inherited fd (§5)
+)
+
+// Fixed fds the macvtap launch wrapper opens and qemu inherits (fds 0-2 are the
+// journal's stdio; a non-socket-activated systemd unit passes nothing above 2).
+// The mapping is deterministic so qemuArgs (pure) and the wrapper agree without
+// threading state: system NIC -> fd 3, service NIC -> fd 4.
+const (
+	sysFD = 3
+	svcFD = 4
+)
 
 // qemuArgs renders the QEMU argv (excluding the binary). Pure; unit-tested.
 func qemuArgs(s QEMUSpec) []string {
@@ -87,20 +109,35 @@ func qemuArgs(s QEMUSpec) []string {
 	}
 	if s.SystemTap != "" {
 		args = append(args,
-			"-netdev", "tap,id=net1,ifname="+s.SystemTap+",script=no,downscript=no",
+			"-netdev", netdevArg("net1", s.SystemTap, s.NetMode, sysFD),
 			"-device", "virtio-net-pci,netdev=net1"+macArg(s.SystemMAC))
 	}
 	if s.ServiceTap != "" {
 		args = append(args,
-			"-netdev", "tap,id=net2,ifname="+s.ServiceTap+",script=no,downscript=no",
+			"-netdev", netdevArg("net2", s.ServiceTap, s.NetMode, svcFD),
 			"-device", "virtio-net-pci,netdev=net2"+macArg(s.ServiceMAC))
 	}
 	if s.WitnessTap != "" {
+		// The witness NIC is ALWAYS a plain tap (NetBridge), even under NetMacvtap: it is
+		// the private guest<->host link the witness-forwarder answers, and macvtap would
+		// isolate exactly that path (V3.6c decision).
 		args = append(args,
-			"-netdev", "tap,id=net3,ifname="+s.WitnessTap+",script=no,downscript=no",
+			"-netdev", netdevArg("net3", s.WitnessTap, NetBridge, 0),
 			"-device", "virtio-net-pci,netdev=net3"+macArg(s.WitnessMAC))
 	}
 	return args
+}
+
+// netdevArg renders a tapped NIC's -netdev value. In NetBridge mode qemu opens the
+// host tap by name (ifname=). In NetMacvtap mode the device is a macvtap chardev
+// /dev/tap<ifindex> qemu cannot open by name (§5); the launch wrapper opens it on
+// fd and qemu attaches to the inherited fd. dev is unused in macvtap mode here (the
+// wrapper resolves the /dev/tap node from it), but naming it keeps the call sites uniform.
+func netdevArg(id, dev, mode string, fd int) string {
+	if mode == NetMacvtap {
+		return "tap,id=" + id + ",fd=" + strconv.Itoa(fd)
+	}
+	return "tap,id=" + id + ",ifname=" + dev + ",script=no,downscript=no"
 }
 
 // macArg renders the ",mac=" suffix for a virtio-net-pci device, or "" to let QEMU
