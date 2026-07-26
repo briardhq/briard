@@ -227,6 +227,7 @@ in
       qemu-bundle = qemuBundle.test;
       report-card = reportCard;
       install-bringup = installBringup; # V3.6a (b): curl|sh -> green, off-box client reaches the VIP (nested KVM)
+      install-macvtap = installMacvtap; # V3.6d (2): the same install on the macvtap substrate (green first run 2026-07-26)
     };
 
     # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix
@@ -235,7 +236,6 @@ in
       reactor-pause-deadlock = reactorPauseDeadlock;
       witness-proxy-gray = witnessProxyGray; # V3.1b(1)+(2): gray-failure sweep + reconnect stampede
       witness-proxy-fence = witnessProxyFence; # V3.1b(3): B.15 refuse-to-promote over a degraded link
-      install-macvtap = installMacvtap; # V3.6d(2): free-local install on the macvtap substrate (promote when green)
     };
   };
 

@@ -12,8 +12,8 @@
 #   4. an OFF-BOX LAN client still reaches the payload at the VIP through the macvtap (the guest
 #      is a full L2 citizen), which is the whole point.
 #
-# Heavy (a nested guest boot on the bundled qemu). Registered under `debug` until green, then
-# promoted to the `install` nightly (the witness-tap-link debug→nightly path). Run:
+# Heavy (a nested guest boot on the bundled qemu). Went GREEN first run (80s, 2026-07-26) -> rides
+# the `install` nightly tag alongside install-bringup (the bridge path). Run:
 #   nix build .#tests.install-macvtap -L
 { pkgs, guestDisk, agent, qemuBundle }:
 let
