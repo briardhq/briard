@@ -122,7 +122,7 @@ let
   # link (the eth3 tap), not the V3.1d fully-loopback scheme -- the routing proof the host-side
   # placement (iii-c) rests on: DRBD binding a non-loopback on-link tap source reaches the forwarder
   # through the mTLS relay with no martian drop. Three plain nodes + a private vlan (no nested KVM --
-  # the fact is pure routing + source-bind). Debug tag until first runner-green, then promote to drbd.
+  # the fact is pure routing + source-bind). Went green first run (2m2s, 2026-07-26) -> nightly drbd tag.
   witnessTapLink = import ./witness-tap-link.nix { inherit pkgs guestModule; };
 
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
@@ -169,6 +169,7 @@ in
       runtime-join = import ./runtime-join.nix { inherit pkgs guestModule; }; # V3.6b: grow single-node -> 3-node mesh at runtime
       drbd-loopback-path = import ./drbd-loopback-path.nix { inherit pkgs guestModule; }; # V3.1d gating experiment
       witness-proxy = witnessProxy; # V3.1d: DRBD quorum through the mTLS cloud-witness relay
+      witness-tap-link = witnessTapLink; # V3.6c(vi): host-side forwarder over the guest↔host tap link
     };
 
     # V1.2/V1.6 OS/payload rolling upgrade + TLS-serving (multi-node, staged images).
@@ -225,7 +226,6 @@ in
       reactor-pause-deadlock = reactorPauseDeadlock;
       witness-proxy-gray = witnessProxyGray; # V3.1b(1)+(2): gray-failure sweep + reconnect stampede
       witness-proxy-fence = witnessProxyFence; # V3.1b(3): B.15 refuse-to-promote over a degraded link
-      witness-tap-link = witnessTapLink; # V3.6c(vi): host-side forwarder over the guest↔host tap link
     };
   };
 
