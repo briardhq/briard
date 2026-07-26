@@ -17,6 +17,8 @@ func TestQEMUArgsFullSpec(t *testing.T) {
 		ServiceMAC:  "52:54:00:aa:bb:cc",
 		SystemTap:   "sys0",
 		SystemMAC:   "52:54:00:11:22:33",
+		WitnessTap:  "wit0",
+		WitnessMAC:  "52:54:00:de:ad:be",
 	}), " ")
 	for _, want := range []string{
 		"accel=kvm:tcg",
@@ -33,6 +35,8 @@ func TestQEMUArgsFullSpec(t *testing.T) {
 		"virtio-net-pci,netdev=net1,mac=52:54:00:11:22:33", // its unique MAC
 		"tap,id=net2,ifname=svc0,script=no,downscript=no",  // eth2: service NIC (VIP)
 		"virtio-net-pci,netdev=net2,mac=52:54:00:aa:bb:cc", // its unique MAC
+		"tap,id=net3,ifname=wit0,script=no,downscript=no",  // eth3: witness NIC (guest<->host)
+		"virtio-net-pci,netdev=net3,mac=52:54:00:de:ad:be", // its unique MAC
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("qemuArgs missing %q\ngot: %s", want, got)
@@ -51,6 +55,22 @@ func TestQEMUArgsTwoNICOrder(t *testing.T) {
 	}
 	if iSys > iSvc {
 		t.Errorf("system NIC (net1/eth1, DRBD) must precede service NIC (net2/eth2, VIP):\n%s", got)
+	}
+}
+
+// The witness NIC must enumerate last: system (net1/eth1) < service (net2/eth2) <
+// witness (net3/eth3), so eth3 is the private guest<->host link on a uniform
+// managed guest (V3.6c). Ordering is by -device position (net.ifnames=0).
+func TestQEMUArgsWitnessNICOrder(t *testing.T) {
+	got := strings.Join(qemuArgs(QEMUSpec{
+		Accel: "tcg", ControlSock: "/s", SystemTap: "sys0", ServiceTap: "svc0", WitnessTap: "wit0",
+	}), " ")
+	iSys, iSvc, iWit := strings.Index(got, "ifname=sys0"), strings.Index(got, "ifname=svc0"), strings.Index(got, "ifname=wit0")
+	if iSys < 0 || iSvc < 0 || iWit < 0 {
+		t.Fatalf("all three taps must appear:\n%s", got)
+	}
+	if !(iSys < iSvc && iSvc < iWit) {
+		t.Errorf("NIC order must be system(eth1) < service(eth2) < witness(eth3):\n%s", got)
 	}
 }
 

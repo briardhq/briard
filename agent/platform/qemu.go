@@ -28,6 +28,8 @@ type QEMUSpec struct {
 	ServiceMAC  string // MAC for that NIC; empty = QEMU default (fine single-node, collides on a shared fleet bridge)
 	SystemTap   string // host tap for the guest's system NIC (private DRBD subnet §3; -> eth1); empty = none
 	SystemMAC   string // MAC for that NIC; empty = QEMU default
+	WitnessTap  string // host tap for the guest's private witness NIC (guest<->host cloud-witness reach, V3.6c; -> eth3); empty = none
+	WitnessMAC  string // MAC for that NIC; empty = QEMU default
 	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
 	Unit        string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
 	// DataDir is qemu's firmware/BIOS blob directory, passed as `-L`. Empty = qemu's
@@ -72,10 +74,15 @@ func qemuArgs(s QEMUSpec) []string {
 	// comes first -> eth1: it is present on *every* fleet node, including a witness,
 	// so it earns the low index and a witness needs no placeholder. The service NIC
 	// (the VIP, on the LAN) comes second -> eth2 on a data node -- the two-subnet
-	// model, DESIGN §3. A single-node/legacy guest with only a service tap has it
-	// land on eth1 (positional), which the baked default vipDev matches; a data
-	// node's VIP moves to eth2, which the agent tells the guest (net.configure).
-	if s.ServiceTap != "" || s.SystemTap != "" {
+	// model, DESIGN §3. The witness NIC (a private guest<->host link the host's
+	// witness-forwarder answers, V3.6c) comes third -> eth3: uniform on a
+	// managed/pair-capable guest, idle until a pairing addresses it (no hotplug, no
+	// reboot -- extends c-ii's uniform layout). eth3 assumes the uniform layout
+	// (system + service present, as the pairing path always sets them). A
+	// single-node/legacy guest with only a service tap has it land on eth1
+	// (positional), which the baked default vipDev matches; a data node's VIP moves
+	// to eth2, which the agent tells the guest (net.configure).
+	if s.ServiceTap != "" || s.SystemTap != "" || s.WitnessTap != "" {
 		args = append(args, "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0")
 	}
 	if s.SystemTap != "" {
@@ -87,6 +94,11 @@ func qemuArgs(s QEMUSpec) []string {
 		args = append(args,
 			"-netdev", "tap,id=net2,ifname="+s.ServiceTap+",script=no,downscript=no",
 			"-device", "virtio-net-pci,netdev=net2"+macArg(s.ServiceMAC))
+	}
+	if s.WitnessTap != "" {
+		args = append(args,
+			"-netdev", "tap,id=net3,ifname="+s.WitnessTap+",script=no,downscript=no",
+			"-device", "virtio-net-pci,netdev=net3"+macArg(s.WitnessMAC))
 	}
 	return args
 }
