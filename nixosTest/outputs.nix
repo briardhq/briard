@@ -254,6 +254,7 @@ in
     agent = agentPkg;
     driver = driverPkg;
     qemu-bundle = qemuBundle.bundle; # V3.6a: the relocatable qemu the free-local installer ships
+    net-wrap = netWrap; # V3.6d macvtap launch wrapper; the fleet (B.39) runs on it too
   };
 
   # The regen-schema mechanism, surfaced so flake.nix can expose `nix run .#regen-schema`.

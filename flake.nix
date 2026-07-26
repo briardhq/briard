@@ -31,6 +31,9 @@
         agent = tests.artifacts.agent;
         guestDisk = tests.artifacts.guest-disk;
         qemu = pkgsX.qemu;
+        # B.39: the fleet runs on the product macvtap substrate, so it needs the same
+        # fd-passing launch wrapper the installer ships (V3.6d).
+        netWrap = tests.artifacts.net-wrap;
       };
       # V1.2 fleet upgrade demo: a distinct "v1" payload image (a label makes it a
       # different digest from the baked v0) + a guest disk that pre-stages it as a
@@ -109,7 +112,16 @@
         system = "x86_64-linux";
         modules = [
           { nixpkgs.overlays = [ self.overlays.default ]; }
-          (import ./lab/container.nix fleetArgs (node // { peers = fleetNodes.peers; }))
+          (import ./lab/container.nix fleetArgs (
+            node
+            // {
+              peers = fleetNodes.peers;
+              # B.39: the same per-node LAN identity fleet.nix derives, so the standalone
+              # closure evaluates the way it is actually deployed.
+              lanAddr = "192.168.1.${toString (10 + node.suffix)}";
+              lanGateway = "192.168.1.1";
+            }
+          ))
         ];
       }).config.system.build.toplevel;
     in
