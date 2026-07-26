@@ -12,7 +12,7 @@
 #
 # Heavy (nested VM) → the `integration` tag. Run on the self-hosted L0:
 #   gh workflow run vm-test.yml -f test=agent-deadman
-{ pkgs, guestDisk, agent }:
+{ pkgs, guestDisk, agent, netWrap }:
 pkgs.testers.runNixOSTest {
   name = "agent-deadman";
   skipTypeCheck = true; # dynamic asserts, backgrounded poller
@@ -43,7 +43,9 @@ pkgs.testers.runNixOSTest {
           DATA_DISK = "/tmp/data.img";
           CONTROL_SOCK = "/run/briard-ctl.sock";
           NODE = "guest";
-          SERVICE_TAP = "tap0";
+          SERVICE_TAP = "svc0";
+          NET_MODE = "macvtap";
+          NET_WRAP_BIN = "${netWrap}/bin/briard-net-wrap";
           STATUS_EVERY = "2s";
           GUEST_SERIAL = "/tmp/guest-serial.log"; # the guest journal (incl. the deadman) forwards here
         };
@@ -55,8 +57,9 @@ pkgs.testers.runNixOSTest {
     host.succeed("ls -l /dev/kvm")
 
     host.succeed(
-        "ip link add br0 type bridge && ip addr add 192.168.1.1/24 dev br0 && ip link set br0 up && "
-        "ip tuntap add tap0 mode tap && ip link set tap0 master br0 && ip link set tap0 up"
+        "ip link add parent type veth peer name parent_peer && ip link set parent_peer up && ip link set parent up && "
+        "ip link add link parent name shim0 type macvlan mode bridge && ip addr add 192.168.1.1/24 dev shim0 && ip link set shim0 up && "
+        "ip link add link parent name svc0 type macvtap mode bridge && ip link set svc0 up"
     )
     host.succeed("qemu-img create -f qcow2 -b ${guestDisk}/nixos.qcow2 -F qcow2 /tmp/guest.qcow2")
     host.succeed("truncate -s 512M /tmp/data.img")

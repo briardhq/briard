@@ -13,7 +13,7 @@
 #
 # Heavy (nested VM), so it rides the `integration` tag with the other agent-in-the-loop
 # tests. Run: nix build .#tests.maintenance-contract -L  (or the tag: nix build .#integration)
-{ pkgs, guestDisk, driver }:
+{ pkgs, guestDisk, driver, netWrap }:
 pkgs.testers.runNixOSTest {
   name = "maintenance-contract";
   skipTypeCheck = true;
@@ -34,8 +34,9 @@ pkgs.testers.runNixOSTest {
     host.succeed("ls -l /dev/kvm")
 
     host.succeed(
-        "ip link add br0 type bridge && ip addr add 192.168.1.1/24 dev br0 && ip link set br0 up && "
-        "ip tuntap add tap0 mode tap && ip link set tap0 master br0 && ip link set tap0 up"
+        "ip link add parent type veth peer name parent_peer && ip link set parent_peer up && ip link set parent up && "
+        "ip link add link parent name shim0 type macvlan mode bridge && ip addr add 192.168.1.1/24 dev shim0 && ip link set shim0 up && "
+        "ip link add link parent name svc0 type macvtap mode bridge && ip link set svc0 up"
     )
 
     host.succeed("qemu-img create -f qcow2 -b ${guestDisk}/nixos.qcow2 -F qcow2 /tmp/guest.qcow2")
@@ -47,7 +48,7 @@ pkgs.testers.runNixOSTest {
         "--setenv=QEMU=${pkgs.qemu}/bin/qemu-system-x86_64 --setenv=ACCEL=kvm:tcg "
         "--setenv=GUEST_DISK=/tmp/guest.qcow2 --setenv=DATA_DISK=/tmp/data.img "
         "--setenv=CONTROL_SOCK=/run/briard-ctl.sock --setenv=NODE=guest "
-        "--setenv=SERVICE_TAP=tap0 --setenv=PAUSE_ONLY=1 "
+        "--setenv=SERVICE_TAP=svc0 --setenv=SERVICE_MAC=52:54:00:aa:bb:cc --setenv=NET_MODE=macvtap --setenv=NET_WRAP_BIN=${netWrap}/bin/briard-net-wrap --setenv=PAUSE_ONLY=1 "
         "--setenv=GUEST_SERIAL=/tmp/guest-console.log "
         "${driver}/bin/driver"
     )

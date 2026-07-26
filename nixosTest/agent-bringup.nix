@@ -7,7 +7,7 @@
 # rather than going blind. Heavy (a nested VM + a multi-GB guest disk), so it rides the
 # `integration` tag; `nix flake check` boots no VM tests. Run:
 #   nix build .#tests.agent-bringup -L   (or the whole tag: nix build .#integration)
-{ pkgs, guestDisk, agent }:
+{ pkgs, guestDisk, agent, netWrap }:
 pkgs.testers.runNixOSTest {
   name = "agent-bringup";
   skipTypeCheck = true; # systemd-run + backgrounded driver, dynamic asserts
@@ -18,7 +18,7 @@ pkgs.testers.runNixOSTest {
       virtualisation.memorySize = 4096; # room for L1 + the nested 2G guest
       virtualisation.cores = 4;
       virtualisation.diskSize = 10240; # the overlay + data disk live here
-      virtualisation.vlans = [ ]; # no framework eth1 -- our br0 owns 192.168.1.0/24 (the VIP subnet)
+      virtualisation.vlans = [ ]; # no framework eth1 -- we build our own macvtap parent (192.168.1.0/24, the VIP subnet)
       virtualisation.qemu.options = [ "-cpu" "host" ]; # expose vmx -> nested KVM in L1
       environment.systemPackages = [ pkgs.qemu agent pkgs.iproute2 pkgs.curl ];
     };
@@ -27,11 +27,16 @@ pkgs.testers.runNixOSTest {
     host.wait_for_unit("multi-user.target")
     host.succeed("ls -l /dev/kvm")  # nested KVM present in L1
 
-    # A service L2 for the guest's VIP: a bridge L1 owns (192.168.1.1) + a tap on it
-    # the guest's eth1 attaches to, so L1 can reach the VIP (192.168.1.100).
+    # The service L2 on the MACVTAP substrate (V3.6d default): a carrier-bearing parent (a veth whose
+    # peer is up -- a dummy has no carrier and macvlan bridge-mode won't forward), the guest's service
+    # NIC as a macvtap CHILD of it (svc0 -> the guest's eth1, the VIP), and a host-side macvlan SHIM on
+    # the same parent so L1 can still reach the guest VIP -- macvtap deliberately isolates host<->guest,
+    # so without the shim L1 could not curl 192.168.1.100 (proven in the §5 evaluation). shim0 and svc0
+    # are bridge-mode siblings, so they forward internally (no external switch needed).
     host.succeed(
-        "ip link add br0 type bridge && ip addr add 192.168.1.1/24 dev br0 && ip link set br0 up && "
-        "ip tuntap add tap0 mode tap && ip link set tap0 master br0 && ip link set tap0 up"
+        "ip link add parent type veth peer name parent_peer && ip link set parent_peer up && ip link set parent up && "
+        "ip link add link parent name shim0 type macvlan mode bridge && ip addr add 192.168.1.1/24 dev shim0 && ip link set shim0 up && "
+        "ip link add link parent name svc0 type macvtap mode bridge && ip link set svc0 up"
     )
 
     # Writable overlay of the read-only store qcow2 + a blank DRBD backing disk.
@@ -46,7 +51,10 @@ pkgs.testers.runNixOSTest {
         "--setenv=QEMU=${pkgs.qemu}/bin/qemu-system-x86_64 --setenv=ACCEL=kvm:tcg "
         "--setenv=GUEST_DISK=/tmp/guest.qcow2 --setenv=DATA_DISK=/tmp/data.img "
         "--setenv=CONTROL_SOCK=/run/briard-ctl.sock --setenv=NODE=guest "
-        "--setenv=SERVICE_TAP=tap0 --setenv=STATUS_EVERY=2s "
+        "--setenv=SERVICE_TAP=svc0 --setenv=STATUS_EVERY=2s "
+        # macvtap substrate: the agent launches qemu behind the fd-passing wrapper (§5), which pins
+        # svc0's MAC to the agent's derived svc MAC (matching qemu's mac=) and opens /dev/tap<ifindex>.
+        "--setenv=NET_MODE=macvtap --setenv=NET_WRAP_BIN=${netWrap}/bin/briard-net-wrap "
         "${agent}/bin/briard-agent"
     )
 

@@ -61,6 +61,11 @@ func main() {
 		DataDisk:    os.Getenv("DATA_DISK"),  // raw backing for the DRBD volume -> guest /dev/vdb
 		ControlSock: sock,
 		ServiceTap:  os.Getenv("SERVICE_TAP"), // host tap -> guest eth1 (the VIP NIC)
+		// SERVICE_MAC pins the guest NIC's MAC. Empty is fine on bridge (qemu's default MAC is
+		// unique enough single-node), but macvtap REQUIRES it: the wrapper pins the macvtap device
+		// to this MAC so it matches qemu's mac=, else inbound frames to the device's (random) MAC
+		// never reach the guest. The real agent derives it (deriveMAC); a driver-based test sets it.
+		ServiceMAC: os.Getenv("SERVICE_MAC"),
 		// Net substrate (V3.6d): "" (bridge) opens SERVICE_TAP by name; "macvtap" attaches it as a
 		// macvtap chardev via the NET_WRAP_BIN fd-passing wrapper (§5). Unset -> bridge, so every
 		// existing driver-based test is unchanged until it opts in.

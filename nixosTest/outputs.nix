@@ -58,8 +58,15 @@ let
   };
   driverPkg = pkgs.callPackage ./driver/package.nix { };
   agentPkg = pkgs.callPackage ../agent/package.nix { }; # the product agent binary (host + --guest)
-  agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk; agent = agentPkg; };
-  agentReadopt = import ./agent-readopt.nix { inherit pkgs guestDisk; agent = agentPkg; }; # V3.4a: restart transparent to guest
+
+  # V3.6d: the macvtap fd-passing launch wrapper, installed +x (a bare store source file is 0444,
+  # which systemd-run can't exec). Shared by every agent/driver-launched integration test that runs
+  # on the macvtap substrate (the default since V3.6d).
+  netWrap = pkgs.runCommand "briard-net-wrap" { } ''
+    install -Dm0755 ${../scripts/briard-net-wrap.sh} $out/bin/briard-net-wrap
+  '';
+  agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk netWrap; agent = agentPkg; };
+  agentReadopt = import ./agent-readopt.nix { inherit pkgs guestDisk netWrap; agent = agentPkg; }; # V3.4a: restart transparent to guest
 
   # V3.4d: the host-agent deadman on a lone node must HOLD, never self-outage. Needs a guest with
   # a SHORT T_deadman so the reflex fires in seconds (baked into the guest-agent unit's env).
@@ -72,11 +79,11 @@ let
     };
   };
   agentDeadman = import ./agent-deadman.nix {
-    inherit pkgs;
+    inherit pkgs netWrap;
     agent = agentPkg;
     guestDisk = deadmanGuestDisk;
   };
-  managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; };
+  managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk; driver = driverPkg; }; # V3.6d: stays on bridge (see note in the test)
 
   # V3.4b: the host-agent self-update PIVOT — the frozen, agent-independent commit/revert
   # mechanism (Type=notify gate). Hermetic (a single VM, no nested guest): the stub stands in
@@ -86,19 +93,19 @@ let
     inherit pkgs;
     stub = selfupdateStub;
   };
-  convergeSystem = import ./converge-system.nix { inherit pkgs guestDisk; driver = driverPkg; };
+  convergeSystem = import ./converge-system.nix { inherit pkgs guestDisk netWrap; driver = driverPkg; };
 
   # B.30: the maintenance-mode contract suite. Same nested-guest harness (PAUSE_ONLY driver
   # hook) as the reactor-pause-deadlock gate, but asserts the FULL pause/poke/resume contract
   # (non-destructive, promoter-inert-while-paused, clean resume) -- promoted to the nightly.
-  maintenanceContract = import ./maintenance-contract.nix { inherit pkgs guestDisk; driver = driverPkg; };
+  maintenanceContract = import ./maintenance-contract.nix { inherit pkgs guestDisk netWrap; driver = driverPkg; };
 
   # B.28 regression: the isolated, deterministic promote-vs-stop deadlock gate (bring up, promote,
   # time a BARE reactor.pause -- no upgrade / snapshot / btrfs race). Reds at ~90s on the deadlock
   # (drbd-services@r0.target Before=drbd-reactor.service serializes the dying reactor's own promote
   # behind its stop), greens in ms once reactor.pause defuses that override. Debug tag; NOT nightly.
   reactorPauseDeadlock = import ./reactor-pause-deadlock.nix {
-    inherit pkgs guestDisk;
+    inherit pkgs guestDisk netWrap;
     driver = driverPkg;
   };
 
