@@ -60,8 +60,13 @@ func main() {
 		DiskImage:   os.Getenv("GUEST_DISK"), // writable overlay, prepared by the testScript
 		DataDisk:    os.Getenv("DATA_DISK"),  // raw backing for the DRBD volume -> guest /dev/vdb
 		ControlSock: sock,
-		ServiceTap:  os.Getenv("SERVICE_TAP"),  // host tap -> guest eth1 (the VIP NIC)
-		SerialLog:   os.Getenv("GUEST_SERIAL"), // capture guest console for debugging (empty = discard)
+		ServiceTap:  os.Getenv("SERVICE_TAP"), // host tap -> guest eth1 (the VIP NIC)
+		// Net substrate (V3.6d): "" (bridge) opens SERVICE_TAP by name; "macvtap" attaches it as a
+		// macvtap chardev via the NET_WRAP_BIN fd-passing wrapper (§5). Unset -> bridge, so every
+		// existing driver-based test is unchanged until it opts in.
+		NetMode:    os.Getenv("NET_MODE"),
+		NetWrapBin: os.Getenv("NET_WRAP_BIN"),
+		SerialLog:  os.Getenv("GUEST_SERIAL"), // capture guest console for debugging (empty = discard)
 	})
 	if err != nil {
 		log.Fatalf("launch: %v", err)
