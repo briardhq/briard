@@ -22,7 +22,51 @@ func Gather() HostFacts {
 		MemTotalMB:    memTotalMB(),
 		WiredEthernet: hasWiredEthernet(),
 		AnyEthernet:   hasAnyEthernet(),
+		PrimaryNICBus: primaryNICBus(),
 	}
+}
+
+// primaryNICBus returns the bus of the default-route NIC ("usb", "pci", or "" if it can't be
+// determined) -- best-effort, for the macvtap advisories. It reads the default route from
+// /proc/net/route (no iproute2 dependency), then resolves /sys/class/net/<dev>/device to a bus:
+// a USB NIC's device link points under .../usb..., a PCIe NIC's under .../pci....
+func primaryNICBus() string {
+	dev := defaultRouteNIC()
+	if dev == "" {
+		return ""
+	}
+	link, err := os.Readlink("/sys/class/net/" + dev + "/device")
+	if err != nil {
+		return ""
+	}
+	switch {
+	case strings.Contains(link, "usb"):
+		return "usb"
+	case strings.Contains(link, "pci"):
+		return "pci"
+	default:
+		return ""
+	}
+}
+
+// defaultRouteNIC reads the interface owning the default route (destination 00000000) from
+// /proc/net/route -- the NIC macvtap would parent onto. "" if none.
+func defaultRouteNIC() string {
+	f, err := os.Open("/proc/net/route")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Scan() // header
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text()) // Iface Destination Gateway Flags ...
+		if len(fields) >= 2 && fields[1] == "00000000" {
+			return fields[0]
+		}
+	}
+	_ = sc.Err()
+	return ""
 }
 
 func exists(path string) bool {

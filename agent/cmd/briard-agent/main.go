@@ -33,7 +33,7 @@ func main() {
 	// Pure host inspection (no host subsystems), so it runs on any build; refuses the unfit with
 	// the fix named before anything is installed.
 	if *reportCard {
-		if !reportcard.Run(os.Stdout) {
+		if !reportcard.Run(os.Stdout, os.Getenv("NET_MODE") == "macvtap") {
 			os.Exit(1)
 		}
 		return

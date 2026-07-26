@@ -42,6 +42,10 @@ type HostFacts struct {
 	MemTotalMB    int
 	WiredEthernet bool // a non-loopback, non-wireless interface exists (green needs wired)
 	AnyEthernet   bool // any non-loopback interface at all (wired or wireless)
+	// PrimaryNICBus is the bus of the default-route NIC ("usb", "pci", or "" if unknown). Used
+	// only by the macvtap advisories (V3.6d, §5): a USB NIC (e.g. RTL8153) usually can't program
+	// the guest MACs into a hardware unicast filter, so macvtap runs it promiscuous.
+	PrimaryNICBus string
 }
 
 // §8.4.1: 4 GB is the dedicated-node floor; 8 GB recommended.
@@ -127,6 +131,31 @@ func Assess(f HostFacts) Report {
 	return Report{Checks: cs}
 }
 
+// MacvtapAdvisories returns the macvtap-substrate caveat checks (V3.6d, §5), layered onto the
+// core card only when the install chooses NET_MODE=macvtap. They are advisory (WARN/PASS) and
+// NEVER Refuse: the §5 evaluation established macvtap is never *worse* than the bridge substrate
+// on any of these axes, so a macvtap caveat can steer but must not block a box the bridge path
+// would admit. Pure -- unit-tested against fabricated facts.
+func MacvtapAdvisories(f HostFacts) []Check {
+	var cs []Check
+	// USB-NIC unicast-filter exhaustion. A cheap USB NIC (RTL8153-class) can't hold the two
+	// per-guest MACs in a hardware unicast filter, so the kernel falls the parent back to
+	// promiscuous mode. Functionally harmless -- a Linux bridge does exactly this on EVERY NIC
+	// unconditionally -- but a hair more host CPU, so flag it (not a refuse).
+	if f.PrimaryNICBus == "usb" {
+		cs = append(cs, Check{"macvtap-nic", Warn, "primary NIC is USB (e.g. RTL8153); macvtap likely runs it promiscuous (no hardware unicast filter for the guest MACs)",
+			"harmless -- a bridge does the same on every NIC -- but an onboard/PCIe NIC avoids the extra host CPU; no action needed if this is your only NIC"})
+	} else {
+		cs = append(cs, Check{"macvtap-nic", Pass, "primary NIC supports macvtap without forcing promiscuous mode", ""})
+	}
+	// MAC port-security is a switch property, not host-detectable -- surface it as an always-on
+	// advisory so a managed-switch LAN isn't surprised (the guest presents its own MAC, exactly
+	// as it does under a bridge).
+	cs = append(cs, Check{"macvtap-l2", Warn, "the guest presents its own MAC on the LAN (same as a bridge)",
+		"if your switch enforces MAC port-security or you're on a hosted/cloud L2, allow the guest MAC on this port"})
+	return cs
+}
+
 // Print writes a human-readable card to w (the installer console / journal).
 func Print(w io.Writer, r Report) {
 	mark := map[Status]string{Pass: "PASS", Warn: "WARN", Refuse: "REFUSE"}
@@ -144,9 +173,15 @@ func Print(w io.Writer, r Report) {
 }
 
 // Run gathers the real host's facts, assesses them, prints the card to w, and returns whether the
-// host is admitted -- the one call the installer / `briard-agent --report-card` makes.
-func Run(w io.Writer) bool {
-	r := Assess(Gather())
+// host is admitted -- the one call the installer / `briard-agent --report-card` makes. When macvtap
+// is set (NET_MODE=macvtap), the §5 macvtap advisories are appended; they are WARN/PASS only, so
+// they never change the admission verdict.
+func Run(w io.Writer, macvtap bool) bool {
+	f := Gather()
+	r := Assess(f)
+	if macvtap {
+		r.Checks = append(r.Checks, MacvtapAdvisories(f)...)
+	}
 	Print(w, r)
 	return r.Admit()
 }

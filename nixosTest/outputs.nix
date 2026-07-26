@@ -150,6 +150,15 @@ let
     agent = agentPkg;
     qemuBundle = qemuBundle.bundle;
   };
+
+  # V3.6d (2): the same free-local install on the MACVTAP substrate (§5) -- proves the delta
+  # over the bridge path (no bridge, host IP stays put, macvtap children, qemu behind the
+  # fd-passing wrapper, off-box VIP reach). Debug until green, then promoted to `install`.
+  installMacvtap = import ./install-macvtap.nix {
+    inherit pkgs guestDisk;
+    agent = agentPkg;
+    qemuBundle = qemuBundle.bundle;
+  };
 in
 {
   # The hermetic mechanism tests, grouped into tags. flake.nix turns each group into
@@ -226,6 +235,7 @@ in
       reactor-pause-deadlock = reactorPauseDeadlock;
       witness-proxy-gray = witnessProxyGray; # V3.1b(1)+(2): gray-failure sweep + reconnect stampede
       witness-proxy-fence = witnessProxyFence; # V3.1b(3): B.15 refuse-to-promote over a degraded link
+      install-macvtap = installMacvtap; # V3.6d(2): free-local install on the macvtap substrate (promote when green)
     };
   };
 

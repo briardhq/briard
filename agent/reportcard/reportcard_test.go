@@ -98,3 +98,55 @@ func TestAssessWarnsStillAdmit(t *testing.T) {
 		}
 	})
 }
+
+// find over a bare check slice (the macvtap advisories aren't a full Report).
+func findChecks(t *testing.T, cs []Check, name string) Check {
+	t.Helper()
+	for _, c := range cs {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("checks have no %q; checks=%+v", name, cs)
+	return Check{}
+}
+
+// The macvtap advisories (§5) NEVER Refuse -- macvtap is never worse than the bridge substrate, so
+// a caveat must not block a host the bridge path admits. On a USB NIC the promiscuous-fallback warns
+// with a fix; on a PCIe NIC that check passes; the MAC/port-security advisory always warns.
+func TestMacvtapAdvisories(t *testing.T) {
+	t.Run("usb NIC warns on promiscuous fallback, never refuses", func(t *testing.T) {
+		f := capable()
+		f.PrimaryNICBus = "usb"
+		cs := MacvtapAdvisories(f)
+		nic := findChecks(t, cs, "macvtap-nic")
+		if nic.Status != Warn || nic.Fix == "" {
+			t.Errorf("usb NIC macvtap-nic = %+v, want warn+fix", nic)
+		}
+		for _, c := range cs {
+			if c.Status == Refuse {
+				t.Errorf("macvtap advisory %q must never refuse (macvtap <= bridge): %+v", c.Name, c)
+			}
+		}
+	})
+	t.Run("pci NIC passes the promiscuous check", func(t *testing.T) {
+		f := capable()
+		f.PrimaryNICBus = "pci"
+		if c := findChecks(t, MacvtapAdvisories(f), "macvtap-nic"); c.Status != Pass {
+			t.Errorf("pci NIC macvtap-nic = %s, want pass", c.Status)
+		}
+	})
+	t.Run("the L2/port-security advisory always warns", func(t *testing.T) {
+		if c := findChecks(t, MacvtapAdvisories(capable()), "macvtap-l2"); c.Status != Warn || c.Fix == "" {
+			t.Errorf("macvtap-l2 = %+v, want warn+fix", c)
+		}
+	})
+	t.Run("advisories are appended only under macvtap mode (Run wiring is by NET_MODE)", func(t *testing.T) {
+		// The core Assess never emits macvtap checks; they come only from MacvtapAdvisories.
+		for _, c := range Assess(capable()).Checks {
+			if c.Name == "macvtap-nic" || c.Name == "macvtap-l2" {
+				t.Errorf("core Assess must not emit macvtap advisory %q", c.Name)
+			}
+		}
+	})
+}
