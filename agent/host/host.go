@@ -71,7 +71,19 @@ type Config struct {
 	ControlSock string
 	ServiceTap  string
 	SystemTap   string
+	WitnessTap  string // host tap for the guest's private witness NIC (eth3, V3.6c); "" = no witness link
 	SerialLog   string
+
+	// Host-side cloud-witness forwarder (V3.6c). A managed pairing directive (MeshSpec.Witness)
+	// starts the witness-forwarder here -- host-side, so the mTLS identity + WAN hop stay off the
+	// guest ([[logic-on-host-by-default]]). ForwarderBin is the witness-forwarder binary; the
+	// Cert/Key/CA are the anchor's mTLS identity (the V2.2 cert path on the replicated volume).
+	// Empty ForwarderBin -> a pairing that needs a forwarder fails (the node can't reach the cloud
+	// witness), which is caught before any DRBD change.
+	ForwarderBin string
+	WitnessCert  string
+	WitnessKey   string
+	WitnessCA    string
 
 	// Node identity + DRBD bring-up.
 	Node      string        // this node's name
@@ -168,6 +180,8 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		ServiceMAC:  deriveMAC(cfg.Node, "svc"),
 		SystemTap:   cfg.SystemTap,
 		SystemMAC:   deriveMAC(cfg.Node, "sys"),
+		WitnessTap:  cfg.WitnessTap,
+		WitnessMAC:  deriveMAC(cfg.Node, "wit"),
 		SerialLog:   cfg.SerialLog,
 	}
 	// Launch the guest as a transient systemd service, or RE-ADOPT one already
@@ -500,7 +514,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 						// V3.6b runtime anchor pairing needs the guest client's mesh verbs
 						// (adjust/bring-up), not the narrow upgrader; r is that client.
 						if m, ok := r.(guestMesher); ok {
-							o = cfg.applyPair(ctx, m, d, logf)
+							o = cfg.applyPair(ctx, m, platformWitness{}, d, logf)
 						} else {
 							o = api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot reconcile a mesh"}
 						}

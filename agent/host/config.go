@@ -52,12 +52,20 @@ func ConfigFromEnv() Config {
 		ControlSock: env("CONTROL_SOCK", "/run/briard-ctl.sock"),
 		ServiceTap:  os.Getenv("SERVICE_TAP"),
 		SystemTap:   os.Getenv("SYSTEM_TAP"),
+		WitnessTap:  os.Getenv("WITNESS_TAP"), // eth3 private witness link (V3.6c); "" -> no witness NIC
 		SerialLog:   os.Getenv("GUEST_SERIAL"),
-		Node:        node,
-		Role:        role,
-		SystemDev:   os.Getenv("SYSTEM_DEV"),  // e.g. eth1 (the DRBD NIC); "" -> single-node, no DRBD NIC
-		SystemCIDR:  os.Getenv("SYSTEM_CIDR"), // e.g. 10.0.0.2/24
-		VIPDev:      os.Getenv("VIP_DEV"),     // e.g. eth2 on a data node; "" -> guest's baked default (eth1)
+		// Host-side witness-forwarder identity (V3.6c). Bin + the anchor cert/key/ca; a managed
+		// pairing directive (MeshSpec.Witness) starts the forwarder with these. Unset -> a pairing
+		// that needs the cloud witness fails fast (before any DRBD change).
+		ForwarderBin: os.Getenv("FORWARDER_BIN"),
+		WitnessCert:  os.Getenv("WITNESS_CERT"),
+		WitnessKey:   os.Getenv("WITNESS_KEY"),
+		WitnessCA:    os.Getenv("WITNESS_CA"),
+		Node:         node,
+		Role:         role,
+		SystemDev:    os.Getenv("SYSTEM_DEV"),  // e.g. eth1 (the DRBD NIC); "" -> single-node, no DRBD NIC
+		SystemCIDR:   os.Getenv("SYSTEM_CIDR"), // e.g. 10.0.0.2/24
+		VIPDev:       os.Getenv("VIP_DEV"),     // e.g. eth2 on a data node; "" -> guest's baked default (eth1)
 		Resource: drbd.Resource{
 			Name:   env("RESOURCE", "r0"),
 			Device: env("DEVICE", "/dev/drbd0"),

@@ -243,12 +243,30 @@ type MeshPeer struct {
 // replication-subnet NIC address — a single node replicated over loopback, so pairing first needs
 // a routable address DRBD can bind/connect on. The sender fills SystemCIDR per recipient.
 type MeshSpec struct {
-	Resource   string     `json:"resource"`
-	Device     string     `json:"device"`
-	Peers      []MeshPeer `json:"peers"`
-	Join       bool       `json:"join"`
-	SystemDev  string     `json:"system_dev,omitempty"`
-	SystemCIDR string     `json:"system_cidr,omitempty"`
+	Resource   string       `json:"resource"`
+	Device     string       `json:"device"`
+	Peers      []MeshPeer   `json:"peers"`
+	Join       bool         `json:"join"`
+	SystemDev  string       `json:"system_dev,omitempty"`
+	SystemCIDR string       `json:"system_cidr,omitempty"`
+	Witness    *MeshWitness `json:"witness,omitempty"`
+}
+
+// MeshWitness carries the host-side cloud-witness forwarder wiring for a managed pairing (V3.6c).
+// Non-nil only when the mesh's diskless voter is the forwarded V3.1d cloud witness, reached through
+// each anchor's OWN host witness-forwarder over a private guest↔host link ([[cloud-witness-v3-1d]],
+// [[logic-on-host-by-default]]). The recipient anchor uses it to (a) render the explicit-connection
+// .res (LocalAddr → drbd.Peer.WitnessLocal; the diskless peer's mesh Address is the host forwarder
+// the guest's DRBD dials), (b) address its guest witness NIC (Dev/CIDR = eth3), and (c) start its
+// host witness-forwarder (tunnelling that link to Target over mTLS with the host-held anchor cert).
+// The private-link numbering is fleet-constant, so this block is identical on every anchor. Nil for
+// single-node, LAN-witness, and blank-join meshes — those render as a plain connection-mesh.
+type MeshWitness struct {
+	Dev        string `json:"dev"`         // guest witness NIC, e.g. "eth3"
+	CIDR       string `json:"cidr"`        // its address on the private link, e.g. "10.9.9.2/24"
+	LocalAddr  string `json:"local_addr"`  // the anchor's DRBD witness-side local "ip:port", e.g. "10.9.9.2:7789"
+	Target     string `json:"target"`      // the cloud witness-proxy address the host forwarder tunnels to
+	ServerName string `json:"server_name"` // expected SAN on the witness-proxy server cert
 }
 
 // The north-bound control seam (V1.1d). A node POSTs its status up and gets any

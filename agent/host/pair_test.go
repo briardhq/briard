@@ -7,19 +7,25 @@ import (
 	"testing"
 
 	"briard.io/agent/guestagent"
+	"briard.io/agent/platform"
 	"briard.io/shared/api"
 )
 
-// fakeMesher records which guest verb the pairing reconcile drove.
+// fakeMesher records which guest verb the pairing reconcile drove. netCalls captures every
+// ConfigureNet (the DRBD NIC + the witness NIC in a forwarded-witness pairing) in order.
 type fakeMesher struct {
 	netCalled               bool
 	netDev, netCIDR, vipDev string
+	netCalls                []netCall
 	adjusted                *guestagent.ProvisionRequest
 	broughtUp               *guestagent.BringUpSpec
 }
 
+type netCall struct{ dev, cidr, vipDev string }
+
 func (f *fakeMesher) ConfigureNet(_ context.Context, dev, cidr, vipDev string) error {
 	f.netCalled, f.netDev, f.netCIDR, f.vipDev = true, dev, cidr, vipDev
+	f.netCalls = append(f.netCalls, netCall{dev, cidr, vipDev})
 	return nil
 }
 func (f *fakeMesher) Adjust(_ context.Context, req guestagent.ProvisionRequest) error {
@@ -28,6 +34,14 @@ func (f *fakeMesher) Adjust(_ context.Context, req guestagent.ProvisionRequest) 
 }
 func (f *fakeMesher) BringUp(_ context.Context, spec guestagent.BringUpSpec) error {
 	f.broughtUp = &spec
+	return nil
+}
+
+// fakeWitness records the witness-forwarder the reconcile started (nil = never started).
+type fakeWitness struct{ started *platform.ForwarderSpec }
+
+func (w *fakeWitness) StartForwarder(_ context.Context, s platform.ForwarderSpec) error {
+	w.started = &s
 	return nil
 }
 
@@ -48,7 +62,7 @@ func TestReconcileMeshPrimaryAdjustsInPlace(t *testing.T) {
 	spec := api.MeshSpec{Resource: "r0", Device: "/dev/drbd0", Peers: threePeerMesh(),
 		Join: false, SystemDev: "eth1", SystemCIDR: "10.0.0.1/24"}
 	f := &fakeMesher{}
-	if err := cfg.reconcileMesh(context.Background(), f, spec, func(string, ...any) {}); err != nil {
+	if err := cfg.reconcileMesh(context.Background(), f, &fakeWitness{}, spec, func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	if f.broughtUp != nil {
@@ -78,7 +92,7 @@ func TestReconcileMeshBlankAnchorJoinsAndResyncs(t *testing.T) {
 	spec := api.MeshSpec{Resource: "r0", Device: "/dev/drbd0", Peers: threePeerMesh(),
 		Join: true, SystemDev: "eth1", SystemCIDR: "10.0.0.2/24"}
 	f := &fakeMesher{}
-	if err := cfg.reconcileMesh(context.Background(), f, spec, func(string, ...any) {}); err != nil {
+	if err := cfg.reconcileMesh(context.Background(), f, &fakeWitness{}, spec, func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	if f.adjusted != nil {
@@ -110,7 +124,7 @@ func TestReconcileMeshWitnessJoinsDisklessNoPromoter(t *testing.T) {
 	spec := api.MeshSpec{Resource: "r0", Device: "/dev/drbd0", Peers: threePeerMesh(),
 		Join: true, SystemDev: "eth1", SystemCIDR: "10.0.0.3/24"}
 	f := &fakeMesher{}
-	if err := cfg.reconcileMesh(context.Background(), f, spec, func(string, ...any) {}); err != nil {
+	if err := cfg.reconcileMesh(context.Background(), f, &fakeWitness{}, spec, func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	if f.broughtUp == nil {
@@ -124,11 +138,116 @@ func TestReconcileMeshWitnessJoinsDisklessNoPromoter(t *testing.T) {
 	}
 }
 
+// forwardedWitnessSpec is a managed pairing whose diskless voter is the V3.6c cloud witness reached
+// through each anchor's host forwarder: the witness peer's mesh Address is the host-forwarder listen
+// addr, and the MeshWitness block carries the private guest↔host link + the cloud proxy target.
+func forwardedWitnessSpec(self string, join bool, cidr string) api.MeshSpec {
+	peers := []api.MeshPeer{
+		{Name: "anchorA", NodeID: 0, Address: "10.7.0.1:7789", Disk: "/dev/vdb"},
+		{Name: "anchorB", NodeID: 1, Address: "10.7.0.2:7789", Disk: "/dev/vdb"},
+		{Name: "cloud-witness", NodeID: 2, Address: "10.9.9.1:7789"}, // the host forwarder, not the LAN
+	}
+	_ = self
+	return api.MeshSpec{
+		Resource: "r0", Device: "/dev/drbd0", Peers: peers,
+		Join: join, SystemDev: "eth1", SystemCIDR: cidr,
+		Witness: &api.MeshWitness{
+			Dev: "eth3", CIDR: "10.9.9.2/24", LocalAddr: "10.9.9.2:7789",
+			Target: "witness.briard.example:7788", ServerName: "witness.briard.example",
+		},
+	}
+}
+
+// witnessCfg is a node configured with the host-held forwarder identity (bin + anchor cert/key/ca).
+func witnessCfg(node string) Config {
+	return Config{
+		Node: node, Promoter: []string{"briard-vip.service"}, VIPDev: "eth2",
+		ForwarderBin: "/opt/briard/bin/witness-forwarder",
+		WitnessCert:  "/var/lib/briard/pki/node.crt",
+		WitnessKey:   "/var/lib/briard/pki/node.key",
+		WitnessCA:    "/var/lib/briard/pki/ca.crt",
+	}
+}
+
+// A forwarded-witness pairing addresses the private witness NIC (eth3), starts the host forwarder on
+// the witness peer's mesh address, and renders the explicit-connection .res (WitnessLocal per anchor).
+func TestReconcileMeshForwardedWitnessStartsForwarder(t *testing.T) {
+	cfg := witnessCfg("anchorA")
+	spec := forwardedWitnessSpec("anchorA", false, "10.7.0.1/24")
+	f, w := &fakeMesher{}, &fakeWitness{}
+	if err := cfg.reconcileMesh(context.Background(), f, w, spec, func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	// Both NICs were addressed: eth1 (DRBD) and eth3 (witness link, no VIP dev).
+	var eth1, eth3 *netCall
+	for i := range f.netCalls {
+		switch f.netCalls[i].dev {
+		case "eth1":
+			eth1 = &f.netCalls[i]
+		case "eth3":
+			eth3 = &f.netCalls[i]
+		}
+	}
+	if eth1 == nil || eth1.cidr != "10.7.0.1/24" {
+		t.Errorf("eth1 configure-net = %+v, want the DRBD CIDR", eth1)
+	}
+	if eth3 == nil || eth3.cidr != "10.9.9.2/24" || eth3.vipDev != "" {
+		t.Errorf("eth3 configure-net = %+v, want the private witness CIDR + no VIP dev", eth3)
+	}
+	// The forwarder was started at the witness peer's mesh address, tunnelling to the cloud proxy
+	// with the host-held anchor cert.
+	if w.started == nil {
+		t.Fatal("the host witness-forwarder was not started")
+	}
+	if w.started.Listen != "10.9.9.1:7789" || w.started.Target != "witness.briard.example:7788" {
+		t.Errorf("forwarder = %+v, want listen 10.9.9.1:7789 -> the cloud proxy", w.started)
+	}
+	if w.started.Cert != cfg.WitnessCert || w.started.ServerName != "witness.briard.example" {
+		t.Errorf("forwarder identity = %+v, want the host-held anchor cert + proxy SAN", w.started)
+	}
+	// The .res is the explicit-connection form: each anchor carries its witness-side local address.
+	if !strings.Contains(f.adjusted.ResConfig, "10.9.9.2:7789") ||
+		strings.Contains(f.adjusted.ResConfig, "connection-mesh") {
+		t.Errorf("forwarded-witness .res should be explicit-connection with the witness local:\n%s", f.adjusted.ResConfig)
+	}
+}
+
+// A forwarded-witness pairing on a node missing the forwarder identity fails BEFORE any DRBD change
+// -- a mis-provisioned anchor never half-applies a pairing it can't complete.
+func TestReconcileMeshForwardedWitnessFailsWithoutIdentity(t *testing.T) {
+	cfg := Config{Node: "anchorA", Promoter: []string{"briard-vip.service"}, VIPDev: "eth2"} // no forwarder bin/cert
+	spec := forwardedWitnessSpec("anchorA", false, "10.7.0.1/24")
+	f, w := &fakeMesher{}, &fakeWitness{}
+	if err := cfg.reconcileMesh(context.Background(), f, w, spec, func(string, ...any) {}); err == nil {
+		t.Fatal("a forwarded-witness pairing without forwarder identity must fail")
+	}
+	if f.adjusted != nil || f.broughtUp != nil {
+		t.Error("DRBD must not be touched when the witness path can't be brought up")
+	}
+	if w.started != nil {
+		t.Error("the forwarder must not start without its identity")
+	}
+}
+
+// The diskless cloud witness itself is provisioned out of band (V3.1d), so it never starts a
+// forwarder even when the mesh carries a MeshWitness block.
+func TestReconcileMeshForwardedWitnessNodeStartsNoForwarder(t *testing.T) {
+	cfg := Config{Node: "cloud-witness"}
+	spec := forwardedWitnessSpec("cloud-witness", true, "10.9.9.9/24")
+	f, w := &fakeMesher{}, &fakeWitness{}
+	if err := cfg.reconcileMesh(context.Background(), f, w, spec, func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	if w.started != nil {
+		t.Error("the diskless witness node must not start a forwarder (it IS the witness)")
+	}
+}
+
 // A mesh that doesn't list this node is a mistake, not a silent no-op.
 func TestReconcileMeshRefusesWhenSelfAbsent(t *testing.T) {
 	cfg := Config{Node: "stranger"}
 	spec := api.MeshSpec{Resource: "r0", Device: "/dev/drbd0", Peers: threePeerMesh(), Join: true}
-	if err := cfg.reconcileMesh(context.Background(), &fakeMesher{}, spec, func(string, ...any) {}); err == nil {
+	if err := cfg.reconcileMesh(context.Background(), &fakeMesher{}, &fakeWitness{}, spec, func(string, ...any) {}); err == nil {
 		t.Fatal("a mesh without this node must error, not proceed")
 	}
 }
@@ -139,7 +258,7 @@ func TestApplyPairOutcome(t *testing.T) {
 	payload, _ := json.Marshal(api.MeshSpec{Resource: "r0", Device: "/dev/drbd0",
 		Peers: threePeerMesh(), Join: false, SystemDev: "eth1", SystemCIDR: "10.0.0.1/24"})
 	f := &fakeMesher{}
-	o := cfg.applyPair(context.Background(), f, api.Directive{ID: "p1", Kind: api.DirectivePair, Payload: string(payload)}, func(string, ...any) {})
+	o := cfg.applyPair(context.Background(), f, &fakeWitness{}, api.Directive{ID: "p1", Kind: api.DirectivePair, Payload: string(payload)}, func(string, ...any) {})
 	if o.State != api.OutcomeDone || o.ID != "p1" {
 		t.Errorf("good pair outcome = %+v, want done/p1", o)
 	}
@@ -147,7 +266,7 @@ func TestApplyPairOutcome(t *testing.T) {
 		t.Error("applyPair did not drive the reconcile")
 	}
 
-	bad := cfg.applyPair(context.Background(), f, api.Directive{ID: "p2", Kind: api.DirectivePair, Payload: "{not json"}, func(string, ...any) {})
+	bad := cfg.applyPair(context.Background(), f, &fakeWitness{}, api.Directive{ID: "p2", Kind: api.DirectivePair, Payload: "{not json"}, func(string, ...any) {})
 	if bad.State != api.OutcomeFailed {
 		t.Errorf("malformed payload outcome = %+v, want failed", bad)
 	}
