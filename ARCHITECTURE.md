@@ -54,6 +54,18 @@ the exec surface.
 A two-machine home can use a third **diskless witness** as a tiebreaker — it votes but
 stores nothing, so quorum is real without a third full copy of your data.
 
+Each of those guarantees is checked continuously by a long-running fault soak, and each has
+a test in this repository you can run yourself:
+
+| guarantee | holds when | run it |
+|---|---|---|
+| single primary | drbd-reactor promotes exactly one node, and starts the service stack only there | `.#tests.drbd-promote` |
+| the minority refuses | an isolated node loses quorum and self-fences rather than promoting | `.#tests.drbd-fence` |
+| failover keeps data | kill the primary; a survivor takes over with data intact | `.#tests.drbd-failover` |
+| a witness is enough | a two-machine home survives losing one machine, and behaves when the witness itself goes | `.#tests.drbd-witness`, `.#tests.drbd-witness-loss` |
+| writes really replicate | a write on the primary is on the peer before it is acknowledged | `.#tests.drbd-replicate` |
+| no force-promotion exists | the pattern appears nowhere in the tree | `go test ./internal/arch/` |
+
 ## Updates, and undoing them
 
 The update model is the product, so it is built to be reversible:
@@ -91,6 +103,21 @@ one place (`shared/api`). Two properties make it checkable:
   your node say more than the code in front of you says it does.
 
 Your home's data — automations, history, photos — stays on your hardware at every tier.
+
+## The protocols
+
+There are two: **host ↔ guest**, over a control channel, and **agent ↔ cloud**, used only on
+paid tiers. Both are defined in [`shared/api`](shared/api), which is the normative
+definition — one set of types, imported by both sides, so they cannot drift apart.
+
+The host↔guest protocol is explicitly versioned (`GuestProtocol` / `MinGuestProtocol`). The
+host handshakes on connect and **refuses a guest whose protocol it cannot speak** rather
+than proceeding and failing later. That is what lets the host agent and the guest image
+update on independent schedules.
+
+A prose specification will follow when there is a cloud tier worth writing one for. Until
+then, pointing you at types that are compiled and tested is more honest than a document
+that could quietly drift from them.
 
 ## Reproducibility
 
