@@ -8,7 +8,12 @@ one-command rollback, and — with a second machine — **takes over in seconds*
 
 **No account. No cloud. No telemetry.** Briard is local-first: your home keeps working with
 the internet down, and nothing on the path to serving your house depends on us. This is the
-free tier, and it reports nothing, ever.
+free tier, and the installed software reports nothing, ever.
+
+The one thing we can see is that *someone* downloaded a release — an ordinary web request
+for signed static files. We keep a daily count per file and nothing that identifies you, and
+we deliberately don't deduplicate, because working out whether two downloads are the same
+person means tracking that person. Once it is installed, it never calls home.
 
 > **Status: alpha.** The failover, safe-upgrade, and reach-by-name stack is built and
 > tested, including under a long-running fault soak. It has run on machines we control; it
