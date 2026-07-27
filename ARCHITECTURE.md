@@ -121,10 +121,26 @@ that could quietly drift from them.
 
 ## Reproducibility
 
-The system is built with **Nix**, which means the guest image and the agent are
-deterministic build products of this repository. You can rebuild the exact closure your
-house is running and compare hashes with what we shipped. "Trust us" is replaced by an
-artifact you can regenerate.
+The system is built with **Nix**, so the guest image and the agent are deterministic build
+products of this repository — not binaries we ask you to trust.
+
+The identity of what your house runs is a **store path**, and a store path is a hash of
+every input that produced it. So "am I running what they published?" is a question with an
+exact answer:
+
+```sh
+# what this source tree produces
+nix path-info --derivation .#artifacts.agent
+nix path-info --derivation .#nixosConfigurations.guest.config.system.build.toplevel
+```
+
+Build from a checkout of the tag you installed and compare against the path recorded in the
+release manifest. Matching hashes mean the artifact came from this source and nothing else —
+no trust in our build machine required. Differing hashes mean something is wrong, and that
+is worth telling us about.
+
+This is also how rollback is defined internally: a rollback point is a store path, not a
+version number, which is why reverting is exact rather than approximate.
 
 ## Testing
 
