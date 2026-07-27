@@ -15,7 +15,7 @@
 #   /run/briard   = tmpfs flags.
 #
 # Artifact source: BRIARD_ARTIFACTS=<dir> installs from a local, already-verified staging
-# dir (the hermetic install-bringup test, and a future offline install). Unset = the
+# dir (the hermetic install tests, and a future offline install). Unset = the
 # signed network fetch over the V3.4c channel -- assertion (e), not yet wired here.
 set -eu
 

@@ -141,7 +141,7 @@ let
       # Firmware travels with the bundle (assertion b prerequisite): the SeaBIOS blob a disk
       # boot needs resolves off /opt under the /nix mask -- qemu's compiled-in datadir is a
       # /nix path, so without this the guest would not boot. (The actual boot is proven in
-      # install-bringup.nix; here we only assert the blob is present + reachable off /nix.)
+      # install-macvtap.nix; here we only assert the blob is present + reachable off /nix.)
       machine.succeed(
           "unshare --mount --propagation private "
           + "sh -c 'mount -t tmpfs none /nix && test -s /opt/briard/qemu/share/qemu/bios-256k.bin'"

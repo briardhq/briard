@@ -150,17 +150,19 @@ let
   # V3.6a (c): the machine report card on a real host (the free-local install gate).
   reportCard = import ./report-card.nix { inherit pkgs; agent = agentPkg; };
 
-  # V3.6a (b): the whole free-local `curl | sh` install -> green, proven by an OFF-BOX LAN client
-  # reaching the payload at the VIP. Uses the bundled qemu (no distro qemu) + a nested guest.
-  installBringup = import ./install-bringup.nix {
+  # The bridge FALLBACK substrate -- a pure DELTA over installMacvtap since B.40: the NIC enslave,
+  # the host-IP move, and a clean abort at that irreversible step. Nothing mode-independent lives
+  # here, so it is a clean delete whenever the fallback goes.
+  installBridge = import ./install-bridge.nix {
     inherit pkgs guestDisk;
     agent = agentPkg;
     qemuBundle = qemuBundle.bundle;
   };
 
-  # V3.6d (2): the same free-local install on the MACVTAP substrate (§5) -- proves the delta
-  # over the bridge path (no bridge, host IP stays put, macvtap children, qemu behind the
-  # fd-passing wrapper, off-box VIP reach). Debug until green, then promoted to `install`.
+  # V3.6a (b) + (d), on the DEFAULT macvtap substrate (§5): the whole free-local `curl | sh` install
+  # -> green, proven by an OFF-BOX LAN client reaching the payload at the VIP, using the bundled
+  # qemu (no distro qemu) + a nested guest; plus the cattle/pet reinstall (B.22b). B.40 moved that
+  # mode-independent chain here from the bridge test, so the default substrate carries it.
   installMacvtap = import ./install-macvtap.nix {
     inherit pkgs guestDisk;
     agent = agentPkg;
@@ -233,8 +235,8 @@ in
     install = {
       qemu-bundle = qemuBundle.test;
       report-card = reportCard;
-      install-bringup = installBringup; # V3.6a (b): curl|sh -> green, off-box client reaches the VIP (nested KVM)
-      install-macvtap = installMacvtap; # V3.6d (2): the same install on the macvtap substrate (green first run 2026-07-26)
+      install-macvtap = installMacvtap; # DEFAULT substrate: curl|sh -> green, off-box VIP reach, cattle/pet reinstall
+      install-bridge = installBridge; # the bridge FALLBACK delta: NIC enslave + host-IP move (B.40 rename)
     };
 
     # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix
