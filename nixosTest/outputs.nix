@@ -147,6 +147,11 @@ let
   # V3.6a de-risk: the relocatable qemu bundle (runs on a host with no /nix/store) + its proof.
   qemuBundle = import ./qemu-bundle.nix { inherit pkgs; };
 
+  # B.29 de-risk: a whole self-hosted NetBird control plane (management + signal, no IdP
+  # software, our cloud signing the JWTs) with the product's real overlay seam enrolling
+  # against it. Answers "what does it take to run one" + proves per-home account isolation.
+  netbirdSelfhost = import ./netbird-selfhost.nix { inherit pkgs; };
+
   # V3.6a (c): the machine report card on a real host (the free-local install gate).
   reportCard = import ./report-card.nix { inherit pkgs; agent = agentPkg; };
 
@@ -242,6 +247,10 @@ in
     # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix
     # merges this into the flat `.#tests.*` only). Run by hand in a repro loop.
     debug = {
+      # B.29: the self-hosted overlay control plane. A de-risk spike, not yet a guard --
+      # it stays out of the nightly until it has been durably green (the witness-proxy
+      # precedent), and its subject is a decision we have not built on yet.
+      netbird-selfhost = netbirdSelfhost;
       reactor-pause-deadlock = reactorPauseDeadlock;
       witness-proxy-gray = witnessProxyGray; # V3.1b(1)+(2): gray-failure sweep + reconnect stampede
       witness-proxy-fence = witnessProxyFence; # V3.1b(3): B.15 refuse-to-promote over a degraded link
