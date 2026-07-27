@@ -67,8 +67,9 @@ func main() {
 		// never reach the guest. The real agent derives it (deriveMAC); a driver-based test sets it.
 		ServiceMAC: os.Getenv("SERVICE_MAC"),
 		// Net substrate (V3.6d): "" (bridge) opens SERVICE_TAP by name; "macvtap" attaches it as a
-		// macvtap chardev via the NET_WRAP_BIN fd-passing wrapper (§5). Unset -> bridge, so every
-		// existing driver-based test is unchanged until it opts in.
+		// macvtap chardev via the NET_WRAP_BIN fd-passing wrapper (§5). Every driver-based test now
+		// sets macvtap (the V3.6d migration is finished); the passthrough stays so a bridge spike
+		// can still be run by unsetting NET_MODE, for as long as the fallback is supported.
 		NetMode:    os.Getenv("NET_MODE"),
 		NetWrapBin: os.Getenv("NET_WRAP_BIN"),
 		SerialLog:  os.Getenv("GUEST_SERIAL"), // capture guest console for debugging (empty = discard)
