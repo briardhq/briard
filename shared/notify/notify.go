@@ -82,7 +82,7 @@ func (l logNotifier) Notify(_ context.Context, a Alert) error {
 // Ntfy posts alerts to an ntfy topic URL (e.g. https://ntfy.sh/my-briard-abc123) -- a
 // dead-simple pub/sub that a phone app subscribes to, no account, so it's the ideal "one
 // signal that leaves home" for v1. The body is the message; the title + priority + tags
-// ride in headers (ntfy's documented HTTP contract). Stdlib only (AGENTS §3).
+// ride in headers (ntfy's documented HTTP contract). Stdlib only (CONTRIBUTING.md: no client framework).
 func Ntfy(url string) Notifier {
 	return ntfyNotifier{url: url, hc: &http.Client{Timeout: 10 * time.Second}}
 }

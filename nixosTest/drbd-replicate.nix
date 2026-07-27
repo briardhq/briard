@@ -29,7 +29,7 @@ pkgs.testers.runNixOSTest {
         m.wait_for_unit("multi-user.target")
         m.succeed("modprobe drbd")
         # --force here only force-creates metadata on the blank disk; it is NOT
-        # force-promotion, which stays banned tree-wide (AGENTS §4.3).
+        # force-promotion, which stays banned tree-wide (CONTRIBUTING.md invariant 3).
         m.succeed("drbdadm create-md --force r0")
         m.succeed("drbdadm up r0")
 

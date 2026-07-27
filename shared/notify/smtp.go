@@ -12,7 +12,7 @@ import (
 // SMTPConfig configures outbound email delivery (V3.5b). Addr is host:port; From is the envelope
 // + header sender. Username/Password enable PLAIN auth against the relay; leave them empty for an
 // unauthenticated relay (a trusted internal MTA, or the tests' local sink). Stdlib net/smtp only
-// (AGENTS §3) -- no mail-service SDK.
+// (CONTRIBUTING.md: no SDK) -- no mail-service SDK.
 type SMTPConfig struct {
 	Addr     string
 	From     string

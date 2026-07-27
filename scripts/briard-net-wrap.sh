@@ -1,5 +1,5 @@
 #!/bin/sh
-# briard macvtap launch wrapper (V3.6d, DESIGN §3 / V3.md §5).
+# briard macvtap launch wrapper (V3.6d, DESIGN §3).
 #
 # The agent launches the guest via `systemd-run`, i.e. through PID 1 -- so it cannot hand
 # qemu an inherited fd. A macvtap NIC has no ifname qemu can open; its datapath is the

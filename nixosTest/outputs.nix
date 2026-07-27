@@ -31,7 +31,7 @@ let
   haFailover = import ./ha-failover.nix { inherit pkgs; guestModule = haGuestModule; };
 
   # V3.2b: a real HA upgrade (2025.11.0 → 2025.12.0) carrying a real recorder schema
-  # migration (v52 unit_class) through the pipeline, its data intact (FableReport C7).
+  # migration (v52 unit_class) through the pipeline, its data intact.
   haUpgrade = import ./ha-upgrade.nix { inherit pkgs; guestModule = haUpgradeGuestModule; };
 
   # V3.2d: the forced-failure half — a real regressed migration (briard_canary) trips

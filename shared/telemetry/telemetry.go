@@ -10,7 +10,7 @@
 package telemetry
 
 // NodeResources is the resource telemetry a node measures each observe cycle (V1.7b) -- the
-// numeric input to the soak's *trend* oracle (V1.md §5): a leak or unbounded growth shows as
+// numeric input to the soak's *trend* oracle: a leak or unbounded growth shows as
 // a rising post-warmup slope or a crossed ceiling across a run, on a build aged this way. It
 // is a *signal*, never a gate -- every field is best-effort (0 means unread this cycle, never
 // a hard failure of the observe loop).

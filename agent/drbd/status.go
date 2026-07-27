@@ -24,7 +24,7 @@ type statusResource struct {
 // ParseStatus reads `drbdsetup status --json` output for the named resource into
 // a QuorumState — the ground truth the agent follows (DESIGN §2): is this node the
 // primary, does it currently have quorum, how many peers are connected. It only
-// reads; it never decides or drives the lifecycle (AGENTS §4.2).
+// reads; it never decides or drives the lifecycle (CONTRIBUTING.md invariant 2).
 func ParseStatus(raw []byte, resource string) (model.QuorumState, error) {
 	var resources []statusResource
 	if err := json.Unmarshal(raw, &resources); err != nil {
@@ -61,7 +61,7 @@ func ParseStatus(raw []byte, resource string) (model.QuorumState, error) {
 // are CONFIGURED (connected or not — DRBD lists every configured connection) and how many are
 // currently CONNECTED. These are the inputs to the deadman's "would the cluster keep quorum
 // without me" gate (V3.4d): total cluster votes = peers + 1 (self). v0 is single-resource, so the
-// first resource is the one; it errors if the status is empty. It only reads (AGENTS §4.2).
+// first resource is the one; it errors if the status is empty. It only reads (CONTRIBUTING.md invariant 2).
 func PeerCounts(raw []byte) (peers, connected int, err error) {
 	var resources []statusResource
 	if err := json.Unmarshal(raw, &resources); err != nil {

@@ -34,11 +34,12 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
-// TestHostSeamDiscipline enforces AGENTS §4.1: the agent's orchestration lives in
-// agent/host, which reaches every provider only through its seam interface. The
-// concrete provider implementations (netbird, cloudflare, libvirt) are wired in at
-// main and injected — host must never import them, directly or transitively. It may
-// import agent/drbd, the observe-and-report package (guarded separately by §4.2).
+// TestHostSeamDiscipline enforces CONTRIBUTING.md invariant 1 (host seam
+// discipline): the agent's orchestration lives in agent/host, which reaches every
+// provider only through its seam interface. The concrete provider implementations
+// (netbird, cloudflare, libvirt) are wired in at main and injected — host must never
+// import them, directly or transitively. It may import agent/drbd, the
+// observe-and-report package (guarded separately by invariant 2).
 func TestHostSeamDiscipline(t *testing.T) {
 	forbidden := []string{"netbird", "cloudflare", "libvirt"}
 	cmd := exec.Command("go", "list", "-deps", "briard.io/agent/host")
@@ -56,8 +57,9 @@ func TestHostSeamDiscipline(t *testing.T) {
 	}
 }
 
-// TestDrbdHasNoLifecycleAPI enforces AGENTS §4.2: the agent's drbd package
-// observes and reports; it never exposes an API that drives the failover lifecycle.
+// TestDrbdHasNoLifecycleAPI enforces CONTRIBUTING.md invariant 2 (failover stays
+// out of the agent): the agent's drbd package observes and reports; it never
+// exposes an API that drives the failover lifecycle.
 func TestDrbdHasNoLifecycleAPI(t *testing.T) {
 	driving := []string{"promote", "demote", "claimvip", "releasevip", "fence", "stonith"}
 	dir := filepath.Join(moduleRoot(t), "agent", "drbd")
@@ -90,8 +92,9 @@ func TestDrbdHasNoLifecycleAPI(t *testing.T) {
 	}
 }
 
-// TestNoForcePromote enforces AGENTS §4.3: DRBD is the sole write-authority, so
-// the codebase never force-promotes. Scans source files (docs excluded).
+// TestNoForcePromote enforces CONTRIBUTING.md invariant 3 (no force-promotion):
+// DRBD is the sole write-authority, so the codebase never force-promotes. Scans
+// source files (docs excluded).
 func TestNoForcePromote(t *testing.T) {
 	patterns := []string{"primary --force", "--overwrite-data-of-peer", "--force-primary"}
 	root := moduleRoot(t)
@@ -137,8 +140,9 @@ func TestNoForcePromote(t *testing.T) {
 	}
 }
 
-// TestNoDirectPromoteDemote enforces AGENTS §4.2 at the exec surface: the agent
-// observes failover, never drives it — drbd-reactor runs the lifecycle. The text
+// TestNoDirectPromoteDemote enforces CONTRIBUTING.md invariant 2 at the exec
+// surface: the agent observes failover, never drives it — drbd-reactor runs the
+// lifecycle. The text
 // scan above catches `primary --force` written as one token, but the surface that
 // actually matters is a call shelling out to `drbdadm`/`drbdsetup` with a
 // `primary`/`secondary` verb as *separate* string arguments (force or not — any
@@ -198,7 +202,7 @@ func TestNoDirectPromoteDemote(t *testing.T) {
 			if hasCmd && hasRole {
 				rel, _ := filepath.Rel(root, path)
 				line := fset.Position(call.Pos()).Line
-				t.Errorf("direct DRBD promote/demote is forbidden (§4.2 — drbd-reactor drives the lifecycle); found a drbdadm/drbdsetup primary/secondary call in %s:%d", rel, line)
+				t.Errorf("direct DRBD promote/demote is forbidden (CONTRIBUTING.md invariant 2 — drbd-reactor drives the lifecycle); found a drbdadm/drbdsetup primary/secondary call in %s:%d", rel, line)
 			}
 			return true
 		})

@@ -145,7 +145,7 @@ func (a *metricsAggregator) prune(now time.Time) {
 }
 
 // enforceBound caps retained buckets, dropping the oldest with a log when a sustained cloud
-// outage backs them up past maxBuckets -- an honest gap, never a silent truncation (AGENTS).
+// outage backs them up past maxBuckets -- an honest gap, never a silent truncation (CONTRIBUTING.md).
 func (a *metricsAggregator) enforceBound() {
 	for len(a.buckets) > a.maxBuckets {
 		var oldest time.Time

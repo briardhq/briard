@@ -603,7 +603,7 @@ func (cfg Config) overlayStatus(ctx context.Context) *api.OverlayStatus {
 }
 
 // resourceLog renders the trend inputs for the status line so a soak's own logs carry the
-// growth signals at a glance (V1.md §3 "observable"). Empty when unmeasured.
+// growth signals at a glance. Empty when unmeasured.
 func resourceLog(r *telemetry.NodeResources) string {
 	if r == nil {
 		return ""

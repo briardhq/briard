@@ -2,7 +2,7 @@
 // the in-guest control agent that serves the host over the virtio-serial channel.
 //
 // The host half orchestrates the guest and reports status; drbd-reactor inside the
-// guest drives failover. See docs/DESIGN.md §8.7, docs/V0.md §0, §7.
+// guest drives failover. See docs/DESIGN.md §8.7.
 //
 // B.8: the host path lives behind the `!guest` build tag (runHost in main_host.go), so
 // `go build -tags guest` produces a guest-only binary that never links the host

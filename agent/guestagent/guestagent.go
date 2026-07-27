@@ -140,7 +140,7 @@ const (
 	systemProfile = "/nix/var/nix/profiles/system"
 	// journalDir + containerStore are the appliance growth surfaces the resource telemetry
 	// measures (V1.7b): the systemd journal and the podman code/layer store. Both are the
-	// unmanaged-growth suspects the soak's disk trend names (V1.md §5).
+	// unmanaged-growth suspects the soak's disk trend names.
 	journalDir     = "/var/log/journal"
 	containerStore = "/var/lib/containers"
 	// kmsgCursorPath tracks how far the kernel-error report has read, so each poll returns only

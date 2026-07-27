@@ -2,7 +2,7 @@
 # used by agent-selfupdate.nix to exercise the frozen commit/revert pivot hermetically —
 # NOT part of the shipped agent (agent/package.nix builds only the product binary).
 #
-# vendorHash is module-wide (AGENTS.md §3, [[v3-2-real-ha-upgrade]]): same value as
+# vendorHash is module-wide: same value as
 # agent/package.nix; regenerate both together on go.mod/go.sum changes.
 { buildGoModule }:
 buildGoModule {

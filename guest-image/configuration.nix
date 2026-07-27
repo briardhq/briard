@@ -27,7 +27,7 @@ let
   # default; converge re-points it at the data's pinned image (or refuses). So "which
   # image serves" is a promotion-time decision, not baked into the unit.
   serveImage = "briard-payload:serve";
-  vip = "192.168.1.100"; # v0 fixed service VIP (baked, not a knob — AGENTS §3)
+  vip = "192.168.1.100"; # v0 fixed service VIP (baked, not a knob — CONTRIBUTING.md: no new flags)
   # The VIP's *device* is agent-determined in prod (net.configure writes VIP_DEV
   # to vipEnvPath — DESIGN §3). This baked default is the fallback: the nixosTest
   # framework (VIP co-located with DRBD on eth1) and single-node/legacy guests

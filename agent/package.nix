@@ -1,5 +1,5 @@
 # The Briard agent binary, built from the repo's Go module. External deps are
-# kept minimal (AGENTS.md §3); currently lego (ACME DNS-01, M2.2) + its tree,
+# kept minimal (CONTRIBUTING.md: new dependencies default to no); currently lego (ACME DNS-01, M2.2) + its tree,
 # vendored via vendorHash. Runs host-side on the machine, or `--guest` inside the
 # guest VM to serve the host over the virtio-serial channel (§8.7).
 #

@@ -1,5 +1,5 @@
 # V3.2b — a REAL Home Assistant upgrade carrying a REAL recorder schema migration
-# through the pipeline, with its data intact (FableReport C7: "the update pipeline
+# through the pipeline, with its data intact (closing a known gap: "the update pipeline
 # never processed a real HA upgrade").
 #
 # HA boots on the `from` image (2025.11.0, recorder schema 51), the recorder writes

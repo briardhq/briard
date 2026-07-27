@@ -12,7 +12,7 @@ import (
 	"briard.io/shared/api"
 )
 
-// CloudClient is the agent↔cloud seam -- the one path to the control plane (AGENTS §5).
+// CloudClient is the agent↔cloud seam -- the one path to the control plane (CONTRIBUTING.md: one way per concern).
 // Report fuses status-up + directives-down into the single node-initiated call the wire
 // actually makes (shared/api ReportRequest/ReportResponse), so it works from behind NAT.
 // HTTP talks to the real control plane; Stub keeps tests off the network.
