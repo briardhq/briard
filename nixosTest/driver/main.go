@@ -276,12 +276,34 @@ func runMaintenanceContract(ctx context.Context, g *guestagent.Client) {
 		}
 		return a
 	}
+	// waitActive is active() with a bounded wait -- only correct for the baseline, where the
+	// payload is still coming up. Every later check reads once on purpose: at "after-pause" a
+	// wait would mask a bounce, at "after-stop" it would mask a promoter reaction.
+	waitActive := func(when string, timeout time.Duration) bool {
+		deadline := time.Now().Add(timeout)
+		for {
+			if active(when) {
+				return true
+			}
+			if time.Now().After(deadline) {
+				return false
+			}
+			sleep(ctx, 1*time.Second)
+		}
+	}
 
 	// Baseline: promoter running, payload serving. Confirm the payload is genuinely up and
 	// answering at the VIP (so the contract isn't vacuous and the tick counter is non-zero),
 	// and capture its active-since identity so a later bounce is detectable.
+	//
+	// The payload needs WAITING for, not one read: CONVERGED means DRBD went Primary, which is
+	// the HEAD of the promoter's ordered unit -- mount → payload container → VIP all follow, and
+	// under nested KVM that's seconds. A bare read passed only because a busy guest usually lags
+	// the Primary observation behind the container start; on a fast guest it lost the race and
+	// failed the precondition 19ms after CONVERGED (nightly 2026-07-27). Bounded, so a payload
+	// that never comes up still fails the precondition instead of hanging.
 	requirePrimary("baseline")
-	if !active("baseline") {
+	if !waitActive("baseline", 90*time.Second) {
 		log.Fatal("CONTRACT PRECOND: payload not active at baseline")
 	}
 	if err := waitHealthz(ctx, 90*time.Second); err != nil {
