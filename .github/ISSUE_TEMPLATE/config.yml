@@ -1,0 +1,17 @@
+# Issues are for bugs; everything else routes elsewhere (OSS §7's split, made
+# mechanical). blank_issues_enabled is false on purpose: an empty box invites
+# support questions into the bug tracker, which is the failure mode this split
+# exists to prevent.
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, help, and "should this work like X?"
+    url: https://github.com/briardhq/briard/discussions
+    about: >-
+      Use Discussions for anything that is not a reproducible bug. Setup help,
+      hardware questions, "is this supposed to happen?", and feature ideas all
+      belong there. It is read, but carries no response-time promise.
+  - name: Security vulnerability
+    url: https://github.com/briardhq/briard/security/policy
+    about: >-
+      Do NOT open a public issue. Email security@briard.io — acknowledgement within
+      3 working days, and a fix or a written decision within 90 days.
