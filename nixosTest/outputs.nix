@@ -13,6 +13,10 @@
 #   nix build .#tests.<name> -L                            (one test, e.g. drbd-fence)
 # `nix flake check` stays light — it evaluates the flake + builds the config closures,
 # but boots no VM tests; use a tag for that.
+#
+# V3.7b: this is the PUBLIC half. Every test that builds a `cloud/` package lives in
+# `outputs-private.nix`, which flake.nix merges in tag-wise when it is present — so this
+# file must stay buildable with `cloud/` and `lab/` absent from the tree.
 { nixpkgs, pkgs, overlay }:
 let
   guestModule = ../guest-image/configuration.nix; # default guest: the deterministic dummy payload
@@ -109,29 +113,6 @@ let
     driver = driverPkg;
   };
 
-  # V3.1d: the cloud witness reached only through the mTLS auth proxy, on the loopback-label
-  # addressing scheme. Real DRBD across separate kernels (so a nixosTest, not a netns rig); the
-  # quorum-through-the-relay proof went durably green (5/5, ~56s) 2026-07-23 -> promoted to nightly.
-  witnessProxy = import ./witness-proxy.nix { inherit pkgs guestModule; };
-
-  # V3.1b(1)+(2): quorum stability under GRAY failure + reconnect stampede -- the V3.1d relay + full
-  # HA stack (promoter/VIP) + tc-netem on the witness WAN leg. Debug tag (slow >=60s holds + flaps);
-  # asserts the 2-anchor cluster is immune to witness-hop degradation/flap and records the degradation
-  # point + reconnect time. Shared relay topology in witness-proxy-topology.nix.
-  witnessProxyGray = import ./witness-proxy-gray.nix { inherit pkgs guestModule; };
-
-  # V3.1b(3): the B.15 refuse-to-promote fail-safe over a DEGRADED-THEN-LOST witness (netem ramp
-  # through the relay, not a clean block) -- kill an anchor with the witness gone, assert the lone
-  # survivor at 1/3 refuses to promote (break-only). Debug tag.
-  witnessProxyFence = import ./witness-proxy-fence.nix { inherit pkgs guestModule; };
-
-  # V3.6c (vi): the cloud witness reached over the HOST-SIDE forwarder across a private guest↔host
-  # link (the eth3 tap), not the V3.1d fully-loopback scheme -- the routing proof the host-side
-  # placement (iii-c) rests on: DRBD binding a non-loopback on-link tap source reaches the forwarder
-  # through the mTLS relay with no martian drop. Three plain nodes + a private vlan (no nested KVM --
-  # the fact is pure routing + source-bind). Went green first run (2m2s, 2026-07-26) -> nightly drbd tag.
-  witnessTapLink = import ./witness-tap-link.nix { inherit pkgs guestModule; };
-
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
   # dummy guest (like the DRBD net), but each boots a multi-node cluster with
   # pre-staged images — converge-payload alone runs ~6 min.
@@ -140,17 +121,8 @@ let
   rollingUpdate = import ./rolling-update.nix { inherit pkgs guestModule; };
   tlsServing = import ./tls-serving.nix { inherit pkgs guestModule; };
 
-  # V2.0k: the cloud store's real-PG test + schema-drift gate, and the shared
-  # regen-schema mechanism (also surfaced as the `nix run .#regen-schema` app).
-  storeBits = import ./store.nix { inherit pkgs; };
-
   # V3.6a de-risk: the relocatable qemu bundle (runs on a host with no /nix/store) + its proof.
   qemuBundle = import ./qemu-bundle.nix { inherit pkgs; };
-
-  # B.29 de-risk: a whole self-hosted NetBird control plane (management + signal, no IdP
-  # software, our cloud signing the JWTs) with the product's real overlay seam enrolling
-  # against it. Answers "what does it take to run one" + proves per-home account isolation.
-  netbirdSelfhost = import ./netbird-selfhost.nix { inherit pkgs; };
 
   # V3.6a (c): the machine report card on a real host (the free-local install gate).
   reportCard = import ./report-card.nix { inherit pkgs; agent = agentPkg; };
@@ -191,8 +163,8 @@ in
       single-node-promoter = import ./single-node-promoter.nix { inherit pkgs guestModule; }; # V2.0a: peer-less mode
       runtime-join = import ./runtime-join.nix { inherit pkgs guestModule; }; # V3.6b: grow single-node -> 3-node mesh at runtime
       drbd-loopback-path = import ./drbd-loopback-path.nix { inherit pkgs guestModule; }; # V3.1d gating experiment
-      witness-proxy = witnessProxy; # V3.1d: DRBD quorum through the mTLS cloud-witness relay
-      witness-tap-link = witnessTapLink; # V3.6c(vi): host-side forwarder over the guest↔host tap link
+      # `witness-proxy` + `witness-tap-link` join this tag from outputs-private.nix (V3.7b) —
+      # both build cloud/witness. The three tests above mention the cloud only in prose.
     };
 
     # V1.2/V1.6 OS/payload rolling upgrade + TLS-serving (multi-node, staged images).
@@ -223,12 +195,6 @@ in
       maintenance-contract = maintenanceContract;
     };
 
-    # V2.0k: cloud/store vs a live single-node PG + the schema-drift gate. Light
-    # (~one PG-service VM boot), so it rides `.#all` as its own tag.
-    store = {
-      store = storeBits.test;
-    };
-
     # V3.4b: the frozen host-agent self-update pivot (Type=notify commit/revert gate).
     # Hermetic — one VM, no nested guest, so it rides `.#all`.
     selfupdate = {
@@ -247,13 +213,9 @@ in
     # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix
     # merges this into the flat `.#tests.*` only). Run by hand in a repro loop.
     debug = {
-      # B.29: the self-hosted overlay control plane. A de-risk spike, not yet a guard --
-      # it stays out of the nightly until it has been durably green (the witness-proxy
-      # precedent), and its subject is a decision we have not built on yet.
-      netbird-selfhost = netbirdSelfhost;
       reactor-pause-deadlock = reactorPauseDeadlock;
-      witness-proxy-gray = witnessProxyGray; # V3.1b(1)+(2): gray-failure sweep + reconnect stampede
-      witness-proxy-fence = witnessProxyFence; # V3.1b(3): B.15 refuse-to-promote over a degraded link
+      # `netbird-selfhost`, `witness-proxy-gray` and `witness-proxy-fence` join this tag from
+      # outputs-private.nix (V3.7b).
     };
   };
 
@@ -267,17 +229,4 @@ in
     qemu-bundle = qemuBundle.bundle; # V3.6a: the relocatable qemu the free-local installer ships
     net-wrap = netWrap; # V3.6d macvtap launch wrapper; the fleet (B.39) runs on it too
   };
-
-  # The regen-schema mechanism, surfaced so flake.nix can expose `nix run .#regen-schema`.
-  regenSchema = storeBits.regenSchema;
-
-  # The V2.5b backup app, surfaced so flake.nix can expose `nix run .#backup-store`.
-  backupStore = storeBits.backupStore;
-
-  # The migration runner, surfaced so flake.nix can expose `nix run .#migrate-store` -- the
-  # V2.5d deploy's separate, controlled migration step (decoupled from controller boot).
-  migrateStore = storeBits.migrate;
-
-  # The V3.5a hand-provisioning tool, surfaced so flake.nix can expose `nix run .#provision-tenant`.
-  provisionTenant = storeBits.provisionTenant;
 }

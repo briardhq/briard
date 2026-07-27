@@ -18,10 +18,25 @@
         pkgs = pkgsX;
         overlay = self.overlays.default;
       };
+      # V3.7b: the cloud-coupled tests + the cloud operator apps, layered in ONLY when the
+      # private half is present. The public tree (extracted per V3.7a) simply does not carry
+      # `outputs-private.nix`, so `.#store`, `.#witness-*` and `nix run .#regen-schema` cease
+      # to exist rather than break — the whole point of the delete-and-build assertion.
+      private =
+        if builtins.pathExists ./nixosTest/outputs-private.nix
+        then import ./nixosTest/outputs-private.nix { pkgs = pkgsX; }
+        else { tags = { }; apps = { }; };
       lib = nixpkgs.lib;
-      # Flatten the tag groups into the full test set, and a helper to turn a group
-      # into one buildable aggregate (linkFarm) — building it forces each test to run.
-      allTests = tests.tags.drbd // tests.tags.upgrade // tests.tags.ha // tests.tags.integration // tests.tags.store // tests.tags.selfupdate // tests.tags.install;
+      # Tags merge member-wise, not attr-wise: `drbd` and `debug` exist on both sides and must
+      # gain members rather than be replaced, while `store` appears only on the private side.
+      tags = tests.tags // lib.mapAttrs
+        (n: g: (tests.tags.${n} or { }) // g)
+        private.tags;
+      # Every tag but `debug` is a real test group; flatten them into the full set. Derived
+      # rather than hand-listed so a tag appearing or vanishing with the private half needs no
+      # edit here (it also drops the old union's risk of silently forgetting a new tag).
+      testTags = removeAttrs tags [ "debug" ];
+      allTests = lib.foldl' (a: b: a // b) { } (lib.attrValues testTags);
       mkTag = name: group:
         pkgsX.linkFarm "briard-tests-${name}"
           (lib.mapAttrsToList (n: p: { name = n; path = p; }) group);
@@ -125,6 +140,10 @@
         ];
       }).config.system.build.toplevel;
     in
+    # One `.#<tag>` aggregate per test group, generated from the merged tags so a group that
+    # arrives or departs with the private half (`.#store`, V3.7b) needs no edit below. Spliced
+    # first, so anything named explicitly in the main attrset would win — nothing does.
+    lib.mapAttrs mkTag testTags //
     {
       # In-repo packages not in nixpkgs (DESIGN §8.2), surfaced as an overlay so
       # the unit image can reference them as pkgs.<name>.
@@ -192,42 +211,17 @@
       # `nix flake check` stays light: it evaluates the flake + builds the config
       # closures, but boots no VM tests — use a tag for that. These are Tier-1 hermetic
       # tests, NOT the lab/ soak fleet (cmd/soak, never `nix build`). DESIGN §9.2.
-      drbd = mkTag "drbd" tests.tags.drbd;
-      upgrade = mkTag "upgrade" tests.tags.upgrade;
-      ha = mkTag "ha" tests.tags.ha;
-      integration = mkTag "integration" tests.tags.integration;
-      store = mkTag "store" tests.tags.store;
-      selfupdate = mkTag "selfupdate" tests.tags.selfupdate; # V3.4b: the frozen self-update pivot
-      install = mkTag "install" tests.tags.install; # V3.6a: the free-local install path (qemu bundle)
+      # The per-tag aggregates themselves are generated above the attrset (V3.7b); `.#store`
+      # is there only when the private half is.
       all = mkTag "all" allTests;
-      # Flat `.#tests.<name>` includes debug harnesses (managed-upgrade-probe); `.#all`
+      # Flat `.#tests.<name>` includes debug harnesses (reactor-pause-deadlock); `.#all`
       # above deliberately does not, so the nightly never runs them.
-      tests = allTests // tests.tags.debug;
+      tests = allTests // (tags.debug or { });
 
-      # `nix run .#regen-schema` regenerates cloud/store/schema.sql from the migrations
-      # (V2.0k) via an ephemeral PG. x86_64-linux only, like the tests.
-      apps.x86_64-linux.regen-schema = {
-        type = "app";
-        program = "${tests.regenSchema}/bin/regen-schema";
-      };
-      # `nix run .#backup-store <dsn> <outfile>` — pg_dump the cloud's durable state (V2.5b).
-      apps.x86_64-linux.backup-store = {
-        type = "app";
-        program = "${tests.backupStore}/bin/briard-backup-store";
-      };
-      # `nix run .#migrate-store <dsn>` — apply pending migrations (V2.5d): the deploy's
-      # separate, controlled migration step. Controllers run -serve-only and gate on the
-      # schema matching, so migration is deliberate, not a boot side effect.
-      apps.x86_64-linux.migrate-store = {
-        type = "app";
-        program = "${tests.migrateStore}/bin/migrate";
-      };
-      # `nix run .#provision-tenant <verb> …` — hand-provision a home + its bearer token (V3.5a):
-      # create / mint / revoke / list. Operator tool; no self-serve (§1).
-      apps.x86_64-linux.provision-tenant = {
-        type = "app";
-        program = "${tests.provisionTenant}/bin/tenant";
-      };
+      # The cloud operator apps (`nix run .#regen-schema` / `.#backup-store` / `.#migrate-store`
+      # / `.#provision-tenant`) — all four drive cloud/store, so they arrive with the private
+      # half and are absent from the public tree (V3.7b). x86_64-linux only, like the tests.
+      apps.x86_64-linux = private.apps;
       # Build artifacts + the V1.2 demo guest disks (payload v1 pre-staged; a v1 system
       # staged) — consumed by the fleet + lab/scripts demos, reachable by name.
       artifacts = tests.artifacts // {
