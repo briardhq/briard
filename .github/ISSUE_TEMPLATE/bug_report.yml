@@ -36,9 +36,9 @@ body:
     attributes:
       label: Version
       description: >-
-        The release you installed, or the commit you built from. There is
-        currently no command that prints this — if you do not know, say so and we
-        will work it out from the install.
+        `journalctl -u briard-agent | grep "briard-agent starting"` names the
+        running build. If you built from source it will say "development build" —
+        the commit you built from is what we need in that case.
     validations:
       required: true
 

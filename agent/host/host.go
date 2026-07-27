@@ -173,6 +173,7 @@ type guestReader interface {
 // up, it never promotes), then observes the node's status until ctx is cancelled.
 // The guest is always stopped on return.
 func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
+	logf("%s", versionBanner(cfg.Version)) // B.43: name the running build before anything else
 	qspec := platform.QEMUSpec{
 		Binary:      cfg.QEMUBinary,
 		DataDir:     cfg.QEMUDataDir,

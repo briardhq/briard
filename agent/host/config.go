@@ -24,6 +24,21 @@ var promoterUnits = []string{"briard-data.service", "podman-briard-payload.servi
 // convergence is unobservable (fine: those binaries aren't the ones the cloud rolls out).
 var buildVersion string
 
+// versionBanner is the line the agent logs once at startup so a running install can say
+// which build it is (B.43). Until this existed the id was stamped at build time, threaded
+// into NodeStatus, and used by the self-updater -- but never shown to a human, so the first
+// question on every bug report ("which version?") had no answer the reporter could reach.
+//
+// An unstamped binary says so rather than logging an empty string: "development build" is a
+// fact a bug report can act on, whereas a blank version reads as a formatting bug and invites
+// the reporter to omit the field entirely.
+func versionBanner(version string) string {
+	if version == "" {
+		return "briard-agent starting (development build — no version stamped)"
+	}
+	return "briard-agent starting, version " + version
+}
+
 // ConfigFromEnv builds a Config from the environment, mirroring the M5.3b driver's
 // single-node contract. Multi-node peer wiring + witness topology is V1.1a; the
 // cloud-enrollment config source is V1.1d.
