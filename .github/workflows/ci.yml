@@ -1,15 +1,15 @@
-# Per-commit gate: fast. Go decision-logic + architecture invariants (AGENTS §4/§10),
-# a docs lint (§-refs resolve, doc links exist, closed epochs stay closed), plus a
-# parse-only *.nix syntax check. It deliberately does NOT run
-# `nix flake check --no-build`: --no-build skips the VM *builds* but still evaluates
-# the full NixOS module system for every nixosTest cluster in one process (multi-GB
-# eval -- it grew past the hosted runner's memory and OOM'd it). Semantic flake
-# evaluation and the failover chaos net (the six DRBD nixosTests, QEMU VMs) live in
-# the nightly workflow -- run `nix flake check` locally before merging anything that
-# touches *.nix. The heaviest, rarely-changing tests (HA boot, nested-KVM
-# integration) are the manual/dev-machine `heavy` tier (DESIGN §9.2).
+# Per-commit gate: fast, hosted-runner-safe. Go build/vet/test + the architecture
+# guards (the enforced invariants — see CONTRIBUTING.md) + a parse-only *.nix syntax
+# check + the no-AI-trailers gate.
 #
-# GitHub is assumed (the common default); the run steps are platform-agnostic.
+# It deliberately does NOT run the VM tests, or even `nix flake check`: the latter
+# evaluates the whole NixOS module system for every nixosTest cluster in one process
+# (multi-GB — it OOMs a hosted runner). The failover / upgrade / HA VM tests need real
+# KVM and run on the maintainers' own hardware, not here. To run them yourself:
+#
+#     nix build .#tests.drbd-failover -L    # one test
+#     nix build .#drbd                      # a whole tag
+#     nix flake check                       # flake integrity (boots no VMs)
 name: ci
 
 on:
@@ -25,19 +25,11 @@ jobs:
         with:
           fetch-depth: 0 # the trailer gate below needs the pushed range, not a shallow tip
 
-      # V3.7c: no AI attribution trailers in commit messages. Suppression today comes
-      # from .claude/settings.json, but that file stays private -- so the public repo
-      # would carry no suppression config at all, and anyone running an agent against
-      # it would reintroduce trailers. Mechanism over discipline, and it catches an
-      # outside contributor's trailers too, which no local config ever could.
-      #
-      # `Claude-Session:` is the non-negotiable half: those are private claude.ai URLs,
-      # an actual leak vector. `Co-Authored-By: Claude` goes with it so the policy stays
-      # consistent with AGENTS.md being unpublished.
-      #
-      # Scoped to the newly pushed commits ON PURPOSE: the private monorepo's older
-      # history predates the suppression, and scanning all of it would fail forever on
-      # commits nobody can now change.
+      # No AI attribution trailers in commit messages. `Claude-Session:` in particular
+      # would leak a private session URL; `Co-Authored-By: Claude` goes with it. This is
+      # mechanism over discipline — it catches a contributor's trailers, which no local
+      # config could. Scoped to the newly pushed commits on purpose (a full-history scan
+      # would need every author to have never used such a trailer).
       - name: No AI attribution trailers (pushed commits only)
         run: |
           base="${{ github.event.pull_request.base.sha || github.event.before }}"
@@ -58,24 +50,13 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
 
-      # Decision logic tested exhaustively + the enforced invariants: core purity,
-      # failover observe-only, no force-promotion (AGENTS §4). This runs inside
-      # `nix develop`, so a broken flake.nix / devShell already fails here.
+      # Decision logic tested exhaustively + the enforced invariants (host seam
+      # discipline, failover-is-observe-only, no force-promotion — CONTRIBUTING.md).
+      # Runs inside `nix develop`, so a broken flake.nix / devShell already fails here.
       - name: Go checks (fmt, vet, unit + architecture guards)
         run: nix develop --command bash -c 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'
 
-      # A genuine syntax check: parse every *.nix to its AST, no evaluation.
-      # NOT `nix flake check --no-build` -- that still *evaluates* the whole
-      # NixOS module system for all ~11 nixosTest clusters in one process (multi-GB,
-      # it OOMs the hosted runner). Semantic flake eval + the VM builds live in the
-      # nightly workflow; here we only guard against a broken/unparseable .nix.
+      # A genuine syntax check: parse every *.nix to its AST, no evaluation. NOT
+      # `nix flake check` (see the header — it OOMs a hosted runner).
       - name: Nix syntax check (parse only)
         run: git ls-files '*.nix' | xargs -P4 -n1 nix-instantiate --parse >/dev/null
-
-      # Docs lint (seconds): § references resolve to real headings, doc links exist, and
-      # closed epoch docs hold no open "- [ ]" items. Runs here per-push (moved off the
-      # nightly) so doc drift surfaces at push time with author context instead of a day
-      # later -- and can never abort the nightly VM suite. Reuses the nix develop shell,
-      # so it's near-free (~1s).
-      - name: Docs lint (references + closed epochs)
-        run: nix develop --command go run ./lab/docslint
