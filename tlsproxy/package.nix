@@ -7,7 +7,7 @@ buildGoModule {
   pname = "briard-tlsproxy";
   version = "0.0.0";
   src = ../.;
-  vendorHash = "sha256-SsBD5njFPafXWpR34Qx02gCzMp/LihFhWT6VB7Vi5FA=";
+  vendorHash = "sha256-9KuW6S5PAYEtvsvCe4uJoW3F6XHZEknxd/AFaU0e4ac=";
   subPackages = [ "tlsproxy" ];
   meta.description = "Briard TLS terminator (serves the cert at the VIP, hot-reloads on renewal)";
 }

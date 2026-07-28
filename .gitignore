@@ -3,10 +3,8 @@
 *.test
 *.out
 # stray repo-root Go build artifacts from an ad-hoc `go build ./<pkg>` (real builds go to
-# package.nix / a temp dir). Named after their cmd dirs; keep this list in sync if more appear.
+# package.nix / a temp dir), named after their cmd dir.
 /driver
-/soak
-/cloudlb
 
 # Nix
 /result
@@ -17,20 +15,9 @@
 *.swp
 .DS_Store
 
-# agent tooling — `.claude/settings.json` IS tracked (it carries the empty-`attribution`
-# config that suppresses commit trailers, so the no-trailer policy travels with the repo
-# instead of depending on each machine). Its siblings are per-machine and must not:
-# local permission grants and a scheduler lock. These were previously covered only by a
-# global ~/.config/git/ignore + .git/info/exclude — neither of which travels with a clone,
-# so a second machine could have committed them by accident.
-.claude/settings.local.json
-.claude/scheduled_tasks.lock
-
 # secrets — never commit (loaded via direnv dotenv; see .envrc)
 .env
 .env.*
 !.env.example
 /.secrets/
 /token
-
-/unsorted

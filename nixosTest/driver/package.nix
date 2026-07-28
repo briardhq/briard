@@ -7,7 +7,7 @@ buildGoModule {
   pname = "briard-test-driver";
   version = "0.0.0";
   src = ../../.;
-  vendorHash = "sha256-SsBD5njFPafXWpR34Qx02gCzMp/LihFhWT6VB7Vi5FA=";
+  vendorHash = "sha256-9KuW6S5PAYEtvsvCe4uJoW3F6XHZEknxd/AFaU0e4ac=";
   subPackages = [ "nixosTest/driver" ];
   meta.description = "Briard nixosTest host driver";
 }

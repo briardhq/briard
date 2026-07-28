@@ -8,7 +8,7 @@ buildGoModule {
   pname = "briard-backup";
   version = "0.0.0";
   src = ../.;
-  vendorHash = "sha256-SsBD5njFPafXWpR34Qx02gCzMp/LihFhWT6VB7Vi5FA=";
+  vendorHash = "sha256-9KuW6S5PAYEtvsvCe4uJoW3F6XHZEknxd/AFaU0e4ac=";
   subPackages = [ "shared/backup/cmd/briard-backup" ];
   meta.description = "Briard encrypted .storage backup CLI (V3.3)";
 }
