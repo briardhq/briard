@@ -56,7 +56,7 @@ var privateFiles = map[string]bool{
 // direction only because the list is short and reviewed; if the root grows, switch
 // to globbing with an exclusion list instead.
 var publicRootDocs = []string{
-	"README.md", "ARCHITECTURE.md", "CONTRIBUTING.md", "SECURITY.md", "TRADEMARK.md",
+	"README.md", "ARCHITECTURE.md", "CONTRIBUTING.md",
 }
 
 // scanPublicSource calls fn for every line of every source file in the public tree.

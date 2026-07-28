@@ -1,36 +1,32 @@
-# Contributing to Briard
+# Contributing
 
-Thanks for looking. This file is the contributor contract: what the project guarantees, what it
-asks of a change, and the small set of invariants that are enforced by failing tests rather than by
-reviewer argument.
+Thanks for looking. Issues, pull requests, and forks are all welcome. This file is the stuff worth
+knowing first: a few invariants the tests enforce, and the defaults a review will apply — written
+down so they are not a surprise.
 
-## Posture, stated plainly
+## The honest bit
 
-**Open source, not open governance.** Briard is developed by a very small team with a specific
-product in mind. Issues, pull requests, and forks are all welcome; a seat at the design table is not
-something we can currently offer, and pretending otherwise would waste your time. Design decisions
-are made by the maintainers, and we will sometimes decline a good patch because it does not fit
-where the product is going. When that happens we will say so directly rather than let the PR rot.
+Briard is written by a very small team, and it is early. The design still moves, and we will
+sometimes decline a patch because it does not fit where the thing is going. If that happens we will
+say so directly rather than let the PR rot.
 
-**Open is not the same as supported.** Everything that runs in your home is open source, and you may
-run it, fork it, and modify it freely. That is not a support promise — there is no SLA on the free
-tier, and "it broke" is not an incident we are obliged to respond to. Paid tiers are where a support
-commitment exists.
-
-**No CLA.** Contributions are accepted under the [Developer Certificate of Origin](https://developercertificate.org/)
-— sign off your commits with `git commit -s`, which appends a `Signed-off-by:` line asserting you
-have the right to submit the work. We deliberately do **not** ask for a Contributor License
-Agreement. A CLA exists so a company can relicense contributors' code later; refusing one makes the
-no-rug-pull promise structural rather than a matter of our continued good intentions.
+So: for anything bigger than a bug fix, open an issue before writing the patch. Not as a process
+gate — it is just a shame to write something that was never going to land.
 
 Everything here is Apache-2.0. See [LICENSE](LICENSE).
+
+**No CLA.** Contributions come in under the [Developer Certificate of Origin](https://developercertificate.org/)
+— sign off your commits with `git commit -s`, which appends a `Signed-off-by:` line asserting you
+have the right to submit the work. We deliberately do **not** ask for a Contributor License
+Agreement: a CLA is what lets a company relicense contributors' code later, so not having one makes
+the no-rug-pull promise structural rather than a matter of our continued good intentions.
 
 ## The invariants — enforced, not requested
 
 These are properties of the *code*, checked at build time by `go test ./internal/arch/`. They are
 not style preferences, and a change that breaks one will fail CI. If a change appears to require
-breaking one, the change is almost certainly mis-scoped — open an issue and let's talk about it
-before writing the patch.
+breaking one, it is almost certainly mis-scoped — open an issue and let's talk about it before
+writing the patch.
 
 1. **Host seam discipline.** The orchestration package `agent/host` must not import the concrete
    providers (`netbird`, `libvirt`). It reaches each one only through its seam
@@ -106,10 +102,9 @@ nix build .#drbd                        # a whole tag
 ## A note on comment markers
 
 Comments throughout the tree cite short internal identifiers — `V3.6d`, `B.40`, `M1.1`, `S0.5`,
-and section references like `DESIGN §7.4`. These point into the maintainers' private planning and
-design documents. They are kept for provenance, so a decision recorded in a comment can be traced
-to the reasoning behind it, and dropping them would destroy that trail without making the code any
-clearer.
+and section references like `DESIGN §7.4`. These point into our private planning and design
+documents. They are kept for provenance, so a decision recorded in a comment can be traced to the
+reasoning behind it, and dropping them would destroy that trail without making the code any clearer.
 
 You cannot open the documents they refer to, and you do not need to: every comment that carries one
 also says what it means in plain language. Treat them as footnote markers and ignore them. New
@@ -118,14 +113,10 @@ contributions do not need to invent them.
 [ARCHITECTURE.md](ARCHITECTURE.md) is the public account of the same design, written to be read
 rather than referenced.
 
-## Reporting security issues
-
-Please do **not** open a public issue for a security vulnerability. See [SECURITY.md](SECURITY.md)
-for the disclosure process.
-
-## Issues and discussions
+## Issues, discussions, and security
 
 - **Issues** are for bugs — something behaves differently from what the docs say.
 - **Discussions** are for help, questions, and "should this work like X?".
-
-Both are read. Neither carries a response-time promise on the free tier.
+- **Security bugs**: please email **security@briard.io** instead of opening a public issue, so it
+  can be fixed before it is public. You will get a human reply, and credit in the fix unless you
+  would rather not be named.

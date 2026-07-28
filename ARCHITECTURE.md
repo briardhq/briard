@@ -90,24 +90,24 @@ signals, the old one comes back with no timer, no coordinator, and no decision t
 **The home keeps working with the internet down, and with our cloud down.** Local access is
 the floor. Nothing on the critical path to serving your smart home requires reaching us.
 
-The free tier goes further: it **reports nothing, ever**. No account, no telemetry, no
-callback. If you install from source or from a release artifact, nothing contacts a service
-we run. You can verify that claim rather than trust it — the whole agent is here.
+What you install here goes further: it **reports nothing, ever**. No account, no telemetry,
+no callback. If you install from source or from a release artifact, nothing contacts a
+service we run. You can verify that claim rather than trust it — the whole agent is here.
 
-On paid tiers, where we operate the machines and are on the hook for them, minimal health
-signals do leave the house. What may ever be sent is a **closed allowlist**, readable in
-one place (`shared/api`). Two properties make it checkable:
+A managed tier — where we operate the machines and are on the hook for them — is the one
+case where minimal health signals leave the house. What may ever be sent is a **closed
+allowlist**, readable in one place (`shared/api`). Two properties make it checkable:
 
 - Widening it is a visible source change. There is no dynamic field, no free-form blob.
 - **Nothing about what a node reports is remotely toggleable.** No flag we flip can make
   your node say more than the code in front of you says it does.
 
-Your home's data — automations, history, photos — stays on your hardware at every tier.
+Your home's data — automations, history, photos — stays on your hardware either way.
 
 ## The protocols
 
-There are two: **host ↔ guest**, over a control channel, and **agent ↔ cloud**, used only on
-paid tiers. Both are defined in [`shared/api`](shared/api), which is the normative
+There are two: **host ↔ guest**, over a control channel, and **agent ↔ cloud**, used only by
+a managed machine. Both are defined in [`shared/api`](shared/api), which is the normative
 definition — one set of types, imported by both sides, so they cannot drift apart.
 
 The host↔guest protocol is explicitly versioned (`GuestProtocol` / `MinGuestProtocol`). The

@@ -7,8 +7,8 @@ tested updates that **undo themselves automatically** if something regresses, sn
 one-command rollback, and — with a second machine — **takes over in seconds** when one dies.
 
 **No account. No cloud. No telemetry.** Briard is local-first: your home keeps working with
-the internet down, and nothing on the path to serving your house depends on us. This is the
-free tier, and the installed software reports nothing, ever.
+the internet down, and nothing on the path to serving your house depends on us. What you
+install reports nothing, ever.
 
 The one thing we can see is that *someone* downloaded a release — an ordinary web request
 for signed static files. We keep a daily count per file and nothing that identifies you, and
@@ -114,8 +114,8 @@ concrete provider instead of its interface, and any direct promote/demote call.
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | how it works, and why |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | the enforced invariants, and how to propose a change |
-| [SECURITY.md](SECURITY.md) | reporting a vulnerability |
-| [TRADEMARK.md](TRADEMARK.md) | forks are welcome; the name has rules |
+
+Found a security bug? Email **security@briard.io** rather than opening a public issue.
 
 ## License and status
 
@@ -124,8 +124,3 @@ CLA, deliberately.
 
 This repository was extracted from our private monorepo at open-sourcing, so its history
 starts at that point; development continues here in the open.
-
-Briard is open source, which is not the same as supported. Everything that runs in your
-home is open and always will be. Paid tiers exist for people who want us to operate their
-machines and be on the hook for them, and that is where a support commitment lives —
-security reports being the deliberate exception.

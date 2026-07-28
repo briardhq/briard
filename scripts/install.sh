@@ -1,5 +1,5 @@
 #!/bin/sh
-# briard free-local one-command install (V3.6a, assertion b).
+# briard one-command install (V3.6a, assertion b).
 #
 #   curl -fsSL https://briard.casa/install.sh | sh
 #
@@ -320,7 +320,7 @@ Environment=NET_WRAP_BIN=$NET_WRAP"
 fi
 cat > "$UNIT_DIR/briard-agent.service" <<EOF
 [Unit]
-Description=briard host agent (V3.6a free-local single node)
+Description=briard host agent (single node)
 After=briard-net.service
 Requires=briard-net.service
 [Service]

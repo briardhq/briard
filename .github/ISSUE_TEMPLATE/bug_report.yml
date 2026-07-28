@@ -10,7 +10,8 @@ body:
         like X?", please use
         [Discussions](https://github.com/briardhq/briard/discussions) instead.
 
-        **Never report a security vulnerability here.** Email security@briard.io.
+        **Please don't report security bugs here** — email security@briard.io
+        instead, so it can be fixed before it is public.
 
   - type: textarea
     id: what-happened
@@ -77,8 +78,8 @@ body:
       label: Relevant logs
       description: >-
         `journalctl -u briard-agent` is usually the right place to start. Please
-        check for anything you would rather not publish before pasting — the free
-        tier sends us nothing, so we only ever see what you choose to put here.
+        check for anything you would rather not publish before pasting — your
+        install sends us nothing, so we only ever see what you choose to put here.
       render: shell
 
   - type: checkboxes
