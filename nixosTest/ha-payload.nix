@@ -57,6 +57,15 @@ pkgs.testers.runNixOSTest {
     # Generous timeout: first boot initializes the recorder DB + onboarding store.
     node1.wait_until_succeeds("curl -fsS -o /dev/null http://192.168.1.100:8123/manifest.json", timeout=300)
 
+    # V3.15: and HA is reachable THROUGH the front door, which is the address a user is given.
+    # This is the assertion that would have caught the bug the slot's port option fixed — the
+    # proxy's backend was hardcoded to :8080, the *fixture's* port, so on an HA guest it pointed
+    # at nothing and the front door only ever really served the dummy.
+    node1.wait_until_succeeds("curl -fsS -o /dev/null http://192.168.1.100/manifest.json", timeout=60)
+    # ...and the node's health tracks HA, because /healthz forwards the question to it.
+    health = node1.succeed("curl -fsS http://192.168.1.100/healthz")
+    assert "service healthy" in health, f"/healthz with HA installed said: {health!r}"
+
     # The M1.1 claim: HA's state landed on the DRBD subvolume — the recorder SQLite
     # (§7.5) and the `.storage` config, so they replicate + snapshot as one unit (§7.4).
     node1.wait_until_succeeds("test -f /var/lib/briard/ha/home-assistant_v2.db", timeout=60)

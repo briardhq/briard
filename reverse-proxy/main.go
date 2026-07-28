@@ -101,7 +101,22 @@ func newFrontDoor(backend *url.URL, healthPath string) *frontDoor {
 		client: &http.Client{Timeout: 5 * time.Second},
 	}
 	if backend != nil {
-		f.proxy = httputil.NewSingleHostReverseProxy(backend)
+		f.proxy = &httputil.ReverseProxy{
+			Rewrite: func(r *httputil.ProxyRequest) {
+				r.SetURL(backend)
+				// Keep the client's Host. It is what a service uses to build absolute URLs, and
+				// it is what routing by domain will key on once a node runs more than one
+				// service; rewriting it to 127.0.0.1 throws that away at the door.
+				r.Out.Host = r.In.Host
+				// Deliberately NO X-Forwarded-*. We do not own the service's configuration, and
+				// a service that is not expecting a proxy must keep working when put behind one:
+				// Home Assistant answers 400 to a forwarded header from a proxy it has not been
+				// told to trust, so sending one would break the flagship service out of the box.
+				// (Using Rewrite rather than Director is what makes this the default — Director
+				// appends X-Forwarded-For automatically.) Revisit when the front door starts
+				// routing by domain and can be paired with documented per-service trust.
+			},
+		}
 	}
 	return f
 }

@@ -91,6 +91,38 @@ func TestHealthTracksTheBackend(t *testing.T) {
 	}
 }
 
+// What the proxy passes through matters as much as that it does. Home Assistant answers 400
+// to an X-Forwarded-For header from a proxy it has not been told to trust, so adding one --
+// which net/http does automatically under Director -- silently breaks the flagship service
+// behind the front door. And the client's Host has to survive, because a service builds its
+// absolute URLs from it and routing by domain will key on it.
+func TestProxyPassesTheClientHostAndNoForwardedHeaders(t *testing.T) {
+	var gotHost string
+	var gotXFF []string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost, gotXFF = r.Host, r.Header.Values("X-Forwarded-For")
+		fmt.Fprint(w, "payload-ok")
+	}))
+	defer backend.Close()
+	bu, _ := url.Parse(backend.URL)
+	srv := httptest.NewServer(newFrontDoor(bu, "/healthz"))
+	defer srv.Close()
+
+	req, _ := http.NewRequest("GET", srv.URL+"/", nil)
+	req.Host = "home.example.test"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if gotHost != "home.example.test" {
+		t.Errorf("backend saw Host %q, want the client's own", gotHost)
+	}
+	if len(gotXFF) != 0 {
+		t.Errorf("backend saw X-Forwarded-For %v, want none", gotXFF)
+	}
+}
+
 // genCert writes a self-signed cert/key (with the given serial, to tell reloads apart) to
 // the paths, stamped with mtime mt so the reloader's mtime check is deterministic.
 func genCert(t *testing.T, certPath, keyPath string, serial int64, mt time.Time) {
