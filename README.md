@@ -26,9 +26,9 @@ person means tracking that person. Once it is installed, it never calls home.
 curl -fsSL https://briard.casa/install.sh | sh
 ```
 
-> The hosted release channel goes live with the first tagged release. Until then, build
-> from source (below) — the installer is [`scripts/install.sh`](scripts/install.sh) and you
-> can read exactly what it does.
+> The hosted release channel goes live with the first tagged release. Until then, install
+> [from source](#install-from-source) — the installer is
+> [`scripts/install.sh`](scripts/install.sh) and you can read exactly what it does.
 
 Artifacts are signed, and the installer verifies signature, hash, and size before using
 anything — refusing and leaving the existing install untouched if verification fails. There
@@ -55,6 +55,36 @@ nix develop                       # dev shell: go, gopls, staticcheck
 go build ./... && go test ./...   # logic + the enforced architecture guards
 nix flake check                   # flake integrity; boots no VMs
 ```
+
+## Install from source
+
+Until the hosted channel is live, this is the manual equivalent of the one-liner above: you
+build the artifacts the installer would otherwise download, then point the installer at them.
+It needs Nix (as above) and a Linux host with KVM.
+
+```sh
+# build the artifacts from this checkout
+nix build .#artifacts.agent       -o result-agent
+nix build .#artifacts.net-wrap    -o result-netwrap
+nix build .#artifacts.qemu-bundle -o result-qemu
+nix build .#artifacts.guest-disk  -o result-guest    # ~2.5 GB; the guest VM image
+
+# assemble a staging directory the installer reads
+mkdir -p stage
+install -m0755 result-agent/bin/briard-agent      stage/briard-agent
+install -m0755 result-netwrap/bin/briard-net-wrap stage/briard-net-wrap
+cp -aL result-qemu stage/qemu && chmod -R u+w stage/qemu
+cp -L  result-guest/nixos.qcow2 stage/nixos.qcow2
+
+# install from the staging directory
+sudo BRIARD_ARTIFACTS="$PWD/stage" ./scripts/install.sh
+```
+
+The last step runs as root: it sets up the guest's networking and boots the VM, the same
+thing the hosted installer does — so it changes the machine, and it checks the host first and
+**refuses with the reason** if it is unsuitable. This is the offline path the signed channel
+will make a one-liner; the script is the same either way, so
+[read it](scripts/install.sh) before you run it.
 
 ## Run the tests that back the claims
 
