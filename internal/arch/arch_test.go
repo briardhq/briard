@@ -37,11 +37,11 @@ func moduleRoot(t *testing.T) string {
 // TestHostSeamDiscipline enforces CONTRIBUTING.md invariant 1 (host seam
 // discipline): the agent's orchestration lives in agent/host, which reaches every
 // provider only through its seam interface. The concrete provider implementations
-// (netbird, cloudflare, libvirt) are wired in at main and injected — host must never
+// (netbird, libvirt) are wired in at main and injected — host must never
 // import them, directly or transitively. It may import agent/drbd, the
 // observe-and-report package (guarded separately by invariant 2).
 func TestHostSeamDiscipline(t *testing.T) {
-	forbidden := []string{"netbird", "cloudflare", "libvirt"}
+	forbidden := []string{"netbird", "libvirt"}
 	cmd := exec.Command("go", "list", "-deps", "briard.io/agent/host")
 	cmd.Dir = moduleRoot(t)
 	out, err := cmd.CombinedOutput()

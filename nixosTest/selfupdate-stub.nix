@@ -9,7 +9,7 @@ buildGoModule {
   pname = "briard-selfupdate-stub";
   version = "0.0.0";
   src = ../.;
-  vendorHash = "sha256-9KuW6S5PAYEtvsvCe4uJoW3F6XHZEknxd/AFaU0e4ac=";
+  vendorHash = "sha256-5qbgoM8+XGR9gxMHkq+WqNO9EqTTk+1s9bZ6poMBYQc=";
   subPackages = [ "nixosTest/briard-selfupdate-stub" ];
   meta.description = "Test stand-in agent for the V3.4b self-update pivot proof";
 }

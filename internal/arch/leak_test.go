@@ -168,7 +168,7 @@ func TestNoPrivateDocReferences(t *testing.T) {
 
 // TestNoOperatorIdentifiers fails if a maintainer's personal address or account name
 // is baked into public source. V3.7c found exactly one (an ACME registration email
-// in a Cloudflare acceptance test); the point of the gate is that the second one
+// in a DNS-provider acceptance test); the point of the gate is that the second one
 // fails the build instead of shipping.
 func TestNoOperatorIdentifiers(t *testing.T) {
 	banned := []string{"chatzi.org", "kostas@"}
@@ -195,9 +195,6 @@ func TestNoSecretMaterial(t *testing.T) {
 		"gitlab token":      regexp.MustCompile(`glpat-[A-Za-z0-9_-]{16,}`),
 		"aws access key":    regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
 		"slack token":       regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`),
-		// Cloudflare API tokens are 40 chars of [A-Za-z0-9_-]; match only when it
-		// is being assigned to something token-shaped, to stay off store hashes.
-		"cloudflare token": regexp.MustCompile(`(?i)(cloudflare|cf)[_a-z]*token[\"'\s:=]+[A-Za-z0-9_-]{40}`),
 	}
 	scanPublicSource(t, func(path string, line int, text string) {
 		for name, re := range patterns {

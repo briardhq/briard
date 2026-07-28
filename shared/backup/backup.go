@@ -8,7 +8,7 @@
 // Encrypted **client-side** with age (X25519): the archive is sealed to the household's
 // public key before it leaves the home, and only the matching private identity — held by
 // the household, never by the cloud — can restore it (the same posture as the on-prem
-// node never holding the Cloudflare token). The archive is tar+gzip (`.storage` is JSON,
+// node never holding the cloud's cert-issuance token). The archive is tar+gzip (`.storage` is JSON,
 // so it compresses well) inside the age envelope.
 package backup
 

@@ -19,7 +19,7 @@ buildGoModule {
   pname = "briard-agent" + (if tags == [ ] then "" else "-" + builtins.concatStringsSep "-" tags);
   inherit version;
   src = ../.;
-  vendorHash = "sha256-9KuW6S5PAYEtvsvCe4uJoW3F6XHZEknxd/AFaU0e4ac=";
+  vendorHash = "sha256-5qbgoM8+XGR9gxMHkq+WqNO9EqTTk+1s9bZ6poMBYQc=";
   subPackages = [ "agent/cmd/briard-agent" ];
   inherit tags;
   # Stamp the release id the agent reports as NodeStatus.AgentVersion and converges to on a

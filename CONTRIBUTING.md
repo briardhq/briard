@@ -33,7 +33,7 @@ breaking one, the change is almost certainly mis-scoped — open an issue and le
 before writing the patch.
 
 1. **Host seam discipline.** The orchestration package `agent/host` must not import the concrete
-   providers (`netbird`, `cloudflare`, `libvirt`). It reaches each one only through its seam
+   providers (`netbird`, `libvirt`). It reaches each one only through its seam
    interface; the concrete implementations are wired in at `main` and injected. `agent/host` *may*
    import `agent/drbd`, which is the observe-and-report package guarded by (2). A transitive
    dependency test enforces this, so an indirect import fails too.
