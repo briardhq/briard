@@ -14,12 +14,82 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"net/url"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// get issues a GET against a test server and returns the status and body.
+func get(t *testing.T, base, path string) (int, string) {
+	t.Helper()
+	resp, err := http.Get(base + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+// The shipped state of a fresh node: nothing installed. The VIP must still ANSWER — Briard's
+// own page at the root — and /healthz must say the node is ready rather than sick (V3.15).
+// A node reporting unhealthy forever because no service was ever installed is the zombie
+// state this replaces.
+func TestZeroServiceFrontDoor(t *testing.T) {
+	srv := httptest.NewServer(newFrontDoor(nil, "/healthz"))
+	defer srv.Close()
+
+	if code, body := get(t, srv.URL, "/healthz"); code != http.StatusOK || !strings.Contains(body, "no service installed") {
+		t.Errorf("/healthz with nothing installed = %d %q, want 200 saying no service is installed", code, body)
+	}
+	if code, body := get(t, srv.URL, "/"); code != http.StatusOK || !strings.Contains(body, "No service is installed") {
+		t.Errorf("/ with nothing installed = %d %q, want 200 and Briard's page", code, body)
+	}
+	// The page belongs at the root, not under every URL a stranger mistypes.
+	if code, _ := get(t, srv.URL, "/nope"); code != http.StatusNotFound {
+		t.Errorf("/nope with nothing installed = %d, want 404", code)
+	}
+}
+
+// With a service installed, "the node is healthy" must keep meaning "the service is
+// serving": /healthz forwards the question to the backend and reports its answer. This is
+// what stops the widened front door from papering over a wedged service — the broken-upgrade
+// fixture (BRIARD_BROKEN) holds /healthz at 503 forever, and the health gate depends on
+// seeing that through the proxy.
+func TestHealthTracksTheBackend(t *testing.T) {
+	var healthy atomic.Bool
+	healthy.Store(true)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" && !healthy.Load() {
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, "payload-ok")
+	}))
+	bu, _ := url.Parse(backend.URL)
+	srv := httptest.NewServer(newFrontDoor(bu, "/healthz"))
+	defer srv.Close()
+
+	if code, body := get(t, srv.URL, "/healthz"); code != http.StatusOK || !strings.Contains(body, "healthy") {
+		t.Errorf("/healthz on a serving backend = %d %q, want 200", code, body)
+	}
+	// Everything that is not /healthz belongs to the service.
+	if code, body := get(t, srv.URL, "/state"); code != http.StatusOK || body != "payload-ok" {
+		t.Errorf("/state = %d %q, want it proxied to the service", code, body)
+	}
+	healthy.Store(false)
+	if code, _ := get(t, srv.URL, "/healthz"); code != http.StatusServiceUnavailable {
+		t.Errorf("/healthz on an unhealthy backend = %d, want 503", code)
+	}
+	// A service that is gone entirely (not merely unhealthy) is also 503, not a proxy error.
+	backend.Close()
+	if code, _ := get(t, srv.URL, "/healthz"); code != http.StatusServiceUnavailable {
+		t.Errorf("/healthz on an unreachable backend = %d, want 503", code)
+	}
+}
 
 // genCert writes a self-signed cert/key (with the given serial, to tell reloads apart) to
 // the paths, stamped with mtime mt so the reloader's mtime check is deterministic.
@@ -92,7 +162,7 @@ func TestCertHotReloadAndProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: httputil.NewSingleHostReverseProxy(bu), TLSConfig: &tls.Config{GetCertificate: r.getCertificate}}
+	srv := &http.Server{Handler: newFrontDoor(bu, "/healthz"), TLSConfig: &tls.Config{GetCertificate: r.getCertificate}}
 	go srv.ServeTLS(ln, "", "")
 	defer srv.Close()
 	addr := ln.Addr().String()

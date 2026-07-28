@@ -80,7 +80,7 @@
         });
         drbd-reactor = final.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = final.callPackage ./dummy-service/package.nix { };
-        tlsproxy = final.callPackage ./tlsproxy/package.nix { }; # V1.6a TLS terminator
+        reverse-proxy = final.callPackage ./reverse-proxy/package.nix { }; # V1.6a/V3.15 front door at the VIP
         # HA as a digest-pinned upstream OCI image — the real payload (M1.1).
         home-assistant-image = final.callPackage ./guest-image/pkgs/home-assistant-image { };
         # V3.2a — the upgrade-pair fixture: {from = 2025.11.0 (schema 51); to =

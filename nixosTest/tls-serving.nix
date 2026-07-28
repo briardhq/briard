@@ -1,6 +1,6 @@
 # V1.6a — TLS termination that serves the cert, and survives failover. Completes v0's
 # deferred half of "reachable by name WITH TLS" (M2.3 proved issuance; nothing served it).
-# briard-tls terminates HTTPS at the VIP and reverse-proxies to the payload; its cert/key
+# briard-reverse-proxy terminates HTTPS at the VIP and forwards to the payload; its cert/key
 # live on the DRBD volume, so they replicate and a survivor serves the SAME cert at the
 # SAME VIP after a failover (M2.3's deferred "TLS survives failover", folded in here).
 #
@@ -73,11 +73,15 @@ pkgs.testers.runNixOSTest {
     primary.succeed("cp ${testCert}/fullchain.pem ${testCert}/key.pem /var/lib/briard/tls/")
     primary.succeed("sync")
 
-    # briard-tls (woven into the promoter chain via briard-vip) hot-reloads the cert and
-    # serves HTTPS at the VIP, proxying to the payload — https://<name> is now true.
+    # briard-reverse-proxy (woven into the promoter chain via briard-vip) hot-reloads the cert
+    # and serves HTTPS at the VIP, proxying to the payload — https://<name> is now true.
     primary.wait_until_succeeds("curl -fsS --cacert ${testCert}/fullchain.pem https://192.168.1.100/healthz")
-    print("HTTPS served at the VIP, terminated by briard-tls -> payload")
-    # Plain HTTP still works (the proxy is additive, on :443).
+    print("HTTPS served at the VIP, terminated by briard-reverse-proxy -> payload")
+    # V3.15: the front door also answers PLAIN http on :80 — the only door a free node has,
+    # since :443 needs a cert and a cert needs a domain. Its /healthz reports the payload's
+    # own answer, which is what lets the host agent probe one stable URL either way.
+    primary.succeed("curl -fsS http://192.168.1.100/healthz")
+    # The payload's own port is still directly reachable behind it.
     primary.succeed("curl -fsS http://192.168.1.100:8080/healthz")
     # Cert A is served, not cert B (yet): --cacert B must reject it.
     primary.fail("curl -fsS --cacert ${testCertB}/fullchain.pem https://192.168.1.100/healthz")

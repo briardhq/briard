@@ -75,6 +75,23 @@ in
       default = cfg.dataDir;
       description = "Where dataDir is bind-mounted inside the container (dummy: same path; HA: /config).";
     };
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8080;
+      description = ''
+        The port the payload listens on (host-networked), i.e. what the front door proxies to.
+        Until V3.15 the proxy's backend was hardcoded to :8080 — the dummy's port — so on an HA
+        guest it pointed at nothing and only the dummy was ever actually served over TLS.
+      '';
+    };
+    healthPath = lib.mkOption {
+      type = lib.types.str;
+      default = "/healthz";
+      description = ''
+        The path the front door probes on the payload to answer its own /healthz. The dummy
+        serves /healthz; HA has none, so it uses / (its frontend answering IS its liveness).
+      '';
+    };
     stagedImages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = [ ];
@@ -341,22 +358,25 @@ in
       };
     };
 
-    # 4. tls — terminate HTTPS at the VIP and reverse-proxy to the payload (V1.6a). Woven
-    #    into the promoter chain via briard-vip (wantedBy + partOf), NOT the drbd-reactor
-    #    start-list — so it tracks the primary role (up on promote, down on demote) without
-    #    touching the reactor snippet, leaving the six DRBD mechanism tests untouched (same
-    #    trick as briard-converge). Cert/key live on the DRBD volume (${tlsDir}) so they
-    #    replicate + survive failover; the proxy hot-reloads them, so a renewal (V1.6b) is
-    #    gap-free. wantedBy (not requires) => a missing cert never fails the VIP: :443 just
-    #    doesn't answer until a cert exists, while :8080 keeps serving.
-    systemd.services.briard-tls = {
-      description = "Briard TLS terminator (HTTPS at the VIP -> payload)";
+    # 4. the front door — answer the VIP on :80 and terminate HTTPS on :443, forwarding to
+    #    the payload (V1.6a; widened + renamed from briard-tls in V3.15). Woven into the
+    #    promoter chain via briard-vip (wantedBy + partOf), NOT the drbd-reactor start-list —
+    #    so it tracks the primary role (up on promote, down on demote) without touching the
+    #    reactor snippet, leaving the six DRBD mechanism tests untouched (same trick as
+    #    briard-converge). Cert/key live on the DRBD volume (${tlsDir}) so they replicate +
+    #    survive failover; the proxy hot-reloads them, so a renewal (V1.6b) is gap-free.
+    #    wantedBy (not requires) => a missing cert never fails the VIP: :443 just doesn't
+    #    answer until a cert exists, while :80 keeps serving — which is the *shipped* state of
+    #    a free node, since a cert needs a domain.
+    systemd.services.briard-reverse-proxy = {
+      description = "Briard front door (serves the VIP on :80/:443)";
       wantedBy = [ "briard-vip.service" ];
       partOf = [ "briard-vip.service" ];
       after = [ "briard-vip.service" "podman-briard-payload.service" ];
       serviceConfig = {
-        ExecStart = "${pkgs.tlsproxy}/bin/tlsproxy"
-          + " -listen :443 -backend http://127.0.0.1:8080"
+        ExecStart = "${pkgs.reverse-proxy}/bin/reverse-proxy"
+          + " -http :80 -listen :443"
+          + " -backend http://127.0.0.1:${toString cfg.port} -backend-health ${cfg.healthPath}"
           + " -cert ${tlsDir}/fullchain.pem -key ${tlsDir}/key.pem";
         Restart = "on-failure";
         RestartSec = 2;

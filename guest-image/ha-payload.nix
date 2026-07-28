@@ -16,5 +16,7 @@
     imageFile = pkgs.home-assistant-image;
     dataDir = "/var/lib/briard/ha"; # the HA data subvolume on the DRBD volume
     mountPath = "/config"; # HA's data dir inside the container
+    port = 8123; # HA's listen port — what the front door proxies to (V3.15)
+    healthPath = "/"; # HA has no /healthz; its frontend answering is its liveness
   };
 }
