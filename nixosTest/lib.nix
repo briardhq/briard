@@ -9,13 +9,25 @@
 
 let
   inherit (pkgs.lib) concatMapStringsSep mkForce mkIf optionalAttrs;
+  inherit (pkgs) lib;
 
-  # The promoter's ordered unit, identical everywhere it's used.
-  promoterSnippet = ''
-    [[promoter]]
-    [promoter.resources.r0]
-    start = [ "briard-data.service", "podman-briard-payload.service", "briard-vip.service" ]
-  '';
+  # The promoter's ordered unit, identical everywhere it's used. The payload is a member only
+  # where one is installed (V3.15): with an empty slot the unit does not exist, and naming a
+  # non-existent unit fails the whole chain — taking the VIP down with it. The front door is
+  # not listed here at all; it rides briard-vip (wantedBy + partOf), so it tracks the primary
+  # either way. This mirrors what the host agent writes in production (host.promoterUnits).
+  promoterSnippet =
+    payload:
+    let
+      units = [ "briard-data.service" ]
+        ++ lib.optional payload "podman-briard-payload.service"
+        ++ [ "briard-vip.service" ];
+    in
+    ''
+      [[promoter]]
+      [promoter.resources.r0]
+      start = [ ${concatMapStringsSep ", " (u: ''"${u}"'') units} ]
+    '';
 
   # r0 over the node list. Per-node volume form so a witness can be `disk none`;
   # the production safety config (DESIGN §2). new-current-uuid then needs the
@@ -55,6 +67,7 @@ let
       resource,
       diskless ? false,
       promoter ? true,
+      payload ? true,
     }:
     { config, ... }:
     {
@@ -73,7 +86,7 @@ let
         "drbd.d/r0.res".text = resource;
       }
       // optionalAttrs promoter {
-        "drbd-reactor.d/briard.toml".text = promoterSnippet;
+        "drbd-reactor.d/briard.toml".text = promoterSnippet payload;
       };
     };
 in

@@ -67,7 +67,7 @@ pkgs.testers.runNixOSTest {
     # Boot + converge (the agent launches the guest, drives bring-up).
     host.succeed("systemctl start briard-agent")
     host.wait_until_succeeds("journalctl -u briard-agent | grep -q CONVERGED", timeout=900)
-    host.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=90)
+    host.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=90)
 
     qemu_before = host.succeed("pgrep -f guest.qcow2").strip().splitlines()[0]
     print(f"guest qemu pid before: {qemu_before}")
@@ -76,7 +76,7 @@ pkgs.testers.runNixOSTest {
     host.succeed(
         "rm -f /tmp/vip.log; "
         "( i=0; while [ $i -lt 60 ]; do "
-        "curl -fsS -m3 http://192.168.1.100:8080/healthz >/dev/null 2>&1 && echo PASS || echo FAIL; "
+        "curl -fsS -m3 http://192.168.1.100/healthz >/dev/null 2>&1 && echo PASS || echo FAIL; "
         "i=$((i+1)); sleep 0.5; done > /tmp/vip.log 2>&1 & )"
     )
     host.wait_until_succeeds("test $(wc -l < /tmp/vip.log) -ge 3", timeout=15)
@@ -117,7 +117,7 @@ pkgs.testers.runNixOSTest {
     host.wait_until_succeeds("grep -q 'link restored' /tmp/guest-serial.log", timeout=60)
     # Still the same guest, still serving.
     assert qemu_before == host.succeed("pgrep -f guest.qcow2").strip().splitlines()[0], "guest changed on recovery"
-    host.succeed("curl -fsS http://192.168.1.100:8080/healthz")
+    host.succeed("curl -fsS http://192.168.1.100/healthz")
 
     print("V3.4d: a lone node holds (keeps serving) when its host agent dies — the deadman never self-outages")
   '';

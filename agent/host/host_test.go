@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -127,14 +128,16 @@ func TestConfigFromEnv_DefaultsAndAnchor(t *testing.T) {
 	}
 }
 
-// The default payload spec must resolve to the guest's fixed unit
+// An installed service must resolve to the guest's fixed unit
 // (podman-briard-payload.service). guest.unitOf derives the unit from Service.Name,
-// and configuration.nix bakes that one unit regardless of payload, so a wrong default
-// (e.g. "dummy") makes an upgrade directive drive a non-existent podman-dummy.service.
+// and configuration.nix bakes that one unit regardless of which service occupies the slot,
+// so a wrong default (e.g. "dummy") makes an upgrade directive drive a non-existent
+// podman-dummy.service.
 func TestConfigFromEnv_ServiceTargetsPayloadUnit(t *testing.T) {
-	for _, k := range []string{"SERVICE_NAME", "SERVICE_IMAGE", "SERVICE_DATADIR"} {
+	for _, k := range []string{"SERVICE_NAME", "SERVICE_DATADIR"} {
 		t.Setenv(k, "")
 	}
+	t.Setenv("SERVICE_IMAGE", "briard-dummy:v0")
 	t.Setenv("ROLE", string(model.RoleAnchor))
 	got := ConfigFromEnv().Service
 	if got.Name != "briard-payload" {
@@ -142,6 +145,43 @@ func TestConfigFromEnv_ServiceTargetsPayloadUnit(t *testing.T) {
 	}
 	if unit := "podman-" + got.Name + ".service"; unit != "podman-briard-payload.service" {
 		t.Errorf("derived unit = %q, want podman-briard-payload.service", unit)
+	}
+}
+
+// V3.15 — zero services is the SHIPPED state: an unset SERVICE_IMAGE means nothing is
+// installed, and the promoter chain must then NOT name the payload unit. The guest does not
+// define that unit with an empty slot, and drbd-reactor fails the whole ordered chain on a
+// unit it cannot find — so getting this wrong takes the VIP down on every fresh install,
+// which is precisely the state `curl | sh` lands in.
+func TestConfigFromEnv_NoServiceLeavesPayloadOutOfTheChain(t *testing.T) {
+	for _, k := range []string{"SERVICE_NAME", "SERVICE_IMAGE", "SERVICE_DATADIR"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("ROLE", string(model.RoleAnchor))
+	cfg := ConfigFromEnv()
+	if cfg.Service != (model.ServiceSpec{}) {
+		t.Errorf("Service = %+v with nothing installed, want the zero spec", cfg.Service)
+	}
+	want := []string{"briard-data.service", "briard-vip.service"}
+	if !slices.Equal(cfg.Promoter, want) {
+		t.Errorf("promoter chain = %v, want %v (no payload unit)", cfg.Promoter, want)
+	}
+	// ...and the payload rejoins the chain the moment something is installed.
+	t.Setenv("SERVICE_IMAGE", "briard-dummy:v0")
+	withService := []string{"briard-data.service", "podman-briard-payload.service", "briard-vip.service"}
+	if got := ConfigFromEnv().Promoter; !slices.Equal(got, withService) {
+		t.Errorf("promoter chain with a service = %v, want %v", got, withService)
+	}
+}
+
+// The health probe must point at the front door, not at a service's own port: that is what
+// makes it answer on a node with nothing installed. Probing :8080 (the fixture's port) left a
+// fresh install permanently unhealthy — the zombie state, and it was the shipped default.
+func TestConfigFromEnv_HealthProbesTheFrontDoor(t *testing.T) {
+	t.Setenv("HEALTH_URL", "")
+	t.Setenv("ROLE", string(model.RoleAnchor))
+	if got := ConfigFromEnv().HealthURL; got != "http://192.168.1.100/healthz" {
+		t.Errorf("HealthURL = %q, want the front door at the VIP", got)
 	}
 }
 

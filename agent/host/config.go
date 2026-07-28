@@ -10,10 +10,22 @@ import (
 	"briard.io/shared/model"
 )
 
-// promoterUnits is the ordered drbd-reactor promoter chain for a data node: mount
-// the DRBD volume -> start the payload container -> claim the VIP (the same unit
-// order the M5.3b driver drives).
-var promoterUnits = []string{"briard-data.service", "podman-briard-payload.service", "briard-vip.service"}
+// promoterUnits is the ordered drbd-reactor promoter chain for a data node: mount the DRBD
+// volume -> start the service container, if one is installed -> claim the VIP (the same unit
+// order the M5.3b driver drives). The front door is not a member: it rides briard-vip
+// (wantedBy + partOf) inside the guest, so it tracks the primary role without the host
+// needing to name it.
+//
+// The payload's membership is conditional because zero services is the shipped state (V3.15).
+// Naming a unit the guest does not define fails the WHOLE ordered chain, taking the VIP down
+// with it — so a static list would mean a node that installs cleanly and then serves nothing.
+func promoterUnits(hasService bool) []string {
+	units := []string{"briard-data.service"}
+	if hasService {
+		units = append(units, "podman-briard-payload.service")
+	}
+	return append(units, "briard-vip.service")
+}
 
 // buildVersion is the agent's release id, stamped at build time:
 //
@@ -93,7 +105,13 @@ func ConfigFromEnv() Config {
 		FreshInit: node == peers[0].Name,
 		// A diskless node has no payload/VIP to probe (nor a service NIC to reach it), so
 		// its health follows quorum ("" -> healthy == quorate); data nodes probe the VIP.
-		HealthURL:       disklessOr(role, "", env("HEALTH_URL", "http://192.168.1.100:8080/healthz")),
+		//
+		// The probe target is the FRONT DOOR (:80), not a service's own port. That is what makes
+		// it stable across zero and one service: the proxy answers for itself when nothing is
+		// installed and forwards the question to the service when something is. Probing a
+		// service port directly is what left a freshly installed node reporting unhealthy
+		// forever with no reflex able to tell that apart from a broken service (V3.15).
+		HealthURL:       disklessOr(role, "", env("HEALTH_URL", "http://192.168.1.100/healthz")),
 		StatusEvery:     durEnv("STATUS_EVERY", 10*time.Second),
 		BringUpBudget:   durEnv("BRINGUP_BUDGET", 5*time.Minute),
 		ControllerURL:   os.Getenv("CONTROLLER_URL"),                                // "" -> standalone, no north-bound report
@@ -102,18 +120,16 @@ func ConfigFromEnv() Config {
 		NotifyURL:       os.Getenv("NOTIFY_URL"),                                    // ntfy topic URL for alerts (V1.3); "" -> log-only
 		TelemetryPath:   os.Getenv("TELEMETRY_PATH"),                                // out-of-band soak collector file (V2.1h); "" -> don't write
 		MetricsWindow:   durEnv("METRICS_WINDOW", time.Hour),                        // cloud aggregate rollup bucket (V2.1f); soak shortens it to exercise rollover
-		// Payload upgrade target (V1.2); on a diskless node the payload fields stay empty.
-		// Name defaults to the guest's fixed payload unit slug (podman-briard-payload
-		// .service): configuration.nix keeps the unit name payload-agnostic (dummy or
-		// HA ride the identical slot), so guest.unitOf(Name) must resolve to that unit
-		// or an upgrade drives a non-existent podman-<Name>.service. Image is the
-		// currently-serving ref (UpgradePayload's rollback target); DataDir is the
-		// service subvolume on the DRBD volume.
-		Service: disklessOrSpec(role, model.ServiceSpec{
-			Name:    env("SERVICE_NAME", "briard-payload"),
-			Image:   env("SERVICE_IMAGE", "briard-dummy:v0"),
-			DataDir: env("SERVICE_DATADIR", "/var/lib/briard/dummy"),
-		}),
+		// The installed service (the V1.2 upgrade target); empty on a diskless node, and empty
+		// BY DEFAULT since V3.15 — a node is installed before it is given anything to run, so
+		// SERVICE_IMAGE unset means "no service", where it used to mean the test fixture. That
+		// default is the whole of what makes `install.sh` ship an empty node.
+		// Name is the guest's fixed payload unit slug (podman-briard-payload.service):
+		// configuration.nix keeps the unit name service-agnostic (the fixture or HA ride the
+		// identical slot), so guest.unitOf(Name) must resolve to that unit or an upgrade drives
+		// a non-existent podman-<Name>.service. Image is the currently-serving ref
+		// (UpgradePayload's rollback target); DataDir is the service subvolume on the volume.
+		Service:           disklessOrSpec(role, serviceSpec()),
 		ReactorSnippet:    os.Getenv("REACTOR_SNIPPET"),
 		SnapshotRetention: atoi(os.Getenv("SNAPSHOT_RETENTION"), 0),
 		// Host-agent self-update (V3.4c). UPDATE_KEYRING points at a PEM file of trusted
@@ -130,9 +146,24 @@ func ConfigFromEnv() Config {
 	if role == model.RoleDiskless {
 		cfg.Diskless = true // no metadata, no promoter (M5.2c)
 	} else {
-		cfg.Promoter = promoterUnits
+		cfg.Promoter = promoterUnits(cfg.Service.Image != "")
 	}
 	return cfg
+}
+
+// serviceSpec reads the installed service from the environment. An unset SERVICE_IMAGE is the
+// shipped state — no service — and yields the zero spec rather than a half-filled one, so
+// every "is anything installed?" check downstream is the single test Image != "".
+func serviceSpec() model.ServiceSpec {
+	image := os.Getenv("SERVICE_IMAGE")
+	if image == "" {
+		return model.ServiceSpec{}
+	}
+	return model.ServiceSpec{
+		Name:    env("SERVICE_NAME", "briard-payload"),
+		Image:   image,
+		DataDir: env("SERVICE_DATADIR", "/var/lib/briard/payload"),
+	}
 }
 
 // parsePeers parses the PEERS env into the full DRBD connection mesh. It is the

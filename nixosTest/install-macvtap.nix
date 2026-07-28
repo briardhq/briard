@@ -126,9 +126,18 @@ pkgs.testers.runNixOSTest {
     print("qemu fds:\n" + fds)
     assert "/dev/tap" in fds, "qemu is not holding any /dev/tap<ifindex> chardev (fd-passing failed)"
 
-    # DELTA 4 (THE PROOF): the OFF-BOX client reaches the payload at the VIP through the macvtap.
-    client.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=120)
-    print("off-box client reached the payload at the VIP over the macvtap substrate")
+    # DELTA 4 (THE PROOF): the OFF-BOX client reaches Briard at the VIP through the macvtap.
+    client.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=120)
+    print("off-box client reached the VIP over the macvtap substrate")
+
+    # V3.15: what a stranger actually gets. The install ships NO service, so the front door is
+    # what answers -- and it says so, rather than the node looking broken or serving a workload
+    # nobody chose. This is the assertion that would catch a payload sneaking back into the
+    # shipped disk.
+    page = client.succeed("curl -fsS http://192.168.1.100/")
+    assert "No service is installed" in page, f"the VIP served: {page!r}"
+    health = client.succeed("curl -fsS http://192.168.1.100/healthz")
+    assert "no service installed" in health, f"/healthz said: {health!r}"
 
     host.wait_until_succeeds(
         "journalctl -u briard-agent | grep -q 'role=anchor primary=true quorate=true.*healthy=true'",
@@ -145,18 +154,29 @@ pkgs.testers.runNixOSTest {
     # The pet (/var/lib/briard) must survive a cattle (/opt/briard) wipe: `rm -rf /opt/briard` +
     # reinstall re-fetches the cattle and reaches green again with the GUEST DATA intact -- proving
     # the guest REATTACHES the existing data volume (blkid-guarded mkfs skipped, create-md without
-    # --force refuses to re-seed) rather than reformatting it. The payload's monotonic tick counter,
-    # persisted to the DRBD data volume backed by the pet data.img, is the end-to-end proof handle:
-    # snapshot it OFF-BOX, wipe /opt, reinstall, and it must NOT have reset. The failable control is
-    # sharp: a wiped/reformatted volume restarts the counter at ~0, far below the pre-wipe value.
+    # --force refuses to re-seed) rather than reformatting it.
+    #
+    # The handle is the btrfs FILESYSTEM UUID on the pet volume, read straight off the backing
+    # file: mkfs generates a fresh one, so a reformat across the reinstall changes it and an
+    # honest reattach cannot. Until V3.15 the handle was the fixture's monotonic tick counter,
+    # which was strictly stronger (it proved committed *content* crossed, not just that the
+    # filesystem was the same one) -- but the shipped node runs no service, so there is nothing
+    # writing data to compare. V3.16 gets the stronger proof back by installing a service at
+    # runtime and resuming the tick comparison on top of this one.
+    def fsid(m):
+        # btrfs primary superblock at 0x10000: fsid at +0x20, magic ("_BHRfS_M") at +0x40.
+        # Asserting the magic keeps this honest -- wrong offsets would otherwise compare two
+        # identical blobs of zeroes and "pass".
+        magic = m.succeed(
+            "dd if=/var/lib/briard/data.img bs=1 skip=65600 count=8 status=none | od -An -c | tr -d ' \\n'"
+        ).strip()
+        assert magic == "_BHRfS_M", f"no btrfs superblock where expected (read {magic!r})"
+        return m.succeed(
+            "dd if=/var/lib/briard/data.img bs=1 skip=65568 count=16 status=none | od -An -tx1 | tr -d ' \\n'"
+        ).strip()
 
-    # Let the payload persist a solid margin of ticks (>=20), then snapshot from off-box. Reading
-    # off-box (the client, through the guest's macvtap) keeps the whole proof on the real LAN path.
-    client.wait_until_succeeds(
-        "test $(curl -fsS http://192.168.1.100:8080/state | tr -cd 0-9) -ge 20", timeout=60
-    )
-    pre = int(client.succeed("curl -fsS http://192.168.1.100:8080/state | tr -cd 0-9").strip())
-    print(f"pre-wipe payload ticks={pre}")
+    pre = fsid(host)
+    print(f"pre-wipe data volume fsid={pre}")
 
     # The honest cattle-reset gesture: stop briard (the agent AND its detached guest unit -- the
     # guest runs as a sibling transient service, DESIGN §8.8, so stopping the agent alone leaves
@@ -171,7 +191,7 @@ pkgs.testers.runNixOSTest {
     host.succeed("ip -d link show briard0 | grep -q macvtap")
     host.succeed("ip -o -4 addr show dev eth1 | grep -qw 192.168.1.1")
     # Non-vacuity for the re-green proof below: with the guest gone the VIP no longer answers.
-    client.wait_until_fails("curl -fsS --max-time 3 http://192.168.1.100:8080/healthz", timeout=60)
+    client.wait_until_fails("curl -fsS --max-time 3 http://192.168.1.100/healthz", timeout=60)
 
     # Reinstall: the SAME one command. It re-lays /opt from staging, recreates a FRESH guest overlay
     # (cattle), and does NOT recreate the pet data.img. net-up.sh is idempotent, so it adopts the
@@ -182,18 +202,17 @@ pkgs.testers.runNixOSTest {
     )
     host.succeed("test -x /opt/briard/qemu/bin/qemu-system-x86_64")  # cattle re-fetched
 
-    # Green again on the re-fetched bundle: the OFF-BOX client reaches the payload at the VIP.
-    client.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=600)
+    # Green again on the re-fetched bundle: the OFF-BOX client reaches the VIP.
+    client.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=600)
     host.succeed("pgrep -f /opt/briard/qemu/bin/qemu-system-x86_64")
     print("reinstall reached green again on the re-fetched cattle")
 
-    # THE PROOF (assertion d): the guest re-attached the existing data volume -- the counter resumed
-    # from where it was, it did NOT reset. cache=writeback honors the payload's per-tick fsync, so
-    # `pre` is durable within ~1 tick across the hard guest stop; the -2 slack keeps that non-flaky
-    # while staying far above a wiped volume's ~0.
-    post = int(client.succeed("curl -fsS http://192.168.1.100:8080/state | tr -cd 0-9").strip())
-    print(f"post-reinstall payload ticks={post} (pre-wipe={pre})")
-    assert post >= pre - 2, f"PET LOST: guest data volume reset across reinstall (ticks {pre} -> {post})"
-    print("pet data survived the cattle wipe: the guest reattached the data volume (B.22b)")
+    # THE PROOF (assertion d): the guest re-attached the existing data volume rather than
+    # reformatting it -- same filesystem, not a fresh one wearing the same path. A reformat
+    # would mint a new fsid, which is the sharp failable control.
+    post = fsid(host)
+    print(f"post-reinstall data volume fsid={post} (pre-wipe={pre})")
+    assert post == pre, f"PET LOST: data volume reformatted across reinstall ({pre} -> {post})"
+    print("pet volume survived the cattle wipe: the guest reattached it (B.22b)")
   '';
 }

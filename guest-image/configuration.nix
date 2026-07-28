@@ -37,37 +37,38 @@ let
 
   cfg = config.briard.payload;
 
-  # The dummy as a pinned OCI image (§8.5): the default payload, built locally
-  # (no registry). The real payload (Home Assistant, M1.1) is selected by
-  # importing ./ha-payload.nix, which points briard.payload at the digest-pinned
-  # upstream image — so the DRBD/upgrade mechanism tests keep running on the
-  # deterministic dummy while HA rides the identical slot.
-  dummyImage = pkgs.dockerTools.buildImage {
-    name = "briard-dummy";
-    tag = "v0";
-    config.Cmd = [ "${pkgs.dummy-service}/bin/dummy-service" ];
-  };
+  # Whether this guest carries a service at all. Zero is the SHIPPED state (V3.15): a node is
+  # installed first and given something to run afterwards, so the image a stranger downloads
+  # must not arrive with a workload they never chose. Everything payload-shaped below is
+  # conditional on this, and what remains at zero — the volume, the promoter, the VIP, the
+  # front door — is the substrate the node is actually promising.
+  havePayload = cfg.image != null;
 in
 {
-  # The payload slot as a NixOS option so the same guest image serves either the
-  # dummy (default → every existing test unchanged) or HA, without forking the
-  # DRBD/promoter/VIP scaffolding around it. Only the container image + where its
-  # data subvolume lands and mounts differ; the unit name (briard-payload) stays
-  # fixed so the promoter snippet and the host agent's ServiceSpec are payload-agnostic.
+  # The payload slot as a NixOS option so the same guest image serves nothing, the test
+  # fixture, or HA, without forking the DRBD/promoter/VIP scaffolding around it. Only the
+  # container image + where its data subvolume lands and mounts differ; the unit name
+  # (briard-payload) stays fixed so the promoter snippet and the host agent's ServiceSpec are
+  # payload-agnostic.
+  #
+  # Selecting a payload is a build-time act only until V3.16 — image identity is already
+  # runtime (the unit runs the local `:serve` tag, which converge/pin re-point), so what
+  # actually bakes here is the data mount mapping. Moving that onto the DRBD volume beside
+  # `.payload-image` is what lets a service be installed at runtime with no OS switch.
   options.briard.payload = {
     image = lib.mkOption {
-      type = lib.types.str;
-      default = "briard-dummy:v0";
-      description = "OCI image ref the payload container runs (name:tag).";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "OCI image ref the payload container runs (name:tag); null = no service installed.";
     };
     imageFile = lib.mkOption {
-      type = lib.types.package;
-      default = dummyImage;
+      type = lib.types.nullOr lib.types.package;
+      default = null;
       description = "The image tarball loaded for `image` (a dockerTools derivation).";
     };
     dataDir = lib.mkOption {
       type = lib.types.str;
-      default = "${btrfsRoot}/dummy";
+      default = "${btrfsRoot}/payload";
       description = "The payload's data as a btrfs subvolume under the DRBD mount (§5); snapshot/restore target (§7.4).";
     };
     mountPath = lib.mkOption {
@@ -181,8 +182,11 @@ in
           mount /dev/drbd0 ${btrfsRoot}
           # First use: the payload's data as a real subvolume (so a pre-upgrade snapshot
           # can delete+re-create it, M3.1 data.restore) + a sibling snapshots dir. Both
-          # replicate with the volume, so they survive failover. Idempotent.
-          btrfs subvolume show ${cfg.dataDir} >/dev/null 2>&1 || btrfs subvolume create ${cfg.dataDir}
+          # replicate with the volume, so they survive failover. Idempotent. With no service
+          # installed there is no data subvolume to create — the volume is mounted and empty,
+          # which is the honest state of a node nobody has given a workload to yet.
+          ${lib.optionalString havePayload
+            "btrfs subvolume show ${cfg.dataDir} >/dev/null 2>&1 || btrfs subvolume create ${cfg.dataDir}"}
           mkdir -p ${snapDir}
         '';
         ExecStop = "${pkgs.util-linux}/bin/umount ${btrfsRoot}";
@@ -197,13 +201,21 @@ in
     #    dummy's baked Cmd; HA's /init s6 supervisor).
     virtualisation.oci-containers = {
       backend = "podman";
-      containers.briard-payload = {
-        image = serveImage; # not cfg.image: converge/warm decide which image :serve points at
-        imageFile = cfg.imageFile;
-        volumes = [ "${cfg.dataDir}:${cfg.mountPath}" ];
-        extraOptions = [ "--network=host" ];
+      containers = lib.mkIf havePayload {
+        briard-payload = {
+          image = serveImage; # not cfg.image: converge/warm decide which image :serve points at
+          imageFile = cfg.imageFile;
+          volumes = [ "${cfg.dataDir}:${cfg.mountPath}" ];
+          extraOptions = [ "--network=host" ];
+        };
       };
     };
+
+    # Podman belongs to the guest OS, not to any service: it is the runtime a service will be
+    # installed INTO. oci-containers only enables it when a container is declared, so with the
+    # slot empty we ask for it directly — otherwise a zero-service node would have no runtime,
+    # and briard-converge (which retags the serve image) would have nothing to talk to.
+    virtualisation.podman.enable = true;
 
     # Warm standby (§8.5): keep the pinned payload image resident in *every* node's
     # local podman storage, not just wherever the primary currently runs. A standby
@@ -215,7 +227,7 @@ in
     # per-node *code* (§7.4), so it lives in node-local storage, never on the DRBD
     # volume. (v0 loads it from the closure-baked tar; the §13 registry-pull model
     # warms the same way — `podman pull` the digest on every node.)
-    systemd.services.briard-payload-warm = {
+    systemd.services.briard-payload-warm = lib.mkIf havePayload {
       description = "Warm the pinned payload image into local podman storage (standby readiness)";
       wantedBy = [ "multi-user.target" ];
       restartTriggers = [ cfg.imageFile ];
@@ -238,7 +250,7 @@ in
     # This oneshot warms every briard.payload.stagedImages tarball into local podman
     # storage at boot, the warm-standby that (in prod) a `podman pull` of the published
     # digest does before the rollout. Idempotent; independent of which image serves.
-    systemd.services.briard-payload-stage = lib.mkIf (cfg.stagedImages != [ ]) {
+    systemd.services.briard-payload-stage = lib.mkIf (havePayload && cfg.stagedImages != [ ]) {
       description = "Pre-stage upgrade-target payload images into local podman storage (V1.2)";
       wantedBy = [ "multi-user.target" ];
       after = [ "briard-payload-warm.service" ];
@@ -325,7 +337,7 @@ in
     # is instant, so it costs nothing at failover; on a node's first-ever boot it
     # waits for the one load that has to happen sometime anyway. Also gated on
     # briard-converge: the payload must not serve until the code matches the data (§7.7).
-    systemd.services.podman-briard-payload = {
+    systemd.services.podman-briard-payload = lib.mkIf havePayload {
       wantedBy = lib.mkForce [ ];
       after = [ "briard-payload-warm.service" "briard-converge.service" ];
       wants = [ "briard-payload-warm.service" ];
@@ -374,9 +386,13 @@ in
       partOf = [ "briard-vip.service" ];
       after = [ "briard-vip.service" "podman-briard-payload.service" ];
       serviceConfig = {
+        # No payload => no -backend: the front door then serves Briard's own page and answers
+        # its own /healthz, which is what makes a node with nothing installed *ready* rather
+        # than permanently unhealthy (the zombie state V3.15 closes).
         ExecStart = "${pkgs.reverse-proxy}/bin/reverse-proxy"
           + " -http :80 -listen :443"
-          + " -backend http://127.0.0.1:${toString cfg.port} -backend-health ${cfg.healthPath}"
+          + lib.optionalString havePayload
+            " -backend http://127.0.0.1:${toString cfg.port} -backend-health ${cfg.healthPath}"
           + " -cert ${tlsDir}/fullchain.pem -key ${tlsDir}/key.pem";
         Restart = "on-failure";
         RestartSec = 2;

@@ -76,7 +76,7 @@ pkgs.testers.runNixOSTest {
     # Boot: the agent launches the guest as a transient service and drives bring-up.
     host.succeed("systemctl start briard-agent")
     host.wait_until_succeeds("journalctl -u briard-agent | grep -q CONVERGED", timeout=900)
-    host.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=90)
+    host.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=90)
 
     # The guest runs as its OWN transient service, detached from the agent (§8.8).
     host.succeed("systemctl is-active briard-guest.service")
@@ -90,7 +90,7 @@ pkgs.testers.runNixOSTest {
     host.succeed(
         "rm -f /tmp/vip.log; "
         "( i=0; while [ $i -lt 80 ]; do "
-        "curl -fsS -m3 http://192.168.1.100:8080/healthz >/dev/null 2>&1 && echo PASS || echo FAIL; "
+        "curl -fsS -m3 http://192.168.1.100/healthz >/dev/null 2>&1 && echo PASS || echo FAIL; "
         "i=$((i+1)); sleep 0.5; done > /tmp/vip.log 2>&1 & )"
     )
     # Confirm it actually started ticking before we perturb anything.

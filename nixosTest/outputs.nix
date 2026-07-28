@@ -19,7 +19,11 @@
 # file must stay buildable with `cloud/` and `lab/` absent from the tree.
 { nixpkgs, pkgs, overlay }:
 let
-  guestModule = ../guest-image/configuration.nix; # default guest: the deterministic dummy payload
+  # The guest as SHIPPED: an empty payload slot (V3.15). Only zero-service.nix boots this —
+  # every other framework test selects the fixture, because it needs a payload that writes
+  # checkable data.
+  shippedGuestModule = ../guest-image/configuration.nix;
+  guestModule = ./dummy-guest.nix; # configuration.nix + the dummy fixture in the slot
   haGuestModule = ../guest-image/ha-guest.nix; # same guest, HA in the payload slot (M1.1)
   haUpgradeGuestModule = ../guest-image/ha-upgrade-guest.nix; # HA on the V3.2a from-image, to warm-staged
 
@@ -51,13 +55,24 @@ let
     guestModule = haGuestModule;
   };
 
-  # The agent boots the real guest disk under nested QEMU and drives bring-up /
-  # managed upgrade. Heavy (nested VM + a multi-GB guest disk). The disk also bakes a
-  # second, distinct-but-good generation (`.v1System`, via stageSystemModule) as a
-  # warm-standby whole-OS converge target for the V2.0c converge-system test — one shared
-  # disk build carries both it and the broken generation, so no second multi-GB image.
-  guestDisk = import ../guest-image/disk-image.nix {
+  # THE SHIPPED ARTIFACT: the bootable disk `install.sh` lays down, running no service. This
+  # is what `.#artifacts.guest-disk` publishes and what the agent-driven bring-up tests boot,
+  # so the shape a stranger installs is the shape CI exercises.
+  guestDisk = import ../guest-image/disk-image.nix { inherit nixpkgs pkgs overlay; };
+
+  # The same disk with the fixture in the slot — TEMPORARY, and only for the tests whose proof
+  # handle is service data: a monotonic tick counter to compare across a failover/upgrade, or
+  # the deliberately-broken generation (which is the fixture misbehaving, so it exists only
+  # here). It also bakes a second distinct-but-good generation (`.v1System`) as the warm-standby
+  # whole-OS converge target for V2.0c, so one build carries both.
+  #
+  # V3.16 DELETES THIS: once a service can be installed at runtime, these tests install the
+  # fixture onto the shipped disk instead — which is both a better test and one less multi-GB
+  # image to build. It is the interim cost of the slot becoming optional before the mechanism
+  # that fills it exists.
+  dummyGuestDisk = import ../guest-image/disk-image.nix {
     inherit nixpkgs pkgs overlay;
+    payloadModule = ./dummy-payload.nix;
     stageSystemModule = { environment.etc."briard-generation".text = "v1"; };
   };
   driverPkg = pkgs.callPackage ./driver/package.nix { };
@@ -87,7 +102,7 @@ let
     agent = agentPkg;
     guestDisk = deadmanGuestDisk;
   };
-  managedUpgrade = import ./managed-upgrade.nix { inherit pkgs guestDisk netWrap; driver = driverPkg; }; # V3.6d/B.37: macvtap default, client-based VIP reach
+  managedUpgrade = import ./managed-upgrade.nix { inherit pkgs netWrap; guestDisk = dummyGuestDisk; driver = driverPkg; }; # V3.6d/B.37: macvtap default, client-based VIP reach
 
   # V3.4b: the host-agent self-update PIVOT — the frozen, agent-independent commit/revert
   # mechanism (Type=notify gate). Hermetic (a single VM, no nested guest): the stub stands in
@@ -97,25 +112,31 @@ let
     inherit pkgs;
     stub = selfupdateStub;
   };
-  convergeSystem = import ./converge-system.nix { inherit pkgs guestDisk netWrap; driver = driverPkg; };
+  convergeSystem = import ./converge-system.nix { inherit pkgs netWrap; guestDisk = dummyGuestDisk; driver = driverPkg; };
 
   # B.30: the maintenance-mode contract suite. Same nested-guest harness (PAUSE_ONLY driver
   # hook) as the reactor-pause-deadlock gate, but asserts the FULL pause/poke/resume contract
   # (non-destructive, promoter-inert-while-paused, clean resume) -- promoted to the nightly.
-  maintenanceContract = import ./maintenance-contract.nix { inherit pkgs guestDisk netWrap; driver = driverPkg; };
+  maintenanceContract = import ./maintenance-contract.nix { inherit pkgs netWrap; guestDisk = dummyGuestDisk; driver = driverPkg; };
 
   # B.28 regression: the isolated, deterministic promote-vs-stop deadlock gate (bring up, promote,
   # time a BARE reactor.pause -- no upgrade / snapshot / btrfs race). Reds at ~90s on the deadlock
   # (drbd-services@r0.target Before=drbd-reactor.service serializes the dying reactor's own promote
   # behind its stop), greens in ms once reactor.pause defuses that override. Debug tag; NOT nightly.
   reactorPauseDeadlock = import ./reactor-pause-deadlock.nix {
-    inherit pkgs guestDisk netWrap;
+    inherit pkgs netWrap;
+    guestDisk = dummyGuestDisk;
     driver = driverPkg;
   };
 
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
   # dummy guest (like the DRBD net), but each boots a multi-node cluster with
   # pre-staged images — converge-payload alone runs ~6 min.
+  # V3.15: the SHIPPED shape — an empty payload slot. The only test that boots the guest as
+  # the downloadable artifact is built, and so the one that would catch the slot's optionality
+  # regressing back into a baked-in workload.
+  zeroService = import ./zero-service.nix { inherit pkgs; guestModule = shippedGuestModule; };
+
   convergeAtPromotion = import ./converge-at-promotion.nix { inherit pkgs guestModule; };
   convergePayload = import ./converge-payload.nix { inherit pkgs guestModule; };
   rollingUpdate = import ./rolling-update.nix { inherit pkgs guestModule; };
@@ -204,6 +225,7 @@ in
     # V3.6a: the free-local install path. qemu-bundle proves the relocatable qemu bundle runs
     # with /nix/store masked (the stock-host condition). Hermetic — one VM, rides `.#all`.
     install = {
+      zero-service = zeroService; # V3.15: what a fresh install actually gives you — no service
       qemu-bundle = qemuBundle.test;
       report-card = reportCard;
       install-macvtap = installMacvtap; # DEFAULT substrate: curl|sh -> green, off-box VIP reach, cattle/pet reinstall

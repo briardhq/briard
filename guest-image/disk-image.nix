@@ -21,7 +21,15 @@
 # a survivor can switch to the primary's exact closure (converge-at-promotion, §7.7).
 # guestAgentEnv (default none) sets extra environment on the briard-guest-agent unit — used by
 # the V3.4d deadman test to bake a short BRIARD_DEADMAN so the reflex fires in seconds.
-{ nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null, guestAgentEnv ? { } }:
+#
+# payloadModule (default null) selects a service into the payload slot. The DEFAULT — none — is
+# the shipped artifact: `install.sh` lays this disk down and the node comes up running no
+# workload at all (V3.15). Tests that need a payload to write checkable data pass the fixture
+# (nixosTest/dummy-payload.nix), which is why there is a second disk build at all; V3.16's
+# runtime service install removes the need for it, and this argument with it. Note the broken
+# generation below exists only when a payload does — it *is* the payload misbehaving.
+{ nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null, guestAgentEnv ? { }
+, payloadModule ? null }:
 let
   lib = nixpkgs.lib;
   # The guest VM only ever runs `agent --guest`, so build the trimmed guest-only binary
@@ -123,15 +131,19 @@ let
         { nixpkgs.overlays = [ overlay ]; }
         ./configuration.nix
         bootModule
-      ] ++ extraModules;
+      ] ++ lib.optional (payloadModule != null) payloadModule ++ extraModules;
     };
 
   # The broken generation: identical, except the payload container runs with
-  # BRIARD_BROKEN=1 (poisons its state + never healthy) — the M3.3 bad upgrade.
-  brokenSys = mkGuest [
-    { virtualisation.oci-containers.containers.briard-payload.environment.BRIARD_BROKEN = "1"; }
-  ];
-  brokenSystem = brokenSys.config.system.build.toplevel;
+  # BRIARD_BROKEN=1 (poisons its state + never healthy) — the M3.3 bad upgrade. Only exists
+  # where a payload does: with an empty slot there is no container to break.
+  brokenSystem =
+    if payloadModule == null then
+      null
+    else
+      (mkGuest [
+        { virtualisation.oci-containers.containers.briard-payload.environment.BRIARD_BROKEN = "1"; }
+      ]).config.system.build.toplevel;
 
   # An optional distinct upgrade-target generation (the running system + a delta), staged
   # for the whole-OS rolling-update demo. Content-addressed => identical fleet-wide.
@@ -144,7 +156,8 @@ let
   # warmed at boot (V1.2).
   sys = mkGuest [
     {
-      system.extraDependencies = [ brokenSystem ] ++ lib.optional (v1System != null) v1System;
+      system.extraDependencies =
+        lib.optional (brokenSystem != null) brokenSystem ++ lib.optional (v1System != null) v1System;
       briard.payload.stagedImages = stageImages;
     }
   ];
@@ -161,4 +174,6 @@ in
 # Surface the broken generation's store path alongside the image (a passthru attr on
 # the derivation, via //, so `${guestDisk}/nixos.qcow2` and `nix build` still work)
 # for the managed-upgrade test to pass as os.switch's target.
-image // { inherit brokenSystem; } // lib.optionalAttrs (v1System != null) { inherit v1System; }
+image
+// lib.optionalAttrs (brokenSystem != null) { inherit brokenSystem; }
+// lib.optionalAttrs (v1System != null) { inherit v1System; }

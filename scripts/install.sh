@@ -5,8 +5,13 @@
 #
 # Brings a stock single-node Linux host to GREEN: a wired L2 bridge enslaving the host
 # NIC, a guest VM (booted by our BUNDLED qemu -- no distro qemu, DESIGN §8.4.1) holding
-# the VIP, a single-node DRBD data volume (guest-side), and a payload service reachable
-# at the VIP on the LAN. No cloud, no name (rung 0).
+# the VIP, a single-node DRBD data volume (guest-side), and Briard answering at the VIP
+# on the LAN. No cloud, no name (rung 0).
+#
+# It installs NO SERVICE (V3.15). A node is a node first: ready, replicating, able to fail
+# over -- and then you choose what runs on it. So the VIP answers with Briard's own page
+# rather than a workload nobody picked, and HEALTH_URL probes that front door, which is the
+# one address that answers whether or not anything is installed.
 #
 # Cattle/pet FHS (DESIGN §8.4.1, [[v3-6-stranger-install]]):
 #   /opt/briard   = cattle: signed, self-updating binaries + qemu bundle + guest image.
@@ -342,7 +347,7 @@ Environment=SYSTEM_TAP=$DRBD_TAP
 Environment=SERVICE_TAP=$TAP
 Environment=VIP_DEV=eth2
 $NET_ENV
-Environment=HEALTH_URL=http://$VIP:8080/healthz
+Environment=HEALTH_URL=http://$VIP/healthz
 Environment=STATUS_EVERY=5s
 Environment=ASSIGNMENT_CACHE=$STATE/assignment.json
 ExecStart=$AGENT
@@ -364,7 +369,7 @@ if command -v systemctl >/dev/null 2>&1; then
 		say "starting briard-net + briard-agent"
 		systemctl start briard-net.service briard-agent.service
 	fi
-	say "installed. the guest is booting; the payload will answer at http://$VIP:8080/"
+	say "installed. the guest is booting; briard will answer at http://$VIP/ -- no service is installed on it yet"
 else
 	die "no systemd (this install path targets systemd hosts)"
 fi

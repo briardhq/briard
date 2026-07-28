@@ -2,9 +2,10 @@
 
 **The best way to run Home Assistant on a machine you already own.**
 
-You install one agent. It runs Home Assistant inside a managed VM and does the sysadmin:
-tested updates that **undo themselves automatically** if something regresses, snapshots and
-one-command rollback, and — with a second machine — **takes over in seconds** when one dies.
+You install one agent. It turns the machine into a node that runs your services inside a
+managed VM and does the sysadmin: tested updates that **undo themselves automatically** if
+something regresses, snapshots and one-command rollback, and — with a second machine —
+**takes over in seconds** when one dies.
 
 **No account. No cloud. No telemetry.** Briard is local-first: your home keeps working with
 the internet down, and nothing on the path to serving your house depends on us. What you
@@ -36,6 +37,14 @@ is a manual path if you would rather verify and install offline.
 
 The installer checks the machine first and **refuses with the reason** if it is not
 suitable, rather than half-installing and leaving you to work out why.
+
+What you get is the **node**: ready, replicating, and able to fail over, answering at
+`http://192.168.1.100/`. It installs **no service** — a machine is set up first, and then you
+choose what runs on it.
+
+> **Alpha gap:** putting a service on a node is not a one-command step yet. The mechanism —
+> pinned image, its data on the replicated volume, a health-gated start that rolls itself back
+> — is built and tested; the CLI that drives it is the next thing landing.
 
 ## How it works
 

@@ -8,7 +8,7 @@
 #      macvtap structurally cannot exercise (it never re-plumbs host config).
 #   2. the installer aborts cleanly at that IRREVERSIBLE step on a bad NIC, leaving no bridge --
 #      the never-a-half-install guarantee where it actually costs something.
-#   3. an OFF-BOX LAN client reaches the payload at the VIP *through the enslaved bridge*.
+#   3. an OFF-BOX LAN client reaches Briard at the VIP *through the enslaved bridge*.
 #
 # History (B.40, 2026-07-27): this file was `install-bringup.nix` and carried the whole V3.6a
 # install chain, because bridge was the original default. When V3.6d made macvtap the default the
@@ -123,10 +123,10 @@ pkgs.testers.runNixOSTest {
     host.wait_until_succeeds("journalctl -u briard-agent | grep -q CONVERGED", timeout=900)
     host.succeed("pgrep -f /opt/briard/qemu/bin/qemu-system-x86_64")
 
-    # --- DELTA 3 (THE PROOF): the OFF-BOX client reaches the payload at the VIP, through the
+    # --- DELTA 3 (THE PROOF): the OFF-BOX client reaches Briard at the VIP, through the
     # enslaved host bridge -- not the install host curling itself.
-    client.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=120)
-    print("off-box client reached the payload at the VIP through the enslaved bridge")
+    client.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=120)
+    print("off-box client reached the VIP through the enslaved bridge")
 
     host.wait_until_succeeds(
         "journalctl -u briard-agent | grep -q 'role=anchor primary=true quorate=true.*healthy=true'",

@@ -44,8 +44,8 @@ pkgs.testers.runNixOSTest {
     host.succeed("truncate -s 512M /tmp/data.img")
 
     # Run the product agent (host mode = no --guest): boots the guest, drives the
-    # ordered bring-up (data -> payload -> VIP), then holds it in the observe loop so
-    # systemd-run stays up. Same env contract the driver used (host.ConfigFromEnv).
+    # ordered bring-up (data -> VIP, no payload -- V3.15 ships zero services), then holds it in
+    # the observe loop so systemd-run stays up. Same env contract the driver used (ConfigFromEnv).
     host.succeed(
         "systemd-run --unit=briard-agent --collect "
         "--setenv=QEMU=${pkgs.qemu}/bin/qemu-system-x86_64 --setenv=ACCEL=kvm:tcg "
@@ -61,11 +61,12 @@ pkgs.testers.runNixOSTest {
     # The agent prints CONVERGED once the guest reports quorate Primary.
     host.wait_until_succeeds("journalctl -u briard-agent | grep -q CONVERGED", timeout=900)
 
-    # The whole point: L1 reaches the payload's /healthz at the agent-claimed VIP.
-    host.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=90)
+    # The whole point: L1 reaches Briard's front door at the agent-claimed VIP. This boots the
+    # SHIPPED disk, so what answers here is the node itself, not a workload baked in for the test.
+    host.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=90)
     # The V1.0 piece beyond the driver: the standing observe loop reports the *correct*
-    # converged NodeStatus -- quorate primary AND payload healthy (a failable assertion:
-    # health follows the real probe, so it only flips true once the payload actually serves).
+    # converged NodeStatus -- quorate primary AND healthy (a failable assertion:
+    # health follows the real probe, so it only flips true once the front door actually serves).
     host.wait_until_succeeds(
         "journalctl -u briard-agent | grep -q 'status node=guest role=anchor primary=true quorate=true connected=0 healthy=true'",
         timeout=60,
@@ -87,7 +88,7 @@ pkgs.testers.runNixOSTest {
     # reconnect log, the VIP serving again, and a fresh healthy status line after the thaw.
     host.succeed(f"kill -CONT {qemu}")
     host.wait_until_succeeds("journalctl -u briard-agent | grep -q 'control channel reconnected'", timeout=120)
-    host.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=90)
+    host.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=90)
     since = host.succeed("date +'%Y-%m-%d %H:%M:%S'").strip()
     host.wait_until_succeeds(
         f"journalctl -u briard-agent --since='{since}' | grep -q 'healthy=true'",

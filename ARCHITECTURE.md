@@ -18,7 +18,8 @@ ships with the agent.
         │                      ▼                   │
         │   ┌──────────────────────────────────┐   │
         │   │ guest VM (NixOS)                 │   │
-        │   │   Home Assistant (the payload)   │   │
+        │   │   reverse proxy (answers the VIP)│   │
+        │   │   your service — or none yet     │   │
         │   │   DRBD + drbd-reactor            │   │
         │   └──────────────────────────────────┘   │
         └──────────────────────────────────────────┘
@@ -168,7 +169,8 @@ agent/          the host daemon: orchestration, and the provider seams
   agent/drbd    reads DRBD status; drives nothing
   agent/guest   the host↔guest boundary and the upgrade/rollback mechanism
 shared/         wire types (api) and domain types (model), plus the dns/notify seams
-guest-image/    the NixOS guest: DRBD, drbd-reactor, and the payload slot
+guest-image/    the NixOS guest: DRBD, drbd-reactor, and the payload slot (empty as shipped)
+reverse-proxy/  the front door: answers the VIP, terminates TLS, hot-reloads certs
 internal/arch   the architecture guards, as failing tests
 nixosTest/      real-VM tests of the mechanisms above
 scripts/        the installer

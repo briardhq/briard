@@ -79,7 +79,7 @@
           ];
         });
         drbd-reactor = final.callPackage ./guest-image/pkgs/drbd-reactor { };
-        dummy-service = final.callPackage ./dummy-service/package.nix { };
+        dummy-service = final.callPackage ./nixosTest/dummy-service/package.nix { };
         reverse-proxy = final.callPackage ./reverse-proxy/package.nix { }; # V1.6a/V3.15 front door at the VIP
         # HA as a digest-pinned upstream OCI image — the real payload (M1.1).
         home-assistant-image = final.callPackage ./guest-image/pkgs/home-assistant-image { };
@@ -90,7 +90,7 @@
 
       packages = forAllSystems (pkgs: {
         drbd-reactor = pkgs.callPackage ./guest-image/pkgs/drbd-reactor { };
-        dummy-service = pkgs.callPackage ./dummy-service/package.nix { };
+        dummy-service = pkgs.callPackage ./nixosTest/dummy-service/package.nix { };
         home-assistant-image = pkgs.callPackage ./guest-image/pkgs/home-assistant-image { };
         # V3.2a upgrade-pair, surfaced flat + by name so the FOD sha256 can be
         # filled with `nix build .#home-assistant-image-2025_11` (see the pair's
