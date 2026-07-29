@@ -16,13 +16,22 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
+	"briard.io/agent/cli"
 	"briard.io/agent/guestagent"
 	"briard.io/agent/reportcard"
 )
 
 func main() {
+	// V3.16a: `briard` — the operator CLI, a MODE of this binary rather than a second one.
+	// A bare first argument (no leading '-') is a subcommand; the daemon modes keep their flags,
+	// so install.sh, the systemd unit and every existing test are untouched by this door opening.
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		os.Exit(cli.Main(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+	}
+
 	guest := flag.Bool("guest", false, "run as the in-guest control agent (serve the host channel)")
 	deadman := flag.Bool("deadman", false, "run as the in-guest host-agent deadman (V3.4d)")
 	reportCard := flag.Bool("report-card", false, "inspect the host for briard readiness and exit (V3.6a install gate; exit 0 = admit, 1 = refused)")

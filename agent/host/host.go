@@ -69,10 +69,14 @@ type Config struct {
 	GuestDisk   string
 	DataDisk    string
 	ControlSock string
-	ServiceTap  string
-	SystemTap   string
-	WitnessTap  string // host tap for the guest's private witness NIC (eth3, V3.6c); "" = no witness link
-	SerialLog   string
+	// AdminSock is the local admin door `briard` submits directives to (V3.16b); "" disables it.
+	// Distinct from ControlSock in both direction and peer: that one is the agent DIALING the
+	// guest, this one is the agent LISTENING for an operator.
+	AdminSock  string
+	ServiceTap string
+	SystemTap  string
+	WitnessTap string // host tap for the guest's private witness NIC (eth3, V3.6c); "" = no witness link
+	SerialLog  string
 	// Net substrate for the service + system NICs (V3.6d, §5). NetMode "" (NetBridge) = host
 	// taps on a bridge, opened by name (today's install.sh substrate); "macvtap" (NetMacvtap) =
 	// macvtap chardevs, which the NetWrapBin fd-passing wrapper attaches to qemu. NetWrapBin is
@@ -353,6 +357,12 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		agg = newMetricsAggregator(cfg.MetricsWindow, logf)
 	}
 
+	// V3.16b: the local admin door. Started ONCE, outside the re-dial loop below, so a bounced
+	// guest channel doesn't take the operator's CLI down with it — the socket outlives any
+	// single observe() call, which is the whole point of an out-of-band admin surface.
+	local := make(chan localRequest)
+	go serveLocal(ctx, cfg.AdminSock, local, logf)
+
 	// Observe with reconnect (B.22a). The guest agent serves one connection then exits
 	// (systemd restarts it), and a per-call deadline also closes the channel — either way
 	// observe returns ErrChannelDown, and we re-dial + re-handshake rather than go blind
@@ -361,7 +371,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// keeps us retrying (escalating to a VM reboot is B.22b). A cancelled ctx is a clean
 	// shutdown.
 	for {
-		err := cfg.observe(ctx, client, mgr, alerter, n, rep, agg, assignment.Tenant, logf)
+		err := cfg.observe(ctx, client, mgr, alerter, n, rep, agg, assignment.Tenant, local, logf)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -451,7 +461,7 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 // observe reads the node's status on a fixed cadence until ctx is cancelled or the control
 // channel drops. A cancelled ctx is a clean shutdown (nil); a dropped channel returns
 // ErrChannelDown so Run reconnects (B.22a).
-func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, agg *metricsAggregator, tenant string, logf func(string, ...any)) error {
+func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, agg *metricsAggregator, tenant string, local <-chan localRequest, logf func(string, ...any)) error {
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
 	cr := &certRequester{}                     // V2.2b: node-side CSR handshake state, lives for the observe loop
@@ -518,18 +528,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				}
 				pendingOutcomes = nil // V2.3: acked -- collect this cycle's fresh outcomes below
 				for _, d := range directives {
-					var o api.DirectiveOutcome
-					if d.Kind == api.DirectivePair {
-						// V3.6b runtime anchor pairing needs the guest client's mesh verbs
-						// (adjust/bring-up), not the narrow upgrader; r is that client.
-						if m, ok := r.(guestMesher); ok {
-							o = cfg.applyPair(ctx, m, platformWitness{}, d, logf)
-						} else {
-							o = api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot reconcile a mesh"}
-						}
-					} else {
-						o = applyDirective(ctx, d, up, cfg.Service, img, n, cr, su, logf)
-					}
+					o := cfg.dispatch(ctx, d, r, up, img, n, cr, su, logf)
 					if o.ID != "" {
 						pendingOutcomes = append(pendingOutcomes, o)
 					}
@@ -549,9 +548,37 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		select {
 		case <-ctx.Done():
 			return nil
+		case rq := <-local:
+			// V3.16b: a directive submitted through the local admin door. Applied HERE, in the
+			// observe loop, for exactly the reason cloud directives are: the agent owns the guest
+			// control channel, so an admin op must never run concurrently with a cycle. Arriving
+			// on the select also WAKES the loop, so the CLI isn't left waiting out a StatusEvery
+			// tick before anything happens.
+			//
+			// Its outcome goes back to the CLI and NOWHERE ELSE — deliberately not appended to
+			// pendingOutcomes. Outcomes close the loop on an intent the cloud announced (V2.3);
+			// reporting one for an ID the cloud never issued would be, at best, noise in a ledger
+			// whose whole value is that every row answers a question someone asked.
+			rq.resp <- cfg.dispatch(ctx, rq.d, r, up, img, n, cr, su, logf)
 		case <-t.C:
 		}
 	}
+}
+
+// dispatch routes one directive to the subsystem that can act on it, and is the single place
+// that decision is made — the local door (V3.16b) and the cloud's down-channel both come
+// through here, so "what does this node do with a directive" cannot drift between them.
+func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, up upgrader, img string, n notify.Notifier, cr *certRequester, su selfUpdater, logf func(string, ...any)) api.DirectiveOutcome {
+	if d.Kind == api.DirectivePair {
+		// V3.6b runtime anchor pairing needs the guest client's mesh verbs
+		// (adjust/bring-up), not the narrow upgrader; r is that client.
+		m, ok := r.(guestMesher)
+		if !ok {
+			return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot reconcile a mesh"}
+		}
+		return cfg.applyPair(ctx, m, platformWitness{}, d, logf)
+	}
+	return applyDirective(ctx, d, up, cfg.Service, img, n, cr, su, logf)
 }
 
 // converge brings a promoted node's running code up to the identity its data demands

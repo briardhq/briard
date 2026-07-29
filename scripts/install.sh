@@ -110,6 +110,14 @@ fi
 cp -a "$src/qemu/." "$PREFIX/qemu/"
 chmod -R u+w "$PREFIX/qemu"
 cp -f "$src/nixos.qcow2" "$PREFIX/guest-image/nixos.qcow2"
+# V3.16a: `briard` -- the operator CLI, which is a MODE of the agent binary rather than a second
+# one. Nothing under $PREFIX is on $PATH, so this symlink IS the CLI's existence as far as a user
+# is concerned. A symlink rather than a copy: self-update (V3.4b) replaces the binary in place, and
+# a copy would leave a stale CLI talking to a newer agent -- the exact skew one binary exists to
+# prevent. Best-effort: an unwritable /usr/local/bin costs the CLI, never the install.
+mkdir -p /usr/local/bin 2>/dev/null || true
+ln -sfn "$PREFIX/agent/briard-agent" /usr/local/bin/briard 2>/dev/null ||
+	say "note: could not link /usr/local/bin/briard; run $PREFIX/agent/briard-agent directly"
 AGENT="$PREFIX/agent/briard-agent"
 QEMU="$PREFIX/qemu/bin/qemu-system-x86_64"
 QEMU_DATADIR="$PREFIX/qemu/share/qemu"

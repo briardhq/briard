@@ -77,12 +77,15 @@ func ConfigFromEnv() Config {
 		GuestDisk:   os.Getenv("GUEST_DISK"),
 		DataDisk:    os.Getenv("DATA_DISK"),
 		ControlSock: env("CONTROL_SOCK", "/run/briard-ctl.sock"),
-		ServiceTap:  os.Getenv("SERVICE_TAP"),
-		SystemTap:   os.Getenv("SYSTEM_TAP"),
-		WitnessTap:  os.Getenv("WITNESS_TAP"),  // eth3 private witness link (V3.6c); "" -> no witness NIC
-		NetMode:     os.Getenv("NET_MODE"),     // "" (bridge, default) | "macvtap" (V3.6d, §5)
-		NetWrapBin:  os.Getenv("NET_WRAP_BIN"), // the fd-passing launch wrapper; required for NET_MODE=macvtap
-		SerialLog:   os.Getenv("GUEST_SERIAL"),
+		// V3.16b: on by default, because an admin door only an expert can find is not a door.
+		// The CLI defaults to this same path (agent/cli); keep the two literals in step.
+		AdminSock:  env("ADMIN_SOCK", "/run/briard/admin.sock"),
+		ServiceTap: os.Getenv("SERVICE_TAP"),
+		SystemTap:  os.Getenv("SYSTEM_TAP"),
+		WitnessTap: os.Getenv("WITNESS_TAP"),  // eth3 private witness link (V3.6c); "" -> no witness NIC
+		NetMode:    os.Getenv("NET_MODE"),     // "" (bridge, default) | "macvtap" (V3.6d, §5)
+		NetWrapBin: os.Getenv("NET_WRAP_BIN"), // the fd-passing launch wrapper; required for NET_MODE=macvtap
+		SerialLog:  os.Getenv("GUEST_SERIAL"),
 		// Host-side witness-forwarder identity (V3.6c). Bin + the anchor cert/key/ca; a managed
 		// pairing directive (MeshSpec.Witness) starts the forwarder with these. Unset -> a pairing
 		// that needs the cloud witness fails fast (before any DRBD change).
