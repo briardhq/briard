@@ -236,6 +236,10 @@ in
     # merges this into the flat `.#tests.*` only). Run by hand in a repro loop.
     debug = {
       reactor-pause-deadlock = reactorPauseDeadlock;
+      # V3.16 spike: can a service be installed at runtime as a podman pod (quadlet), and does
+      # that pod work as a promoter chain member? Answers a design question; promoted or deleted
+      # once V3.16 decides.
+      quadlet-spike = import ./quadlet-spike.nix { inherit pkgs; guestModule = shippedGuestModule; };
       # `netbird-selfhost`, `witness-proxy-gray` and `witness-proxy-fence` join this tag from
       # outputs-private.nix (V3.7b).
     };
