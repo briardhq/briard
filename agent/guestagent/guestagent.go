@@ -83,6 +83,36 @@ const (
 	verbOSReqSystem   = "os.reqsystem"   // read the system closure the data pins (os.pin's write), or ""
 )
 
+// Runtime service install (V3.16d). Two verbs, not one, because the halves live in DIFFERENT
+// DURABILITY DOMAINS and folding them together would hide that:
+//
+//   - service.render writes quadlet source to /run (node-local, tmpfs) and reloads systemd so the
+//     generated units exist. EVERY node runs this, secondaries included — a survivor can only
+//     start the pod because it was rendered there too.
+//   - service.provision creates the service subvolume + its per-container subdirectories and
+//     records the manifest, all on the REPLICATED VOLUME, which only the Primary has mounted. A
+//     secondary cannot run this at all.
+//
+// Both are dumb hands ([[logic-on-host-by-default]]): the host renders the unit text
+// (agent/quadlet), decides which node gets which verb, and owns the ordering. The guest writes
+// bytes and makes directories.
+const (
+	verbServiceRender    = "service.render"    // write quadlet units to /run + daemon-reload (every node)
+	verbServiceProvision = "service.provision" // create the service subvolume + record the manifest (Primary only)
+	verbServiceManifest  = "service.manifest"  // read the manifest recorded on the volume, or ""
+)
+
+// manifestPinPath is the installed service's identity on the replicated volume — the manifest's
+// own bytes, whose content hash IS that identity (V3.16c). It supersedes payloadPinPath's single
+// OCI digest for runtime-installed services: one manifest transitively pins the whole container
+// set. The VOLUME holds the manifest, never the rendered units — a survivor re-renders rather
+// than replaying units that a different podman version may have produced.
+const manifestPinPath = "/var/lib/briard/.service-manifest"
+
+// quadletDir is where podman's generator reads unit source from. Mirrors agent/quadlet.Dir; the
+// guest is told the filenames but not the directory, so this path is the guest's own.
+const quadletDir = "/run/containers/systemd"
+
 // Payload-image identity (§7.7 per-service OCI digest), the primary code↔data pin: the
 // payload writes the service data, so its image is the data-format identity. payload.pin
 // records the image on the replicated volume (so a failover converges to it) AND points
@@ -126,6 +156,7 @@ var guestCapabilities = []string{
 	verbSetHostname, verbProvision, verbUp, verbReactor, verbStatus, verbNetConfigure,
 	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadHealth, verbPayloadSince, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
+	verbServiceRender, verbServiceProvision, verbServiceManifest,
 	verbOSSystem, verbOSSwitch, verbOSPin, verbOSReqSystem,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
@@ -197,6 +228,24 @@ type systemRequest struct {
 // payloadPinRequest names the payload OCI image ref to pin (payload.pin).
 type payloadPinRequest struct {
 	Ref string `json:"ref"`
+}
+
+// serviceRenderRequest carries the quadlet source the host rendered: filename -> content, to be
+// written under quadletDir. Stale is the set of filenames to remove first, so swapping which
+// service occupies the slot leaves nothing of the previous one behind.
+type serviceRenderRequest struct {
+	Files map[string]string `json:"files"`
+	Stale []string          `json:"stale,omitempty"`
+}
+
+// serviceProvisionRequest creates the service's single data subvolume with per-container plain
+// SUBDIRECTORIES inside it (never nested subvolumes — `btrfs subvolume delete` refuses on a
+// subvolume containing them, which would break data.restore outright), and records Manifest as
+// the service identity on the replicated volume.
+type serviceProvisionRequest struct {
+	DataDir  string   `json:"data_dir"`
+	Subdirs  []string `json:"subdirs,omitempty"`
+	Manifest string   `json:"manifest"`
 }
 
 // certWriteRequest carries a renewed cert + key to land on the DRBD volume (cert.write).
@@ -566,6 +615,26 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			return nil, gcSnapshots(ctx, x, req)
+		case verbServiceRender:
+			var req serviceRenderRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			return nil, renderService(ctx, x, run, req)
+		case verbServiceProvision:
+			var req serviceProvisionRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			return nil, provisionService(ctx, x, run, req)
+		case verbServiceManifest:
+			// "" when nothing is installed -- the zero-service node (V3.15) is a legitimate
+			// state, not an error, so an absent file must not read as a failure.
+			out, err := x.Run(ctx, "cat", manifestPinPath)
+			if err != nil {
+				return "", nil
+			}
+			return string(out), nil
 		case verbOSSystem:
 			out, err := x.Run(ctx, "readlink", "-f", currentSystem)
 			if err != nil {
@@ -812,6 +881,90 @@ func gcSnapshots(ctx context.Context, x Executor, req gcRequest) error {
 		}
 	}
 	return nil
+}
+
+// safeUnitName rejects any filename that could escape quadletDir. The host renders these from a
+// validated manifest, so this is defence in depth rather than the primary boundary — but the
+// guest writes them as root into a directory systemd reads, and a second cheap check beats
+// trusting that no host-side regression ever produces a "../" .
+func safeUnitName(n string) error {
+	if n == "" || strings.ContainsAny(n, `/\`) || strings.Contains(n, "..") {
+		return fmt.Errorf("service: unsafe unit filename %q", n)
+	}
+	return nil
+}
+
+// renderService materialises the host's quadlet source under quadletDir and reloads systemd —
+// the moment podman's generator turns those files into real units, which is what moves unit
+// generation from build time to run time.
+//
+// Node-local by design: quadletDir is on /run, so this must run on EVERY node, not just the
+// Primary. A survivor can start the pod only because the units were rendered there too.
+func renderService(ctx context.Context, x Executor, run func(string, ...string) error, req serviceRenderRequest) error {
+	if len(req.Files) == 0 {
+		return fmt.Errorf("service.render: no files to write")
+	}
+	for _, n := range req.Stale {
+		if err := safeUnitName(n); err != nil {
+			return err
+		}
+	}
+	names := make([]string, 0, len(req.Files))
+	for n := range req.Files {
+		if err := safeUnitName(n); err != nil {
+			return err
+		}
+		names = append(names, n)
+	}
+	sort.Strings(names) // deterministic write order, so a failure part-way is reproducible
+	if err := run("mkdir", "-p", quadletDir); err != nil {
+		return err
+	}
+	// Remove the outgoing service's units first: swapping which service occupies the slot must
+	// not leave a stale .container behind for the promoter to trip over. Absent is fine.
+	for _, n := range req.Stale {
+		_, _ = x.Run(ctx, "rm", "-f", quadletDir+"/"+n)
+	}
+	for _, n := range names {
+		if err := x.WriteFile(quadletDir+"/"+n, []byte(req.Files[n])); err != nil {
+			return err
+		}
+	}
+	return run("systemctl", "daemon-reload")
+}
+
+// provisionService creates the service's single btrfs subvolume with plain per-container
+// subdirectories, and records the manifest as the service's identity.
+//
+// Primary-only: everything it touches is on the replicated volume, which is mounted nowhere else.
+// Idempotent — a re-install onto an existing service must keep its data, so an existing subvolume
+// is reused rather than re-created (re-creating it would silently delete the user's state).
+func provisionService(ctx context.Context, x Executor, run func(string, ...string) error, req serviceProvisionRequest) error {
+	if req.DataDir == "" || req.Manifest == "" {
+		return fmt.Errorf("service.provision: need a data dir and a manifest")
+	}
+	if out, err := x.Run(ctx, "btrfs", "subvolume", "show", req.DataDir); err != nil || len(out) == 0 {
+		if err := run("btrfs", "subvolume", "create", req.DataDir); err != nil {
+			return err
+		}
+	}
+	for _, d := range req.Subdirs {
+		if err := safeUnitName(d); err != nil { // same escape check; a subdir is a bare name
+			return err
+		}
+		if err := run("mkdir", "-p", req.DataDir+"/"+d); err != nil {
+			return err
+		}
+	}
+	if err := x.WriteFile(manifestPinPath, []byte(req.Manifest)); err != nil {
+		return err
+	}
+	// Flush to the DRBD backing so the identity actually replicates BEFORE a failover relies on
+	// it — protocol C acks a device write only once the peer holds it. Without this, a crash
+	// inside the btrfs writeback window loses the manifest and a survivor promotes with no idea
+	// what it is meant to be running. Same reasoning as payload.pin's sync.
+	_, err := x.Run(ctx, "sync", "-f", manifestPinPath)
+	return err
 }
 
 // gatherResources measures the appliance's resource footprint for the soak trend oracle
@@ -1153,6 +1306,29 @@ func (g *Client) PayloadStart(ctx context.Context, unit string) error {
 // a failover converges to it. The image must be pre-staged.
 func (g *Client) PayloadPin(ctx context.Context, ref string) error {
 	return g.c.call(ctx, verbPayloadPin, payloadPinRequest{Ref: ref}, nil)
+}
+
+// ServiceRender writes the host-rendered quadlet source into the guest's /run and reloads
+// systemd, so the generated units exist (V3.16d). Node-local: run this on EVERY node, or a
+// survivor has nothing to start. Stale names the outgoing service's files, removed first.
+func (g *Client) ServiceRender(ctx context.Context, files map[string]string, stale []string) error {
+	return g.c.call(ctx, verbServiceRender, serviceRenderRequest{Files: files, Stale: stale}, nil)
+}
+
+// ServiceProvision creates the service's data subvolume + per-container subdirectories and
+// records the manifest as its identity. PRIMARY ONLY — it all lives on the replicated volume.
+// Idempotent: an existing subvolume is reused, never re-created, so a re-install keeps the data.
+func (g *Client) ServiceProvision(ctx context.Context, dataDir string, subdirs []string, manifest string) error {
+	req := serviceProvisionRequest{DataDir: dataDir, Subdirs: subdirs, Manifest: manifest}
+	return g.c.call(ctx, verbServiceProvision, req, nil)
+}
+
+// ServiceManifest reads the manifest recorded on the replicated volume, or "" when no service is
+// installed. "" is a legitimate answer (the shipped zero-service node), never an error.
+func (g *Client) ServiceManifest(ctx context.Context) (string, error) {
+	var s string
+	err := g.c.call(ctx, verbServiceManifest, struct{}{}, &s)
+	return s, err
 }
 
 // PayloadImage reports the payload image this node currently serves -- the replicated pin
