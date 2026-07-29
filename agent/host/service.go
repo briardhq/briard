@@ -42,6 +42,7 @@ type serviceInstaller interface {
 	ReactorActive(ctx context.Context) (bool, error)
 	ReactorPause(ctx context.Context, snippet string) error
 	ReactorResume(ctx context.Context, snippet string) error
+	PayloadStart(ctx context.Context, unit string) error
 	Adjust(ctx context.Context, req guestagent.ProvisionRequest) error
 	PayloadHealth(ctx context.Context, url string) (bool, error)
 }
@@ -93,6 +94,21 @@ func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d
 	// start the pod. The volume holds the manifest as the identity they all render from.
 	if err := g.ServiceRender(ctx, rendered.Files, nil); err != nil {
 		return failed(fmt.Sprintf("render units: %v", err))
+	}
+
+	// WARM THE IMAGES, synchronously, here. The .image units are WantedBy=multi-user.target —
+	// boot-time — so a service installed AFTER boot would never have them run, and the
+	// containers' Pull=never would then fail the whole chain at promotion. Install time is also
+	// the right moment on its own terms: it is where a human is watching and the CLI can report
+	// the failure, whereas the failover path must never pull (DESIGN §8.5). The boot-time unit
+	// stays what it is — a RE-warm on subsequent boots, not the primary fetch.
+	//
+	// This is also the one point where an offline node legitimately fails: `briard service
+	// install` needs the network, while running an installed service never does.
+	for _, u := range rendered.ImageUnits {
+		if err := g.PayloadStart(ctx, u); err != nil {
+			return failed(fmt.Sprintf("warm image (%s): %v", u, err))
+		}
 	}
 
 	// The subvolume and the manifest live on the replicated volume, which only the Primary has

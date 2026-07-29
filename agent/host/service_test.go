@@ -32,6 +32,7 @@ type fakeInstaller struct {
 	provEr   error
 	adjustEr error
 	resumeEr error
+	warmEr   error
 }
 
 func (f *fakeInstaller) Status(context.Context, string) (model.QuorumState, error) {
@@ -68,6 +69,10 @@ func (f *fakeInstaller) Adjust(_ context.Context, req guestagent.ProvisionReques
 		f.steps = append(f.steps, "TRUNCATED-RES")
 	}
 	return f.adjustEr
+}
+func (f *fakeInstaller) PayloadStart(_ context.Context, unit string) error {
+	f.steps = append(f.steps, "warm:"+unit)
+	return f.warmEr
 }
 func (f *fakeInstaller) PayloadHealth(context.Context, string) (bool, error) {
 	f.steps = append(f.steps, "health")
@@ -151,7 +156,7 @@ func TestInstallOrdersTheBracket(t *testing.T) {
 	if o := install(catalogFor(t, testManifest()), f); o.State != api.OutcomeDone {
 		t.Fatalf("outcome = %+v, want done", o)
 	}
-	want := []string{"active?", "render", "status", "provision", "pause", "adjust", "resume", "health"}
+	want := []string{"active?", "render", "warm:briard-home-assistant-ha-image.service", "status", "provision", "pause", "adjust", "resume", "health"}
 	if strings.Join(f.steps, ",") != strings.Join(want, ",") {
 		t.Fatalf("steps = %v\nwant   %v", f.steps, want)
 	}
@@ -160,6 +165,28 @@ func TestInstallOrdersTheBracket(t *testing.T) {
 	want = []string{"briard-data.service", "briard-home-assistant-pod.service", "briard-home-assistant-ha.service", "briard-vip.service"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("chain = %v, want %v", got, want)
+	}
+}
+
+// TestInstallWarmsBeforeTouchingThePromoter is the offline case, and the reason the warm exists
+// at all: the .image units are WantedBy=multi-user.target, so a service installed AFTER boot never
+// has them run, and the containers' Pull=never would then fail the chain at promotion.
+//
+// Warming at install time is also where it belongs — a human is watching and the CLI can report it
+// — and the assertion here is that an unreachable image aborts BEFORE the bracket. A node whose
+// install failed for want of a network must be exactly as it was, not left with a chain naming a
+// service whose image it does not have.
+func TestInstallWarmsBeforeTouchingThePromoter(t *testing.T) {
+	f := &fakeInstaller{primary: true, active: true, healthy: true, warmEr: errors.New("no route to host")}
+	o := install(catalogFor(t, testManifest()), f)
+	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "warm image") {
+		t.Fatalf("outcome = %+v, want a failure naming the image warm", o)
+	}
+	joined := strings.Join(f.steps, ",")
+	for _, forbidden := range []string{"pause", "adjust", "provision"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("a failed warm still ran %q — the node was changed by a failed install: %v", forbidden, f.steps)
+		}
 	}
 }
 
