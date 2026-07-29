@@ -33,4 +33,16 @@ type ServiceSpec struct {
 	Name    string // e.g. "home-assistant"
 	Image   string // pinned OCI image ref (DESIGN §8.5)
 	DataDir string // path on the DRBD volume
+
+	// Units is the ordered set of systemd units the promoter starts for this service, between
+	// the data mount and the VIP (V3.16d/e). Empty means the BAKED slot, whose single unit is
+	// derived from Name — so a node that never had a service installed at runtime behaves
+	// exactly as before. A runtime install fills this from the quadlet renderer: the pod first,
+	// then its members, because starting a pod service does NOT start its containers (proven by
+	// the quadlet spike).
+	Units []string
+	// Unit is the single unit Start/Stop/Health act on — the container that actually serves, so
+	// "is the service up?" keeps one answer even when the pod has several members. Empty falls
+	// back to the baked slot's derived name.
+	Unit string
 }

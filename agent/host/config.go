@@ -19,13 +19,18 @@ import (
 // The payload's membership is conditional because zero services is the shipped state (V3.15).
 // Naming a unit the guest does not define fails the WHOLE ordered chain, taking the VIP down
 // with it — so a static list would mean a node that installs cleanly and then serves nothing.
-func promoterUnits(hasService bool) []string {
-	units := []string{"briard-data.service"}
-	if hasService {
-		units = append(units, "podman-briard-payload.service")
-	}
+// V3.16e: the members are a LIST rather than a yes/no, because a runtime-installed service is a
+// pod plus its containers — several units, named by the quadlet renderer — where the baked slot
+// was always the single podman-briard-payload.service. Empty = zero services, the shipped state.
+func promoterUnits(service []string) []string {
+	units := append([]string{"briard-data.service"}, service...)
 	return append(units, "briard-vip.service")
 }
+
+// bakedSlot is the one-unit chain member of the build-time payload slot. Kept as its own name so
+// the difference between "baked" and "installed at runtime" is visible where it matters, and so
+// deleting the baked slot in V3.16(f) is a search for one identifier.
+func bakedSlot() []string { return []string{"podman-briard-payload.service"} }
 
 // buildVersion is the agent's release id, stamped at build time:
 //
@@ -149,7 +154,14 @@ func ConfigFromEnv() Config {
 	if role == model.RoleDiskless {
 		cfg.Diskless = true // no metadata, no promoter (M5.2c)
 	} else {
-		cfg.Promoter = promoterUnits(cfg.Service.Image != "")
+		// The chain at BRING-UP reflects what is baked in. A runtime install rewrites it
+		// (V3.16d), which is why installing needs the maintenance bracket: this list is already
+		// live on a promoted resource by then.
+		var members []string
+		if cfg.Service.Image != "" {
+			members = bakedSlot()
+		}
+		cfg.Promoter = promoterUnits(members)
 	}
 	return cfg
 }

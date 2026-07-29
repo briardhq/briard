@@ -182,8 +182,18 @@ func NewManager(ctl control, cfg Config) *Manager {
 	return &Manager{ctl: ctl, cfg: cfg}
 }
 
-// unitOf is the payload's systemd unit for a service (Podman oci-container unit).
-func unitOf(spec model.ServiceSpec) string { return "podman-" + spec.Name + ".service" }
+// unitOf is the systemd unit that answers "is this service up?".
+//
+// A runtime-installed service (V3.16d) names it explicitly, because its units come from the
+// quadlet renderer and there are several — the SERVING container is the one whose state is the
+// service's state. An empty Unit means the baked slot, whose unit has always been derived from
+// the name, so nothing on the pre-V3.16 path changes.
+func unitOf(spec model.ServiceSpec) string {
+	if spec.Unit != "" {
+		return spec.Unit
+	}
+	return "podman-" + spec.Name + ".service"
+}
 
 func (m *Manager) Start(ctx context.Context, spec model.ServiceSpec) error {
 	return m.ctl.PayloadStart(ctx, unitOf(spec))

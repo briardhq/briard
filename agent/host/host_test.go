@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -159,7 +160,9 @@ func TestConfigFromEnv_NoServiceLeavesPayloadOutOfTheChain(t *testing.T) {
 	}
 	t.Setenv("ROLE", string(model.RoleAnchor))
 	cfg := ConfigFromEnv()
-	if cfg.Service != (model.ServiceSpec{}) {
+	// reflect, not ==: ServiceSpec gained a []string (Units) in V3.16e, so it is no longer a
+	// comparable struct. This was the only call site relying on equality.
+	if !reflect.DeepEqual(cfg.Service, model.ServiceSpec{}) {
 		t.Errorf("Service = %+v with nothing installed, want the zero spec", cfg.Service)
 	}
 	want := []string{"briard-data.service", "briard-vip.service"}

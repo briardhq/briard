@@ -141,6 +141,7 @@ const (
 const (
 	verbReactorPause  = "reactor.pause"  // systemctl stop drbd-reactor.service
 	verbReactorResume = "reactor.resume" // systemctl start drbd-reactor.service
+	verbReactorActive = "reactor.active" // systemctl is-active drbd-reactor.service -> bool (B.46 interim)
 	verbHello         = "hello"          // protocol handshake: version + capabilities (B.8)
 	verbCertWrite     = "cert.write"     // write a renewed cert/key to the DRBD volume (V1.6b)
 	verbResources     = "sys.resources"  // read appliance resource telemetry (V1.7b, soak trends)
@@ -156,7 +157,7 @@ var guestCapabilities = []string{
 	verbSetHostname, verbProvision, verbUp, verbReactor, verbStatus, verbNetConfigure,
 	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadHealth, verbPayloadSince, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
-	verbServiceRender, verbServiceProvision, verbServiceManifest,
+	verbServiceRender, verbServiceProvision, verbServiceManifest, verbReactorActive,
 	verbOSSystem, verbOSSwitch, verbOSPin, verbOSReqSystem,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
@@ -682,6 +683,19 @@ func dispatch(x Executor) dispatchFunc {
 			// its field zero rather than failing the verb (which would break the host's
 			// observe loop). The struct always comes back; nil error.
 			return gatherResources(ctx, x, req), nil
+		case verbReactorActive:
+			// B.46 interim: lets a bracket user refuse to start when the promoter is ALREADY
+			// paused — i.e. when someone else is mid-operation. It cannot prevent the race (a
+			// pause can still land between this check and ours) and is not claimed to; it turns
+			// the likely overlap from silent corruption of the bracket into a loud refusal.
+			out, err := x.Run(ctx, "systemctl", "is-active", "drbd-reactor.service")
+			if err != nil {
+				// is-active exits non-zero for every not-active state, which is an ANSWER
+				// ("paused"), not a failure. Reporting an error here would make a correctly
+				// paused node look broken.
+				return false, nil
+			}
+			return strings.TrimSpace(string(out)) == "active", nil
 		case verbReactorPause:
 			// Pause the promoter by stopping the drbd-reactor daemon: stop-services-on-exit
 			// defaults false, so the promoted services + DRBD Primary stay up while it is
@@ -1463,6 +1477,16 @@ func (g *Client) RequiredSystem(ctx context.Context) (string, error) {
 // reacting -- so a planned payload stop isn't mistaken for a failure (M3.4, §7.4).
 func (g *Client) ReactorPause(ctx context.Context, snippet string) error {
 	return g.c.call(ctx, verbReactorPause, reactorRequest{Snippet: snippet}, nil)
+}
+
+// ReactorActive reports whether the promoter daemon is running — false meaning someone has it
+// paused, i.e. a maintenance bracket is already open. The B.46 interim: a second bracket user
+// refuses to start rather than corrupting the first one's bracket from the middle. Advisory by
+// construction, since a pause can still land between this answer and the caller's own.
+func (g *Client) ReactorActive(ctx context.Context) (bool, error) {
+	var active bool
+	err := g.c.call(ctx, verbReactorActive, struct{}{}, &active)
+	return active, err
 }
 
 // ReactorResume re-adopts the promoter (drbd-reactor enable); it re-runs the initial
