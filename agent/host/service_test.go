@@ -1,0 +1,275 @@
+package host
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"briard.io/agent/drbd"
+	"briard.io/agent/guestagent"
+	"briard.io/shared/api"
+	"briard.io/shared/manifest"
+	"briard.io/shared/model"
+)
+
+// fakeInstaller records the ORDER of everything the install does — the bracket's correctness is
+// an ordering property, so order is what the tests assert.
+type fakeInstaller struct {
+	steps    []string
+	primary  bool
+	active   bool
+	healthy  bool
+	chains   [][]string
+	renderEr error
+	provEr   error
+	adjustEr error
+	resumeEr error
+}
+
+func (f *fakeInstaller) Status(context.Context, string) (model.QuorumState, error) {
+	f.steps = append(f.steps, "status")
+	return model.QuorumState{Primary: f.primary, Quorate: true}, nil
+}
+func (f *fakeInstaller) ServiceRender(context.Context, map[string]string, []string) error {
+	f.steps = append(f.steps, "render")
+	return f.renderEr
+}
+func (f *fakeInstaller) ServiceProvision(context.Context, string, []string, string) error {
+	f.steps = append(f.steps, "provision")
+	return f.provEr
+}
+func (f *fakeInstaller) ServiceManifest(context.Context) (string, error) { return "", nil }
+func (f *fakeInstaller) ReactorActive(context.Context) (bool, error) {
+	f.steps = append(f.steps, "active?")
+	return f.active, nil
+}
+func (f *fakeInstaller) ReactorPause(context.Context, string) error {
+	f.steps = append(f.steps, "pause")
+	return nil
+}
+func (f *fakeInstaller) ReactorResume(context.Context, string) error {
+	f.steps = append(f.steps, "resume")
+	return f.resumeEr
+}
+func (f *fakeInstaller) Adjust(_ context.Context, req guestagent.ProvisionRequest) error {
+	f.steps = append(f.steps, "adjust")
+	f.chains = append(f.chains, parseChain(req.ReactorConfig))
+	if req.ResConfig == "" {
+		// Adjust writes the .res file unconditionally, so an empty ResConfig TRUNCATES the
+		// resource definition. Catching it here is cheaper than catching it on a real node.
+		f.steps = append(f.steps, "TRUNCATED-RES")
+	}
+	return f.adjustEr
+}
+func (f *fakeInstaller) PayloadHealth(context.Context, string) (bool, error) {
+	f.steps = append(f.steps, "health")
+	if !f.healthy {
+		return false, errors.New("not ready")
+	}
+	return true, nil
+}
+
+// parseChain pulls the unit list back out of a rendered promoter snippet.
+func parseChain(snippet string) []string {
+	_, rest, ok := strings.Cut(snippet, "start = [ ")
+	if !ok {
+		return nil
+	}
+	list, _, _ := strings.Cut(rest, " ]")
+	var out []string
+	for _, u := range strings.Split(list, ", ") {
+		out = append(out, strings.Trim(u, `"`))
+	}
+	return out
+}
+
+// catalogFor stands up a signed one-service catalog and returns a Config wired to it.
+func catalogFor(t *testing.T, m manifest.Manifest) Config {
+	t.Helper()
+	body, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(priv, body)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/"+m.Name+".json", func(w http.ResponseWriter, _ *http.Request) { w.Write(body) })
+	mux.HandleFunc("/"+m.Name+".json.sig", func(w http.ResponseWriter, _ *http.Request) { w.Write(sig) })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return Config{
+		CatalogURL:    srv.URL,
+		UpdateKeyring: pemKey(t, pub),
+		Resource:      drbd.Resource{Name: "r0", Device: "/dev/drbd0", Peers: []drbd.Peer{{Name: "n1", Address: "127.0.0.1:7789", Disk: "/dev/vdb"}}},
+		Promoter:      promoterUnits(nil),
+		HealthURL:     "http://192.168.1.100/healthz",
+		ServiceCache:  "", // off: these tests assert orchestration, not persistence
+	}
+}
+
+// pemKey encodes a public key the way the release keyring expects it (PKIX "PUBLIC KEY").
+func pemKey(t *testing.T, pub ed25519.PublicKey) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+}
+
+func testManifest() manifest.Manifest {
+	return manifest.Manifest{
+		Name: "home-assistant", Version: "2026.7.1",
+		Containers: []manifest.Container{{
+			Name: "ha", Image: "ghcr.io/x/ha@sha256:" + strings.Repeat("a", 64),
+			Mount: "/config", Primary: true, Port: 8123, HealthPath: "/manifest.json",
+		}},
+	}
+}
+
+func install(cfg Config, f *fakeInstaller) api.DirectiveOutcome {
+	d := api.Directive{ID: "d1", Kind: api.DirectiveServiceInstall, Payload: "home-assistant"}
+	return cfg.applyServiceInstall(context.Background(), f, d, func(string, ...any) {})
+}
+
+// TestInstallOrdersTheBracket is the core contract: nothing touches the promoter until the units
+// and storage exist, and the chain rewrite happens strictly BETWEEN a pause and a resume. A
+// rewrite outside the bracket is drbd-reactor reading a half-written start-list on a live node.
+func TestInstallOrdersTheBracket(t *testing.T) {
+	f := &fakeInstaller{primary: true, active: true, healthy: true}
+	if o := install(catalogFor(t, testManifest()), f); o.State != api.OutcomeDone {
+		t.Fatalf("outcome = %+v, want done", o)
+	}
+	want := []string{"active?", "render", "status", "provision", "pause", "adjust", "resume", "health"}
+	if strings.Join(f.steps, ",") != strings.Join(want, ",") {
+		t.Fatalf("steps = %v\nwant   %v", f.steps, want)
+	}
+	// The new chain names the pod and its member, between the data mount and the VIP.
+	got := f.chains[0]
+	want = []string{"briard-data.service", "briard-home-assistant-pod.service", "briard-home-assistant-ha.service", "briard-vip.service"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("chain = %v, want %v", got, want)
+	}
+}
+
+// TestInstallRefusesWhenTheBracketIsOpen is the B.46 interim guard, and the assertion that it
+// refuses BEFORE writing anything — a refusal must leave the node exactly as it was.
+func TestInstallRefusesWhenTheBracketIsOpen(t *testing.T) {
+	f := &fakeInstaller{primary: true, active: false, healthy: true}
+	o := install(catalogFor(t, testManifest()), f)
+	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "already paused") {
+		t.Fatalf("outcome = %+v, want a failure naming the open bracket", o)
+	}
+	for _, s := range f.steps {
+		if s == "render" || s == "provision" || s == "pause" || s == "adjust" {
+			t.Fatalf("refusal still touched the node: %v", f.steps)
+		}
+	}
+}
+
+// TestInstallRevertsOnAFailedHealthGate: a service that does not come up must leave the node as it
+// was — chain restored, promoter running. "Failed install" and "broken node" must not be the same
+// event, which is why the outcome is rolled-back rather than failed.
+func TestInstallRevertsOnAFailedHealthGate(t *testing.T) {
+	cfg := catalogFor(t, testManifest())
+	cfg.HealthURL = "http://192.168.1.100/healthz"
+	f := &fakeInstaller{primary: true, active: true, healthy: false}
+	// A short budget rather than a cancelled context: the fetch must still succeed, and the point
+	// is that the gate gives up and the REVERT still runs — on its own detached deadline, since
+	// the one it inherited is exactly what just expired.
+	o := func() api.DirectiveOutcome {
+		d := api.Directive{ID: "d1", Kind: api.DirectiveServiceInstall, Payload: "home-assistant"}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		return cfg.applyServiceInstall(ctx, f, d, func(string, ...any) {})
+	}()
+	if o.State != api.OutcomeRolledBack {
+		t.Fatalf("outcome = %+v, want rolled-back", o)
+	}
+	if len(f.chains) != 2 {
+		t.Fatalf("chain written %d times, want 2 (install then revert)", len(f.chains))
+	}
+	reverted := strings.Join(f.chains[1], ",")
+	if reverted != "briard-data.service,briard-vip.service" {
+		t.Fatalf("reverted chain = %q, want the original zero-service chain", reverted)
+	}
+	if n := strings.Count(strings.Join(f.steps, ","), "resume"); n != 2 {
+		t.Fatalf("resumed %d times, want 2 — a paused promoter is a node that cannot fail over: %v", n, f.steps)
+	}
+}
+
+// TestInstallAlwaysResumes: even when the chain rewrite itself fails, the promoter must come back.
+// Leaving it down is strictly worse than a failed install.
+func TestInstallAlwaysResumes(t *testing.T) {
+	f := &fakeInstaller{primary: true, active: true, healthy: true, adjustEr: errors.New("write failed")}
+	o := install(catalogFor(t, testManifest()), f)
+	if o.State != api.OutcomeFailed {
+		t.Fatalf("outcome = %+v, want failed", o)
+	}
+	if !strings.Contains(strings.Join(f.steps, ","), "resume") {
+		t.Fatalf("promoter left paused after a failed rewrite: %v", f.steps)
+	}
+}
+
+// TestInstallNeverTruncatesTheResourceConfig: Adjust writes the .res file unconditionally, so the
+// full resource config must ride along with the reactor snippet. Omitting it would erase the DRBD
+// resource definition on a live node.
+func TestInstallNeverTruncatesTheResourceConfig(t *testing.T) {
+	f := &fakeInstaller{primary: true, active: true, healthy: true}
+	install(catalogFor(t, testManifest()), f)
+	if strings.Contains(strings.Join(f.steps, ","), "TRUNCATED-RES") {
+		t.Fatalf("Adjust was called with an empty ResConfig: %v", f.steps)
+	}
+}
+
+// TestInstallOnSecondaryRendersButDoesNotProvision: the volume is mounted only on the Primary, so
+// a secondary takes its units and stops. It must NOT touch the promoter — the primary owns that.
+func TestInstallOnSecondaryRendersButDoesNotProvision(t *testing.T) {
+	f := &fakeInstaller{primary: false, active: true, healthy: true}
+	o := install(catalogFor(t, testManifest()), f)
+	if o.State != api.OutcomeDone {
+		t.Fatalf("outcome = %+v, want done (units rendered)", o)
+	}
+	joined := strings.Join(f.steps, ",")
+	if !strings.Contains(joined, "render") {
+		t.Fatalf("secondary did not render its units: %v", f.steps)
+	}
+	for _, forbidden := range []string{"provision", "pause", "adjust"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("secondary ran %q: %v", forbidden, f.steps)
+		}
+	}
+}
+
+// TestInstallRefusesAnUnsignedCatalog: the manifest's trust root is the release keyring, and a
+// node with none must refuse rather than install unverified content.
+func TestInstallRefusesAnUnsignedCatalog(t *testing.T) {
+	cfg := catalogFor(t, testManifest())
+	cfg.UpdateKeyring = nil
+	f := &fakeInstaller{primary: true, active: true, healthy: true}
+	if o := install(cfg, f); o.State != api.OutcomeFailed {
+		t.Fatalf("outcome = %+v, want a refusal with no keyring", o)
+	}
+	if len(f.steps) != 0 {
+		t.Fatalf("touched the node despite refusing: %v", f.steps)
+	}
+}
+
+func TestInstallRefusesNoName(t *testing.T) {
+	f := &fakeInstaller{primary: true, active: true}
+	d := api.Directive{ID: "d1", Kind: api.DirectiveServiceInstall}
+	if o := catalogFor(t, testManifest()).applyServiceInstall(context.Background(), f, d, func(string, ...any) {}); o.State != api.OutcomeFailed {
+		t.Fatalf("outcome = %+v, want failed", o)
+	}
+}

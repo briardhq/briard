@@ -129,6 +129,13 @@ type Config struct {
 	ReactorSnippet    string
 	SnapshotRetention int
 
+	// Runtime service install (V3.16d). CatalogURL is the signed catalog root (OSS §10.1);
+	// ServiceCache is where the installed manifest is kept NODE-LOCALLY so the agent can rebuild
+	// the promoter chain at bring-up, before promotion, when the replicated copy on the volume is
+	// not yet mountable. "" disables either.
+	CatalogURL   string
+	ServiceCache string
+
 	// Overlay remote-reach (V1.5); nil = LAN-only/standalone (the default). The agent
 	// brings it up *after* the guest converges -- it's parallel to the failover path, so
 	// a failure warns but never fails bring-up -- and reports its health through
@@ -178,6 +185,14 @@ type guestReader interface {
 // The guest is always stopped on return.
 func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	logf("%s", versionBanner(cfg.Version)) // B.43: name the running build before anything else
+	// V3.16d: a service installed at RUNTIME is not described by the environment, so rebuild it
+	// from the node-local manifest cache before anything derives from cfg. Without this an agent
+	// restart would re-derive the chain from env alone and silently drop the installed service
+	// out of the promoter — the node would come back serving nothing.
+	if spec, chain, ok := cfg.installedService(logf); ok {
+		logf("installed service %q restored from cache; promoter chain %v", spec.Name, chain)
+		cfg.Service, cfg.Promoter = spec, chain
+	}
 	qspec := platform.QEMUSpec{
 		Binary:      cfg.QEMUBinary,
 		DataDir:     cfg.QEMUDataDir,
@@ -569,6 +584,14 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 // that decision is made — the local door (V3.16b) and the cloud's down-channel both come
 // through here, so "what does this node do with a directive" cannot drift between them.
 func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, up upgrader, img string, n notify.Notifier, cr *certRequester, su selfUpdater, logf func(string, ...any)) api.DirectiveOutcome {
+	if d.Kind == api.DirectiveServiceInstall {
+		// V3.16d needs the render/provision/bracket verbs, none of which the narrow upgrader has.
+		i, ok := r.(serviceInstaller)
+		if !ok {
+			return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot install a service"}
+		}
+		return cfg.applyServiceInstall(ctx, i, d, logf)
+	}
 	if d.Kind == api.DirectivePair {
 		// V3.6b runtime anchor pairing needs the guest client's mesh verbs
 		// (adjust/bring-up), not the narrow upgrader; r is that client.

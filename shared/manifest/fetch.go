@@ -52,38 +52,41 @@ type Catalog struct {
 // parse second. Parsing untrusted input is a larger attack surface than checking 64 bytes of
 // Ed25519 over it, and the identity must be the hash of what was signed — not of anything a
 // parse-then-verify flow might have already normalised.
-func (c *Catalog) Fetch(ctx context.Context, name string) (Manifest, Identity, error) {
+// The RAW bytes come back alongside the parsed form because they are what gets recorded on the
+// volume: the identity is the hash of exactly these bytes, so storing a re-marshalling would
+// store a different service.
+func (c *Catalog) Fetch(ctx context.Context, name string) (Manifest, Identity, []byte, error) {
 	if c.Verifier == nil {
-		return Manifest{}, "", ErrNoVerifier // fail closed before touching the network
+		return Manifest{}, "", nil, ErrNoVerifier // fail closed before touching the network
 	}
 	// The name becomes a URL path element; a catalog name is a slug for the same reason a
 	// service name is, and checking here keeps "../" out of the request we build.
 	if !slug.MatchString(name) {
-		return Manifest{}, "", fmt.Errorf("%w: catalog name %q is not a slug", ErrInvalid, name)
+		return Manifest{}, "", nil, fmt.Errorf("%w: catalog name %q is not a slug", ErrInvalid, name)
 	}
 	doc := name + ".json"
 	raw, err := c.get(ctx, doc)
 	if err != nil {
-		return Manifest{}, "", fmt.Errorf("manifest: fetch %s: %w", doc, err)
+		return Manifest{}, "", nil, fmt.Errorf("manifest: fetch %s: %w", doc, err)
 	}
 	sig, err := c.get(ctx, doc+sigSuffix)
 	if err != nil {
-		return Manifest{}, "", fmt.Errorf("manifest: fetch %s%s: %w", doc, sigSuffix, err)
+		return Manifest{}, "", nil, fmt.Errorf("manifest: fetch %s%s: %w", doc, sigSuffix, err)
 	}
 	if err := c.Verifier.Verify(raw, sig); err != nil {
-		return Manifest{}, "", fmt.Errorf("manifest: %s: %w", doc, err)
+		return Manifest{}, "", nil, fmt.Errorf("manifest: %s: %w", doc, err)
 	}
 	m, id, err := Parse(raw)
 	if err != nil {
-		return Manifest{}, "", err
+		return Manifest{}, "", nil, err
 	}
 	if m.Name != name {
 		// A manifest served at one name that calls itself another would install a service under
 		// a handle the operator never asked for — and, since the name is the subvolume, would
 		// point it at another service's data.
-		return Manifest{}, "", fmt.Errorf("%w: manifest at %q declares name %q", ErrInvalid, doc, m.Name)
+		return Manifest{}, "", nil, fmt.Errorf("%w: manifest at %q declares name %q", ErrInvalid, doc, m.Name)
 	}
-	return m, id, nil
+	return m, id, raw, nil
 }
 
 func (c *Catalog) get(ctx context.Context, name string) ([]byte, error) {

@@ -56,7 +56,7 @@ func TestFetchVerified(t *testing.T) {
 	srv, v := catalogServer(t, "home-assistant", body, true, nil)
 	c := &Catalog{BaseURL: srv.URL, Verifier: v, Client: srv.Client()}
 
-	m, id, err := c.Fetch(context.Background(), "home-assistant")
+	m, id, _, err := c.Fetch(context.Background(), "home-assistant")
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestFetchRefusesTamperedDocument(t *testing.T) {
 		return []byte(strings.Replace(string(b), hex64, hex64b, 1)) // swap the pinned image
 	})
 	c := &Catalog{BaseURL: srv.URL, Verifier: v, Client: srv.Client()}
-	if _, _, err := c.Fetch(context.Background(), "home-assistant"); err == nil {
+	if _, _, _, err := c.Fetch(context.Background(), "home-assistant"); err == nil {
 		t.Fatal("Fetch accepted a document that did not match its signature")
 	}
 }
@@ -87,7 +87,7 @@ func TestFetchRefusesTamperedDocument(t *testing.T) {
 func TestFetchRefusesUnsigned(t *testing.T) {
 	srv, v := catalogServer(t, "home-assistant", raw(t, good()), false, nil)
 	c := &Catalog{BaseURL: srv.URL, Verifier: v, Client: srv.Client()}
-	if _, _, err := c.Fetch(context.Background(), "home-assistant"); err == nil {
+	if _, _, _, err := c.Fetch(context.Background(), "home-assistant"); err == nil {
 		t.Fatal("Fetch accepted an unsigned manifest")
 	}
 }
@@ -99,7 +99,7 @@ func TestFetchFailsClosedWithoutAKeyring(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
 	defer srv.Close()
 	c := &Catalog{BaseURL: srv.URL, Client: srv.Client()}
-	if _, _, err := c.Fetch(context.Background(), "home-assistant"); !errors.Is(err, ErrNoVerifier) {
+	if _, _, _, err := c.Fetch(context.Background(), "home-assistant"); !errors.Is(err, ErrNoVerifier) {
 		t.Fatalf("err = %v, want ErrNoVerifier", err)
 	}
 	if reached {
@@ -115,7 +115,7 @@ func TestFetchRefusesNameMismatch(t *testing.T) {
 	m.Name = "something-else"
 	srv, v := catalogServer(t, "home-assistant", raw(t, m), true, nil)
 	c := &Catalog{BaseURL: srv.URL, Verifier: v, Client: srv.Client()}
-	_, _, err := c.Fetch(context.Background(), "home-assistant")
+	_, _, _, err := c.Fetch(context.Background(), "home-assistant")
 	if err == nil || !strings.Contains(err.Error(), "declares name") {
 		t.Fatalf("err = %v, want a name-mismatch refusal", err)
 	}
@@ -125,7 +125,7 @@ func TestFetchRefusesNameMismatch(t *testing.T) {
 func TestFetchRejectsUnsafeName(t *testing.T) {
 	c := &Catalog{BaseURL: "https://briard.io/catalog", Verifier: ring{}}
 	for _, name := range []string{"../secrets", "a/b", "", "UPPER"} {
-		if _, _, err := c.Fetch(context.Background(), name); !errors.Is(err, ErrInvalid) {
+		if _, _, _, err := c.Fetch(context.Background(), name); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("Fetch(%q) err = %v, want ErrInvalid", name, err)
 		}
 	}

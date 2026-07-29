@@ -195,6 +195,17 @@ const (
 	//                        host-agent binary, verifies it against its release keyring, and — only on
 	//                        a valid signature — stages+arms it for the V3.4b Type=notify trial. A
 	//                        bad/absent signature is refused, current kept (V3.4c, self-update).
+	DirectiveServiceInstall = "service-install" // Payload = a CATALOG NAME (a slug, e.g.
+	//                        "home-assistant"). The node fetches that name's signed manifest from the
+	//                        catalog, verifies it against the V3.4c release keyring, renders quadlet
+	//                        units, provisions the service subvolume (Primary only), and rewrites the
+	//                        promoter chain inside the M3.4 maintenance bracket — health-gated, with
+	//                        the chain reverted on failure (V3.16d). Deliberately a NAME and not the
+	//                        manifest itself: shipping the document down this channel would make the
+	//                        directive a second delivery path for signed content, and the node would
+	//                        then be trusting the sender rather than the signature. Sent by the cloud,
+	//                        or injected locally by `briard service install` over the admin socket
+	//                        (V3.16b) — both land in the same dispatch.
 	DirectivePair = "pair" // Payload = a JSON MeshSpec: reconcile this node's DRBD to a target mesh
 	//                        (runtime anchor pairing, V3.6b). The serving primary adjusts in place
 	//                        (keeps its data); a blank joiner (anchor/witness) brings up and resyncs

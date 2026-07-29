@@ -138,6 +138,8 @@ func ConfigFromEnv() Config {
 		// a non-existent podman-<Name>.service. Image is the currently-serving ref
 		// (UpgradePayload's rollback target); DataDir is the service subvolume on the volume.
 		Service:           disklessOrSpec(role, serviceSpec()),
+		CatalogURL:        env("CATALOG_URL", "https://briard.io/catalog"),
+		ServiceCache:      env("SERVICE_CACHE", "/var/lib/briard/service.json"),
 		ReactorSnippet:    os.Getenv("REACTOR_SNIPPET"),
 		SnapshotRetention: atoi(os.Getenv("SNAPSHOT_RETENTION"), 0),
 		// Host-agent self-update (V3.4c). UPDATE_KEYRING points at a PEM file of trusted

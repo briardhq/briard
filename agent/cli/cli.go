@@ -54,6 +54,8 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "directive":
 		return runDirective(ctx, args[1:], stdout, stderr)
+	case "service":
+		return runService(ctx, args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "briard: unknown command %q\n\n", args[0])
 		usage(stderr)
@@ -65,6 +67,7 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `briard — administer the node this command runs on.
 
 Usage:
+  briard service install <name>       install a catalogued service on this node
   briard directive <kind> [payload]   submit a directive to the local agent
   briard help                         show this message
 
@@ -107,6 +110,51 @@ func runDirective(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return 1
 	}
 	return 0
+}
+
+// runService is the first verb that is SUGAR over `directive` rather than a separate mechanism —
+// which is the shape every later verb should copy. `briard service install ha` is exactly
+// `briard directive service-install ha`, so there is one path through the agent and the CLI adds
+// only a name a human would guess.
+//
+// It blocks until the node reaches a terminal state, because an install is a maintenance
+// operation on a live promoted resource: returning early would leave an operator guessing whether
+// the thing they just did is still happening.
+func runService(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) < 1 || args[0] != "install" {
+		fmt.Fprint(stderr, "briard service: want `install <name>`\n")
+		return 2
+	}
+	fs := flag.NewFlagSet("briard service install", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	sock := fs.String("sock", sockDefault(), "the agent's admin socket")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprint(stderr, "briard service install: want exactly one service name\n")
+		return 2
+	}
+	name := fs.Arg(0)
+	fmt.Fprintf(stdout, "installing %s (this takes a few minutes; the node stays up)\n", name)
+	o, err := submit(ctx, *sock, api.Directive{Kind: api.DirectiveServiceInstall, Payload: name})
+	if err != nil {
+		fmt.Fprintf(stderr, "briard: %v\n", err)
+		return 1
+	}
+	switch o.State {
+	case api.OutcomeDone:
+		fmt.Fprintf(stdout, "%s installed and serving\n", name)
+		return 0
+	case api.OutcomeRolledBack:
+		// The distinction an operator most needs: the node is back as it was, so this is a failed
+		// install rather than a broken node.
+		fmt.Fprintf(stderr, "%s did not come up; the node was reverted and is unchanged: %s\n", name, o.Detail)
+		return 1
+	default:
+		fmt.Fprintf(stderr, "%s install failed: %s\n", name, o.Detail)
+		return 1
+	}
 }
 
 func sockDefault() string {
