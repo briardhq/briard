@@ -137,6 +137,16 @@ let
   # regressing back into a baked-in workload.
   zeroService = import ./zero-service.nix { inherit pkgs; guestModule = shippedGuestModule; };
 
+  # V3.16d/e: put a service ONTO the shipped (zero-service) node at runtime — a real digest-pinned
+  # TLS pull from a registry the test runs, our real renderer's quadlet output, and the promoter
+  # chain it emits driving the pod up behind the front door.
+  quadletRenderPkg = pkgs.callPackage ./quadlet-render-pkg.nix { };
+  serviceInstall = import ./service-install.nix {
+    inherit pkgs;
+    guestModule = shippedGuestModule;
+    quadletRender = quadletRenderPkg;
+  };
+
   convergeAtPromotion = import ./converge-at-promotion.nix { inherit pkgs guestModule; };
   convergePayload = import ./converge-payload.nix { inherit pkgs guestModule; };
   rollingUpdate = import ./rolling-update.nix { inherit pkgs guestModule; };
@@ -226,6 +236,7 @@ in
     # with /nix/store masked (the stock-host condition). Hermetic — one VM, rides `.#all`.
     install = {
       zero-service = zeroService; # V3.15: what a fresh install actually gives you — no service
+      service-install = serviceInstall; # V3.16: and putting something on it at runtime
       qemu-bundle = qemuBundle.test;
       report-card = reportCard;
       install-macvtap = installMacvtap; # DEFAULT substrate: curl|sh -> green, off-box VIP reach, cattle/pet reinstall

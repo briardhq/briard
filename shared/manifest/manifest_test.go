@@ -156,6 +156,50 @@ func TestValidateRejectsUnitInjection(t *testing.T) {
 	}
 }
 
+// TestAcceptsRealWorldRegistryForms: the shapes a real catalog entry actually carries. The ported
+// form is a REGRESSION TEST — the first version of the digest pattern had no `:` in it, so every
+// registry on a non-default port was silently refused, and only the integration test running one
+// found it.
+func TestAcceptsRealWorldRegistryForms(t *testing.T) {
+	for _, image := range []string{
+		"ghcr.io/home-assistant/home-assistant@sha256:" + hex64,
+		"registry.example.com:5000/briard-fixture@sha256:" + hex64,
+		"10.0.0.99:5000/briard-fixture@sha256:" + hex64,
+		"docker.io/library/redis@sha256:" + hex64,
+		"redis@sha256:" + hex64,
+		"registry.example.com:5000/a/b/c@sha256:" + hex64,
+	} {
+		t.Run(image, func(t *testing.T) {
+			m := good()
+			m.Containers[0].Image = image
+			if err := m.Validate(); err != nil {
+				t.Fatalf("Validate rejected a legitimate reference %q: %v", image, err)
+			}
+		})
+	}
+}
+
+// TestStillRejectsMalformedRegistryForms: widening the pattern for ports must not have opened it
+// to references that are not digest-pinned at all, which is the property doing the work.
+func TestStillRejectsMalformedRegistryForms(t *testing.T) {
+	for _, image := range []string{
+		"registry.example.com:5000/foo:latest",                             // tagged, not pinned
+		"registry.example.com:notaport/foo@sha256:" + hex64,                // bogus port
+		"registry.example.com:5000/foo@sha512:" + hex64,                    // wrong algorithm
+		"registry.example.com:5000/foo@sha256:abc",                         // truncated digest
+		"registry.example.com:5000/../foo@sha256:" + hex64,                 // path traversal
+		"registry.example.com:5000/foo@sha256:" + strings.Repeat("AB", 32), // non-lowercase hex
+	} {
+		t.Run(image, func(t *testing.T) {
+			m := good()
+			m.Containers[0].Image = image
+			if err := m.Validate(); err == nil {
+				t.Fatalf("Validate accepted %q", image)
+			}
+		})
+	}
+}
+
 // TestStatelessContainerNeedsNoMount: an empty Mount is legitimate and means "keeps nothing",
 // which must not be confused with a validation failure.
 func TestStatelessContainerNeedsNoMount(t *testing.T) {

@@ -52,7 +52,12 @@ var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // accepted: a tag is mutable, so a tagged manifest would make the service identity a promise
 // someone else can silently change — which is the one thing the content-hash identity exists to
 // prevent.
-var digestRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]*@sha256:[a-f0-9]{64}$`)
+//
+// The optional `:<port>` after the first component is load-bearing, not decoration: a registry on
+// a non-default port (`registry.example.com:5000/foo@sha256:…`) is an ordinary deployment, and an
+// earlier version of this pattern had no `:` at all and silently refused every one of them. The
+// integration test caught it by running exactly that shape.
+var digestRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*(:[0-9]{1,5})?(/[a-zA-Z0-9._-]+)*@sha256:[a-f0-9]{64}$`)
 
 // ErrInvalid wraps every schema violation, so a caller can refuse a whole manifest on one check.
 var ErrInvalid = errors.New("manifest: invalid")
@@ -162,6 +167,12 @@ func (m Manifest) Validate() error {
 		seen[c.Name] = true
 		if !digestRef.MatchString(c.Image) {
 			return fmt.Errorf("%w: container %q image %q is not digest-pinned (want repo@sha256:...)", ErrInvalid, c.Name, c.Image)
+		}
+		// `..` is a legal-looking path component to the pattern above (dots and dashes are allowed
+		// inside a component) but is not one the OCI grammar permits, and a reference carrying it
+		// is either malformed or trying something. Same refusal as mounts and health paths.
+		if strings.Contains(c.Image, "..") {
+			return fmt.Errorf("%w: container %q image %q contains %q", ErrInvalid, c.Name, c.Image, "..")
 		}
 		if c.Mount != "" {
 			if !path.IsAbs(c.Mount) || path.Clean(c.Mount) != c.Mount || strings.Contains(c.Mount, "..") {

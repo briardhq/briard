@@ -1,0 +1,237 @@
+# V3.16d/e — INSTALLING A SERVICE AT RUNTIME, on the shape a stranger actually installs.
+#
+# Since V3.15 a shipped node boots with NO service: it mounts, promotes, and serves a landing page
+# at the VIP. This test takes that node and puts a service on it the way `briard service install`
+# does, then asserts the node ends up serving it — install -> promote -> serve, which is the
+# integration bar for the free tier (failover of a runtime-installed service is a flock concern,
+# not v3's: on briard free each node is an isolated island).
+#
+# WHAT IS REAL HERE, because the value of this test is entirely in what it does NOT stub:
+#   - a real OCI registry over TLS, and a real DIGEST-PINNED `podman pull` from it (V3.16h decided
+#     registries; a plain-HTTP registry is not an option — containers/image refuses HTTP for every
+#     address including localhost, which a probe confirmed, so the test runs a real CA);
+#   - the REAL renderer (agent/quadlet via the quadlet-render helper) — the spike deliberately
+#     hand-wrote its quadlet files and so tested the mechanism but not our output; this closes that;
+#   - real quadlet generation (files under /run/containers/systemd becoming units at daemon-reload),
+#     real podman, real drbd-reactor driving the rewritten promoter chain, and the real front door.
+#
+# WHAT IS NOT COVERED, named so a green run is not read as more than it is:
+#   - the host agent's ORCHESTRATION (fetch/verify/warm/bracket/health-gate/revert) cannot run in
+#     this harness: it drives the guest over virtio-serial, and here the node IS the guest with no
+#     host on the other end. That sequence is unit-tested in agent/host/service_test.go, which is
+#     where its bugs have actually surfaced.
+#   - the maintenance BRACKET itself. This test writes the chain and starts drbd-reactor after, the
+#     way every other lib.nix test does; it does not rewrite a chain under a live reactor.
+{ pkgs, guestModule, quadletRender }:
+let
+  h = import ./lib.nix { inherit pkgs guestModule; };
+
+  registryIP = "10.0.0.99";
+  registryPort = "5000";
+  registryHost = "${registryIP}:${registryPort}";
+
+  # A CA + server cert for the registry, minted at build time. The guest nodes trust the CA, so
+  # the pull is a REAL TLS pull rather than a verification bypass — `--tls-verify=false` anywhere
+  # in this test would quietly delete the thing it is meant to prove.
+  certs = pkgs.runCommand "registry-certs" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir -p $out
+    openssl req -x509 -newkey rsa:2048 -nodes -days 36500 \
+      -subj "/CN=briard-test-ca" \
+      -keyout $out/ca.key -out $out/ca.crt 2>/dev/null
+    openssl req -newkey rsa:2048 -nodes \
+      -subj "/CN=${registryIP}" \
+      -keyout $out/server.key -out $out/server.csr 2>/dev/null
+    printf 'subjectAltName=IP:${registryIP}\n' > $out/ext
+    openssl x509 -req -in $out/server.csr -CA $out/ca.crt -CAkey $out/ca.key \
+      -CAcreateserial -days 36500 -extfile $out/ext -out $out/server.crt 2>/dev/null
+    chmod 0644 $out/server.key
+  '';
+
+  # The service's payload: the existing dummy-service, which serves /healthz and ticks a counter
+  # into its data dir. Reused rather than invented — it is already the fixture every other test
+  # trusts, and its tick is what proves the mounted subvolume is really the service's.
+  fixtureImage = pkgs.dockerTools.buildImage {
+    name = "briard-fixture";
+    tag = "v0";
+    config.Cmd = [ "${pkgs.dummy-service}/bin/dummy-service" ];
+  };
+  # The fixture's data path is a CONST in its source, not configurable — so the container's mount
+  # point is dictated by the fixture, while the host-side directory is the renderer's to choose.
+  # That asymmetry is the normal case for a catalogued service (upstream decides where its data
+  # lives inside the container), which makes it the right shape to exercise.
+  fixtureMount = "/var/lib/briard/dummy";
+
+  resource = h.mkResource [
+    { name = "node1"; id = 0; }
+    { name = "node2"; id = 1; }
+    { name = "witness"; id = 2; diskless = true; }
+  ];
+  # promoter = false: the chain is written by the test from the RENDERER's output, which is the
+  # point — the agent writes it in production, and a static snippet here would test nothing.
+  node =
+    { ... }:
+    {
+      imports = [ (h.mkNode { inherit resource; promoter = false; payload = false; }) ];
+      # The guest trusts the test CA. Free in this harness — the node is a module composition, not
+      # a prebuilt disk — which is exactly why this test is hermetic rather than nested.
+      security.pki.certificateFiles = [ "${certs}/ca.crt" ];
+      environment.systemPackages = [ quadletRender pkgs.btrfs-progs ]; # test-only: the product path runs btrfs from the guest agent unit's own PATH
+    };
+  witnessNode = h.mkNode {
+    inherit resource;
+    diskless = true;
+    promoter = false;
+  };
+in
+pkgs.testers.runNixOSTest {
+  name = "service-install";
+  skipTypeCheck = true;
+
+  nodes = {
+    node1 = node;
+    node2 = node;
+    witness = witnessNode;
+    # Named to sort AFTER "witness": the framework assigns node numbers in alphabetical order
+    # and lib.nix pins each DRBD peer at 10.0.0.<id+1>, so a node inserted alphabetically before
+    # the witness silently shifts its address and DRBD never connects.
+    zregistry =
+      { ... }:
+      {
+        networking.interfaces.eth1.ipv4.addresses = [
+          {
+            address = registryIP;
+            prefixLength = 24;
+          }
+        ];
+        # NixOS enables the firewall by default and services.dockerRegistry does not open its own
+        # port, so without this the nodes get a plain i/o timeout that reads like a TLS problem.
+        networking.firewall.allowedTCPPorts = [ 5000 ];
+        services.dockerRegistry = {
+          enable = true;
+          listenAddress = "0.0.0.0";
+          port = 5000;
+          extraConfig.http.tls = {
+            certificate = "${certs}/server.crt";
+            key = "${certs}/server.key";
+          };
+        };
+        # The pusher trusts the same CA, so nothing in this test ever passes --tls-verify=false:
+        # a bypass anywhere would quietly delete the property the registry is here to prove.
+        security.pki.certificateFiles = [ "${certs}/ca.crt" ];
+        # Brings /etc/containers/policy.json, which skopeo requires before it will copy anything.
+        # (Preferred over `skopeo --insecure-policy`, whose name reads like a TLS bypass and would
+        # make a reader think this test skips verification. It does not.)
+        virtualisation.containers.enable = true;
+        environment.systemPackages = [ pkgs.skopeo ];
+      };
+  };
+
+  testScript = ''
+    disk_nodes = [node1, node2]
+    start_all()
+    for m in [node1, node2, witness, zregistry]:
+        m.wait_for_unit("multi-user.target")
+
+    # === 1. publish the fixture into the registry, and learn its DIGEST ===
+    # The manifest schema accepts only digest-pinned images (a tag is mutable, so a tagged
+    # manifest would make the service identity a promise someone else could change), so the
+    # digest is not a detail here — it IS the reference the whole install hangs off.
+    zregistry.wait_for_open_port(5000)
+    zregistry.succeed(
+        "skopeo copy docker-archive:${fixtureImage} docker://${registryHost}/briard-fixture:v0"
+    )
+    digest = zregistry.succeed(
+        "skopeo inspect docker://${registryHost}/briard-fixture:v0 --format '{{.Digest}}'"
+    ).strip()
+    print(f"fixture published at ${registryHost}/briard-fixture@{digest}")
+
+    # === 2. the service manifest, and the REAL renderer ===
+    manifest = (
+        '{"name":"fixture","version":"v0","containers":[{'
+        f'"name":"app","image":"${registryHost}/briard-fixture@{digest}",'
+        '"mount":"${fixtureMount}","primary":true,"port":8080,"healthPath":"/healthz"}]}'
+    )
+    for m in disk_nodes:
+        m.succeed(f"cat > /tmp/manifest.json <<'EOF'\n{manifest}\nEOF")
+        print(m.succeed("quadlet-render /tmp/manifest.json /tmp/rendered"))
+
+    # The renderer's output is what the rest of this test runs on. Show it once — a rendered unit
+    # is the artifact a human debugs when an install misbehaves.
+    print(node1.succeed("cat /tmp/rendered/briard-fixture.pod /tmp/rendered/briard-fixture-app.container /tmp/rendered/briard-fixture-app.image"))
+
+    # === 3. install: warm the image, render the units, provision the data ===
+    # Warming is a REAL pull over TLS from the registry, digest-pinned, on EVERY node — the shape
+    # the install path uses (DESIGN §8.5: warm everywhere, never pull at promotion).
+    for m in disk_nodes:
+        m.succeed("mkdir -p /run/containers/systemd && cp /tmp/rendered/*.pod /tmp/rendered/*.container /tmp/rendered/*.image /run/containers/systemd/")
+        m.succeed("systemctl daemon-reload")
+        for unit in m.succeed("cat /tmp/rendered/images").split():
+            m.succeed(f"systemctl start {unit}")
+        # The pull really happened, and the image is addressable by the digest the manifest pins.
+        m.succeed(f"podman image exists ${registryHost}/briard-fixture@{digest}")
+    print("images warmed on every node by a real digest-pinned TLS pull")
+
+    # Quadlet turned the rendered files into real units at daemon-reload — the whole point of the
+    # mechanism, and the thing that makes unit generation a RUNTIME act.
+    for unit in node1.succeed("cat /tmp/rendered/chain").split():
+        if unit.startswith("briard-fixture"):
+            node1.succeed(f"systemctl cat {unit} >/dev/null")
+    # ...and nothing auto-started: the promoter decides, so a secondary must not run the pod.
+    node1.succeed("test $(systemctl is-active briard-fixture-app.service) != active")
+    print("quadlet generated the units at runtime, and none of them auto-started")
+
+    # === 4. bring DRBD up, and give the promoter the RENDERED chain ===
+    for m in [node1, node2, witness]:
+        m.succeed("modprobe drbd")
+    for m in disk_nodes:
+        m.succeed("drbdadm create-md --force r0")
+    for m in [node1, node2, witness]:
+        m.succeed("systemctl start drbd@r0.target")
+    node1.wait_until_succeeds("test $(drbdadm cstate r0 | grep -c Connected) -ge 2")
+    node1.succeed("drbdadm new-current-uuid --clear-bitmap r0/0")
+
+    # The chain comes from the RENDERER, not from a hand-written snippet — in production the agent
+    # writes exactly this, so a static list here would prove nothing about our output.
+    chain = node1.succeed("cat /tmp/rendered/chain").split()
+    print(f"promoter chain from the renderer: {chain}")
+    quoted = ", ".join(f'"{u}"' for u in chain)
+    snippet = f'[[promoter]]\n[promoter.resources.r0]\nstart = [ {quoted} ]\n'
+    for m in disk_nodes:
+        m.succeed(f"install -D /dev/stdin /etc/drbd-reactor.d/briard.toml <<'SNIP'\n{snippet}SNIP")
+    for m in disk_nodes:
+        m.succeed("systemctl start drbd-reactor.service")
+
+    # === 5. THE BAR: the node serves the installed service at the VIP ===
+    def role(m):
+        return m.execute("drbdadm role r0")[1].strip()
+
+    node1.wait_until_succeeds("drbdadm role r0 | grep -qE 'Primary|Secondary'", timeout=90)
+    primary = next(m for m in disk_nodes if role(m) == "Primary")
+    print(f"primary={primary.name}")
+
+    # The service's data subvolume lives on the replicated volume, so only the primary can make
+    # it — this is what the install path's Primary-only provision step does. ONE subvolume with
+    # plain per-container subdirectories: `btrfs subvolume delete` refuses on a subvolume that
+    # contains nested subvolumes, so data.restore would break outright on any other shape.
+    dataroot = node1.succeed("cat /tmp/rendered/dataroot").strip()
+    primary.succeed(f"btrfs subvolume show {dataroot} >/dev/null 2>&1 || btrfs subvolume create {dataroot}")
+    primary.succeed(f"mkdir -p {dataroot}/app")
+    # Re-run the chain now that the storage exists (the promoter's earlier attempt had nothing to
+    # mount into the container).
+    primary.succeed("systemctl restart drbd-reactor.service")
+
+    primary.wait_until_succeeds("test $(systemctl is-active briard-fixture-pod.service) = active", timeout=120)
+    primary.wait_until_succeeds("test $(systemctl is-active briard-fixture-app.service) = active", timeout=120)
+    print(primary.succeed("podman ps --format '{{.Names}} {{.Pod}} {{.Status}}'"))
+
+    # The service answers THROUGH THE FRONT DOOR at the VIP — the same probe the health gate uses,
+    # so "installed" means the same thing here as everywhere else in the product.
+    primary.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=120)
+    print("front door at the VIP reports healthy with the installed service behind it")
+
+    # And the service's data really lands on the replicated subvolume.
+    primary.wait_until_succeeds(f"test -s {dataroot}/app/state.json", timeout=60)
+    print(primary.succeed(f"cat {dataroot}/app/state.json"))
+    print("service state is on the DRBD subvolume — install -> promote -> serve, on the shipped node")
+  '';
+}
