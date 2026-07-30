@@ -330,7 +330,7 @@ pkgs.testers.runNixOSTest {
     for m in disk_nodes:
         pause(m)
     primary.succeed("systemctl stop briard-fixture-app.service")
-    primary.succeed("mountpoint -q /var/lib/briard")  # the shared mount survives a container stop
+    primary.succeed("mountpoint -q /var/lib/briard")  # the shared mount survives a CLEAN container stop
     primary.succeed(f"btrfs subvolume delete {dataroot}")
     primary.succeed(f"btrfs subvolume snapshot {snap} {dataroot}")
     for m in disk_nodes:

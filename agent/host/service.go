@@ -326,11 +326,13 @@ func (cfg Config) switchService(ctx context.Context, g serviceInstaller, chain, 
 // quiesce stops the given CONTAINER units, best-effort — a unit that is not running is not a
 // failure worth aborting for. Called with the promoter PAUSED, so the stop is not read as a fault.
 //
-// It must be handed CONTAINER units, never the pod. The container holds the data Volume bind, so
-// stopping it releases the bind (what a data.restore needs) AND leaves the drbd-reactor target up —
-// whereas stopping the POD tears the target down and unmounts the SHARED DRBD volume, taking every
-// other service on the node with it (V3.16i, proven by isolating the two stops). The pod carries no
-// data bind, so it never needs stopping for a data op.
+// It must be handed CONTAINER units, never the pod. The container holds the data Volume bind, so a
+// clean `systemctl stop` of it releases the bind (what data.restore needs) AND leaves the
+// drbd-reactor target up. Stopping the POD instead makes podman kill the containers ungracefully →
+// their units go to `failed` → the target `Requires=` a failed member → the target deactivates →
+// `briard-data` (PartOf) unmounts the SHARED DRBD volume, taking every other service with it. The
+// full trace is on quadlet.Rendered.ContainerUnits. The pod carries no data bind, so a data op
+// never needs to stop it.
 func (cfg Config) quiesce(ctx context.Context, g serviceInstaller, containerUnits []string, logf func(string, ...any)) {
 	for i := len(containerUnits) - 1; i >= 0; i-- {
 		if err := g.PayloadStop(ctx, containerUnits[i]); err != nil {

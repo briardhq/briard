@@ -39,9 +39,18 @@ type Rendered struct {
 	// between the data mount and the VIP. Order matters: the pod must exist before its members.
 	Units []string
 	// ContainerUnits are the per-container .service units WITHOUT the pod. They are what holds the
-	// data Volume bind, and the ONLY units a maintenance op may stop to release it: stopping the
-	// POD tears down the drbd-reactor target and unmounts the shared DRBD volume (V3.16i), while
-	// stopping a container does not. So quiesce/rollback stop these, never the pod.
+	// data Volume bind, and the ONLY units a maintenance op may stop to release it — never the pod.
+	//
+	// Why never the pod (V3.16i, traced in a VM): `systemctl stop <pod>` makes podman `pod stop`,
+	// which kills the member CONTAINERS out from under their systemd units, so each container unit
+	// exits non-zero and lands in `failed` — NOT a clean stop. drbd-reactor's promoter has the
+	// target `Requires=` each member, and `Requires=` propagates a FAILURE (though not a clean
+	// stop). So a pod stop => container `failed` => the target deactivates => `briard-data` (which
+	// is `PartOf` the target) stops => the shared DRBD volume UNMOUNTS, taking every other service
+	// on the node with it. Stopping a container directly is a graceful stop (systemd → `podman
+	// stop` → clean exit), so `Requires=` stays quiet and the target — and the mount — stay up.
+	// (That Requires-propagates-failure edge is not a bug to route around: it IS the failover
+	// trigger — a container that crashes SHOULD demote the node. Maintenance just must not fire it.)
 	ContainerUnits []string
 	// ImageUnits are the .image pre-warm units, which are NOT promoter members — they are
 	// boot-time and run on every node (see Render).
