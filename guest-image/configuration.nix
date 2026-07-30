@@ -115,11 +115,17 @@ in
     system.stateVersion = "26.05";
 
     # V3.17(a) — binary-cache substituters, the way a new OS closure reaches a
-    # field guest. Nix takes a *list* and fetches each path from whoever serves
-    # it: stock nixpkgs (~99% of the closure) comes from the public CDN; only our
-    # overlaid paths (drbd/drbd-reactor/reverse-proxy/briard-agent) + this guest's
-    # own `toplevel` come from cache.briard.io — the closure-*diff* model, not a
-    # re-image (DESIGN §8.5). cache.briard.io is a trust root DISTINCT from the
+    # field guest. Nix takes a *list*, ranks them by the `Priority` each serves in
+    # its nix-cache-info (lower wins), and fetches each path from the best one that
+    # has it: stock nixpkgs comes from the public CDN at 40, and only our overlaid
+    # paths (drbd/drbd-reactor/reverse-proxy/briard-agent) + this guest's own
+    # `toplevel` come from cache.briard.io at 100 — measured 74 MB of a 1611 MB
+    # closure, the closure-*diff* effect, not a re-image (DESIGN §8.5). Our cache
+    # actually HOLDS the whole closure (nix refuses to write a cache whose
+    # references it does not have — see scripts/publish-cache.sh); priority, not
+    # content, is what keeps the guest off it for stock paths. The upside of that
+    # forced choice: if cache.nixos.org is unreachable, ours alone can still
+    # complete an update. cache.briard.io is a trust root DISTINCT from the
     # V3.4c release keyring: nix's own per-path narinfo signatures, verified by the
     # baked public key below. The matching private key signs at release time via
     # scripts/publish-cache.sh and lives in the release secret store (never here).

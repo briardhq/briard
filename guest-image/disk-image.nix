@@ -174,6 +174,13 @@ in
 # Surface the broken generation's store path alongside the image (a passthru attr on
 # the derivation, via //, so `${guestDisk}/nixos.qcow2` and `nix build` still work)
 # for the managed-upgrade test to pass as os.switch's target.
+#
+# `system` is the RUNNING generation's toplevel — the closure a field guest actually
+# boots, and therefore the one the binary cache must serve (V3.17a). It is deliberately
+# not `nixosConfigurations.guest`: that is the framework-boot variant (no bootloader, no
+# briard-agent units), so a cache published from it would omit the agent and ship an
+# initrd/etc no guest runs. Building this attr builds only the toplevel, not the qcow2.
 image
+// { system = sys.config.system.build.toplevel; }
 // lib.optionalAttrs (brokenSystem != null) { inherit brokenSystem; }
 // lib.optionalAttrs (v1System != null) { inherit v1System; }
