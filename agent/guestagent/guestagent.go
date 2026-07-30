@@ -117,8 +117,10 @@ const quadletDir = "/run/containers/systemd"
 // payload writes the service data, so its image is the data-format identity. payload.pin
 // records the image on the replicated volume (so a failover converges to it) AND points
 // the serve tag at it (so this node runs it). Content-addressed => node-independent; the
-// image must be pre-staged (select, never pull on the hot path). Paths pair with the
-// guest image's `serveImage`/`imagePinFile` (guest-image/configuration.nix).
+// image must be pre-staged (select, never pull on the hot path). These three consts PAIR with
+// the guest image's `serveImage`/`imagePinFile`/`codeIdFile` (guest-image/configuration.nix) —
+// different languages, so no shared import; TestPayloadConstantsMatchGuestImage fails the build
+// if either side drifts (V3.16j).
 const (
 	payloadServeTag = "briard-payload:serve"
 	payloadPinPath  = "/var/lib/briard/.payload-image"

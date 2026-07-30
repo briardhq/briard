@@ -21,6 +21,10 @@ let
   #     "per-service OCI digest". Converging it is re-creating the container from the
   #     pinned image, no OS switch; content-addressed, so it's node-independent).
   # Empty/absent => no pin (the pre-V1.2 path is unchanged).
+  # These three (codeIdFile/imagePinFile/serveImage) PAIR with the host agent's Go consts
+  # codePinPath/payloadPinPath/payloadServeTag (agent/guestagent/guestagent.go). Different
+  # languages, so no shared import; TestPayloadConstantsMatchGuestImage fails the build if either
+  # side is renamed (V3.16j).
   codeIdFile = "${btrfsRoot}/.code-system";
   imagePinFile = "${btrfsRoot}/.payload-image";
   # The local tag the payload container actually runs. Warm-load points it at the baked
