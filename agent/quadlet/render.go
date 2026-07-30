@@ -38,6 +38,11 @@ type Rendered struct {
 	// Units is the ordered list of generated systemd units the drbd-reactor promoter must start,
 	// between the data mount and the VIP. Order matters: the pod must exist before its members.
 	Units []string
+	// ContainerUnits are the per-container .service units WITHOUT the pod. They are what holds the
+	// data Volume bind, and the ONLY units a maintenance op may stop to release it: stopping the
+	// POD tears down the drbd-reactor target and unmounts the shared DRBD volume (V3.16i), while
+	// stopping a container does not. So quiesce/rollback stop these, never the pod.
+	ContainerUnits []string
 	// ImageUnits are the .image pre-warm units, which are NOT promoter members — they are
 	// boot-time and run on every node (see Render).
 	ImageUnits []string
@@ -104,6 +109,7 @@ func Render(m manifest.Manifest) (Rendered, error) {
 		}
 		out.Files[unit+".container"] = join(lines...)
 		out.Units = append(out.Units, unit+".service")
+		out.ContainerUnits = append(out.ContainerUnits, unit+".service")
 
 		// One .image unit per container. Two containers sharing a ref yield two oneshot units
 		// that ensure the same image — idempotent and harmless, and cheaper to read than a

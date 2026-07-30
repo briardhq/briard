@@ -179,12 +179,16 @@ func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d
 	revert := func(cause error) api.DirectiveOutcome {
 		return cfg.revert(ctx, g, d, dataDir, rendered, prior, priorSubdirs, priorRaw, snap, previous, logf, cause)
 	}
-	if err := cfg.switchService(ctx, g, next, rendered.Units, logf); err != nil {
+	if err := cfg.switchService(ctx, g, next, rendered.ContainerUnits, logf); err != nil {
 		return revert(fmt.Errorf("install %s: %w", m.Name, err))
 	}
 	logf("service install %s: promoter chain now %v; waiting for health", m.Name, next)
 
-	if err := cfg.awaitHealthy(ctx, g); err != nil {
+	// Gate on the SERVICE's own endpoint (in-guest), not the front door — see awaitHealthy. The
+	// primary container's port + healthPath are manifest-guaranteed (Validate requires both).
+	primary := m.Primary()
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d%s", primary.Port, primary.HealthPath)
+	if err := cfg.awaitHealthy(ctx, g, healthURL); err != nil {
 		logf("service install %s failed its health gate (%v); reverting", m.Name, err)
 		return revert(err)
 	}
@@ -295,15 +299,16 @@ func filesToRemove(have, want map[string]string) []string {
 }
 
 // switchService rewrites the promoter start-list to `chain` inside the M3.4 bracket, quiescing the
-// service units first so the units drbd-reactor restarts on resume pick up the freshly rendered
-// /run content. On a fresh install the units are not running and the stop is a harmless no-op; on
-// an upgrade (same service name ⇒ same unit names) it is what makes the new version actually take
-// effect, since systemd does not restart an already-active unit on daemon-reload alone.
-func (cfg Config) switchService(ctx context.Context, g serviceInstaller, chain, serviceUnits []string, logf func(string, ...any)) error {
+// service's CONTAINER units first so the ones drbd-reactor restarts on resume pick up the freshly
+// rendered /run content. On a fresh install the containers are not running and the stop is a
+// harmless no-op; on an upgrade (same service name ⇒ same unit names) it is what makes the new
+// version actually take effect, since systemd does not restart an already-active unit on
+// daemon-reload alone. containerUnits, NEVER the pod — see quiesce.
+func (cfg Config) switchService(ctx context.Context, g serviceInstaller, chain, containerUnits []string, logf func(string, ...any)) error {
 	if err := g.ReactorPause(ctx, cfg.ReactorSnippet); err != nil {
 		return fmt.Errorf("pause promoter: %w", err)
 	}
-	cfg.quiesce(ctx, g, serviceUnits, logf)
+	cfg.quiesce(ctx, g, containerUnits, logf)
 	if err := cfg.adjustChain(ctx, g, chain); err != nil {
 		// Resume regardless: a paused promoter is a node that will not fail over, worse than a
 		// failed rewrite.
@@ -318,13 +323,18 @@ func (cfg Config) switchService(ctx context.Context, g serviceInstaller, chain, 
 	return nil
 }
 
-// quiesce stops the service units, members before their pod (reverse order), best-effort — a unit
-// that is not running is not a failure worth aborting for. Called with the promoter PAUSED, so the
-// stop is not read as a fault and the units stay down until the deliberate resume.
-func (cfg Config) quiesce(ctx context.Context, g serviceInstaller, serviceUnits []string, logf func(string, ...any)) {
-	for i := len(serviceUnits) - 1; i >= 0; i-- {
-		if err := g.PayloadStop(ctx, serviceUnits[i]); err != nil {
-			logf("service switch: stop %s: %v (continuing)", serviceUnits[i], err)
+// quiesce stops the given CONTAINER units, best-effort — a unit that is not running is not a
+// failure worth aborting for. Called with the promoter PAUSED, so the stop is not read as a fault.
+//
+// It must be handed CONTAINER units, never the pod. The container holds the data Volume bind, so
+// stopping it releases the bind (what a data.restore needs) AND leaves the drbd-reactor target up —
+// whereas stopping the POD tears the target down and unmounts the SHARED DRBD volume, taking every
+// other service on the node with it (V3.16i, proven by isolating the two stops). The pod carries no
+// data bind, so it never needs stopping for a data op.
+func (cfg Config) quiesce(ctx context.Context, g serviceInstaller, containerUnits []string, logf func(string, ...any)) {
+	for i := len(containerUnits) - 1; i >= 0; i-- {
+		if err := g.PayloadStop(ctx, containerUnits[i]); err != nil {
+			logf("service switch: stop %s: %v (continuing)", containerUnits[i], err)
 		}
 	}
 }
@@ -368,9 +378,10 @@ func (cfg Config) revert(ctx context.Context, g serviceInstaller, d api.Directiv
 	if err := g.ReactorPause(rctx, cfg.ReactorSnippet); err != nil {
 		return bothFailed("pause the promoter", err)
 	}
-	// Stop the just-installed units: releases the data subvolume's bind (restore needs it) and lets
-	// the prior units start fresh on resume.
-	cfg.quiesce(rctx, g, next.Units, logf)
+	// Stop the just-installed CONTAINERS (not the pod — that would unmount the shared volume,
+	// V3.16i): releases the data subvolume's bind (restore needs it) and lets them start fresh on
+	// resume.
+	cfg.quiesce(rctx, g, next.ContainerUnits, logf)
 
 	if snap != "" {
 		if err := g.Restore(rctx, dataDir, snap); err != nil {
@@ -400,16 +411,23 @@ func (cfg Config) revert(ctx context.Context, g serviceInstaller, d api.Directiv
 	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeRolledBack, Detail: cause.Error()}
 }
 
-// awaitHealthy polls the front door until the node reports healthy. The probe is the same one the
-// observe loop uses — the VIP's /healthz, which forwards to the service — so "installed" means
-// the same thing as "healthy" everywhere else rather than a second definition.
-func (cfg Config) awaitHealthy(ctx context.Context, g serviceInstaller) error {
-	if cfg.HealthURL == "" {
-		return nil // a node with no probe (witness) has nothing to gate on
+// awaitHealthy polls the SERVICE's OWN health endpoint (its port + healthPath from the manifest,
+// probed in-guest at 127.0.0.1) until it comes up, or the gate expires.
+//
+// It does NOT gate on the front door. The reverse-proxy's /healthz reports NODE readiness — on a
+// shipped zero-service node it answers "no service installed" (200) and never learns about a
+// runtime-installed service (its backend is baked at guest-build time from cfg.image) — so gating
+// on it passes a broken install (surfaced by V3.16i). Probing the service directly is also the
+// shape multi-service needs: each service gated on its own endpoint, not one VIP /healthz that
+// cannot reflect N of them. The front door's per-domain routing to runtime services (and the
+// matching steady-state health) is deferred with the routing work [B.48].
+func (cfg Config) awaitHealthy(ctx context.Context, g serviceInstaller, healthURL string) error {
+	if healthURL == "" {
+		return nil // no probe endpoint (a witness never installs; a valid manifest always has one)
 	}
 	deadline := time.Now().Add(healthGate)
 	for {
-		ok, err := g.PayloadHealth(ctx, cfg.HealthURL)
+		ok, err := g.PayloadHealth(ctx, healthURL)
 		if err == nil && ok {
 			return nil
 		}

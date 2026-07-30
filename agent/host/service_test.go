@@ -30,6 +30,7 @@ type fakeInstaller struct {
 	chains    [][]string
 	prior     string // the manifest already on the volume; "" = fresh install
 	manifests []string
+	healthURL string
 	renderEr  error
 	provEr    error
 	adjustEr  error
@@ -93,8 +94,9 @@ func (f *fakeInstaller) PayloadStart(_ context.Context, unit string) error {
 	f.steps = append(f.steps, "warm:"+unit)
 	return f.warmEr
 }
-func (f *fakeInstaller) PayloadHealth(context.Context, string) (bool, error) {
+func (f *fakeInstaller) PayloadHealth(_ context.Context, url string) (bool, error) {
 	f.steps = append(f.steps, "health")
+	f.healthURL = url // the gate must probe the SERVICE, not the front door
 	if !f.healthy {
 		return false, errors.New("not ready")
 	}
@@ -176,14 +178,20 @@ func TestInstallOrdersTheBracket(t *testing.T) {
 		t.Fatalf("outcome = %+v, want done", o)
 	}
 	// A fresh install: read the (empty) installed manifest, render+warm, provision, then the
-	// bracket — pause, quiesce the units (a no-op here, nothing is running), rewrite, resume, gate.
-	// No snapshot: nothing is installed yet, so there is no rollback point to take.
+	// bracket — pause, quiesce the CONTAINER (never the pod — stopping the pod unmounts the shared
+	// volume, V3.16i; here a no-op anyway, nothing is running), rewrite, resume, gate. No snapshot:
+	// nothing is installed yet, so there is no rollback point to take.
 	want := []string{
 		"active?", "manifest?", "render", "warm:briard-home-assistant-ha-image.service", "status", "provision",
-		"pause", "stop:briard-home-assistant-ha.service", "stop:briard-home-assistant-pod.service", "adjust", "resume", "health",
+		"pause", "stop:briard-home-assistant-ha.service", "adjust", "resume", "health",
 	}
 	if strings.Join(f.steps, ",") != strings.Join(want, ",") {
 		t.Fatalf("steps = %v\nwant   %v", f.steps, want)
+	}
+	// The gate probes the SERVICE's own endpoint (manifest port + healthPath, in-guest), NOT the
+	// VIP front door — the front door doesn't reflect a runtime-installed service (V3.16i, B.48).
+	if f.healthURL != "http://127.0.0.1:8123/manifest.json" {
+		t.Fatalf("health probe = %q, want the service endpoint (not the VIP front door)", f.healthURL)
 	}
 	// The new chain names the pod and its member, between the data mount and the VIP.
 	got := f.chains[0]
@@ -312,6 +320,15 @@ func TestUpgradeRollsBackDataAndManifest(t *testing.T) {
 	// The promoter is resumed on both brackets (switch + revert) — a paused promoter cannot fail over.
 	if n := strings.Count(joined, "resume"); n != 2 {
 		t.Fatalf("resumed %d times, want 2 (switch then revert): %v", n, f.steps)
+	}
+	// The POD is NEVER stopped — only its container. Stopping the pod unmounts the shared DRBD
+	// volume and takes every other service on the node down (V3.16i). This is the invariant the
+	// whole quiesce design turns on, so assert it directly.
+	if strings.Contains(joined, "stop:briard-home-assistant-pod.service") {
+		t.Fatalf("quiesce stopped the POD — that unmounts the shared volume (V3.16i): %v", f.steps)
+	}
+	if !strings.Contains(joined, "stop:briard-home-assistant-ha.service") {
+		t.Fatalf("quiesce never stopped the container, so the data bind was never released: %v", f.steps)
 	}
 }
 

@@ -233,10 +233,14 @@ pkgs.testers.runNixOSTest {
     primary.wait_until_succeeds("test $(systemctl is-active briard-fixture-app.service) = active", timeout=120)
     print(primary.succeed("podman ps --format '{{.Names}} {{.Pod}} {{.Status}}'"))
 
-    # The service answers THROUGH THE FRONT DOOR at the VIP — the same probe the health gate uses,
-    # so "installed" means the same thing here as everywhere else in the product.
-    primary.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=120)
-    print("front door at the VIP reports healthy with the installed service behind it")
+    # The service answers on its OWN endpoint (host-networked :8080) — the same thing the health
+    # gate probes (agent/host/service.go awaitHealthy), and a REAL 200 from the service, not the
+    # front door's "no service installed" 200. Since V3.15 the front door reports NODE readiness and
+    # does not route to a runtime-installed service (per-domain routing is deferred, B.48), so gating
+    # on the VIP /healthz would pass vacuously — which is exactly what V3.16i caught.
+    primary.wait_until_succeeds("curl -fsS http://127.0.0.1:8080/healthz", timeout=120)
+    assert "ok" in primary.succeed("curl -fsS http://127.0.0.1:8080/healthz"), "service /healthz did not report ready"
+    print("the installed service answers healthy on its own endpoint — install -> promote -> serve")
 
     # And the service's data really lands on the replicated subvolume.
     primary.wait_until_succeeds(f"test -s {dataroot}/app/state.json", timeout=60)
@@ -292,33 +296,41 @@ pkgs.testers.runNixOSTest {
     def resume(m):
         m.succeed("systemctl start drbd-reactor.service")
 
-    # Switch to the broken version: pause, quiesce the units so resume restarts them with the new
-    # content (systemd does not restart an already-active unit on daemon-reload alone), resume.
+    # Switch to the broken version: pause, quiesce the CONTAINER (only — see the rollback for why
+    # never the pod) so resume restarts it with the new content (systemd does not restart an
+    # already-active unit on daemon-reload alone), resume.
     for m in disk_nodes:
         pause(m)
     primary.succeed("mountpoint -q /var/lib/briard")  # the bracket kept the volume mounted
-    primary.succeed("systemctl stop briard-fixture-app.service briard-fixture-pod.service")
+    primary.succeed("systemctl stop briard-fixture-app.service")
     for m in disk_nodes:
         resume(m)
 
     # --- THE GATE. The broken container comes up ACTIVE — a live process — so drbd-reactor's promoter
-    #     is satisfied and nothing at the DRBD layer knows anything is wrong. The only thing that does
-    #     is the FRONT DOOR, which forwards /healthz to the service and so stays 503. That is the
-    #     signal the host health gate trips on; prove it is real, and prove the upgrade actually did
-    #     damage (poisoned the data), so a green run cannot pass vacuously. ---
+    #     is satisfied and nothing at the DRBD layer knows anything is wrong. The signal is the
+    #     SERVICE's own /healthz, which stays 503 (probed directly, the way the host health gate does
+    #     — NOT via the front door, which reports node readiness and would mask this). Prove it is
+    #     real, and prove the upgrade actually did damage (poisoned the data), so a green run can't
+    #     pass vacuously. ---
     primary.wait_until_succeeds("test $(systemctl is-active briard-fixture-app.service) = active", timeout=120)
-    primary.wait_until_fails("curl -fsS http://192.168.1.100/healthz", timeout=90)
+    primary.wait_until_fails("curl -fsS http://127.0.0.1:8080/healthz", timeout=90)
     poisoned = _json.loads(primary.succeed(f"cat {dataroot}/app/state.json"))["ticks"]
     assert poisoned > good_tick, f"broken upgrade did not poison the data (tick={poisoned}); the rollback proof would be vacuous"
     print(f"health gate would TRIP: container active, front door 503, data poisoned to tick {poisoned}")
 
     # --- ROLLBACK to the prior service (applyServiceInstall.revert): under one pause, stop the broken
-    #     units, restore the data subvolume from the snapshot (delete + rw-snapshot, the guest's
+    #     CONTAINER, restore the data subvolume from the snapshot (delete + rw-snapshot, the guest's
     #     data.restore), re-render the prior (v0) units, then resume so v0 starts fresh on the
-    #     restored data. ---
+    #     restored data.
+    #
+    #     Stop the CONTAINER, NEVER the pod (V3.16i, proven by isolating the two stops): the container
+    #     holds the data Volume bind, so stopping it releases the bind AND leaves the drbd-reactor
+    #     target up — while stopping the pod tears the target down and unmounts the SHARED /var/lib/briard
+    #     (which would take every other service on a multi-service node with it). ---
     for m in disk_nodes:
         pause(m)
-    primary.succeed("systemctl stop briard-fixture-app.service briard-fixture-pod.service")
+    primary.succeed("systemctl stop briard-fixture-app.service")
+    primary.succeed("mountpoint -q /var/lib/briard")  # the shared mount survives a container stop
     primary.succeed(f"btrfs subvolume delete {dataroot}")
     primary.succeed(f"btrfs subvolume snapshot {snap} {dataroot}")
     for m in disk_nodes:
@@ -330,7 +342,7 @@ pkgs.testers.runNixOSTest {
     # --- RECOVERY. The front door is healthy again, the good (v0) service serves, and the poison is
     #     GONE — the tick is back at the pre-upgrade point and climbing again. {code+data} both rolled
     #     back: a failed upgrade left a working node, not a broken one. ---
-    primary.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=120)
+    primary.wait_until_succeeds("curl -fsS http://127.0.0.1:8080/healthz", timeout=120)
     primary.wait_until_succeeds("test $(systemctl is-active briard-fixture-app.service) = active", timeout=120)
     recovered = _json.loads(primary.succeed(f"cat {dataroot}/app/state.json"))["ticks"]
     assert good_tick <= recovered < poisoned, f"data not rolled back to the pre-upgrade point: tick={recovered} (good={good_tick}, poison={poisoned})"
