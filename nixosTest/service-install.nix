@@ -22,7 +22,16 @@
 #     where its bugs have actually surfaced.
 #   - the maintenance BRACKET itself. This test writes the chain and starts drbd-reactor after, the
 #     way every other lib.nix test does; it does not rewrite a chain under a live reactor.
-{ pkgs, guestModule, quadletRender }:
+#
+# WITH broken = true (V3.16i), it runs the happy path and then keeps going: it UPGRADES the service
+# to a manifest whose container never becomes healthy (the dummy's BRIARD_BROKEN mode), proves the
+# health gate WOULD trip (the container stays active but the front door stays 503, and the data is
+# poisoned), and then ROLLS BACK to the prior service with its data intact — the service-level twin
+# of M3.3's {code+data} OS rollback. The host agent's orchestration of that sequence is unit-tested
+# in agent/host/service_test.go (it drives the guest over virtio-serial, absent here); this proves
+# the REAL mechanisms it relies on — a real broken container, a real btrfs snapshot/restore, a real
+# quadlet re-render, and the real front door recovering.
+{ pkgs, guestModule, quadletRender, broken ? false }:
 let
   h = import ./lib.nix { inherit pkgs guestModule; };
 
@@ -84,7 +93,7 @@ let
   };
 in
 pkgs.testers.runNixOSTest {
-  name = "service-install";
+  name = "service-install${pkgs.lib.optionalString broken "-broken"}";
   skipTypeCheck = true;
 
   nodes = {
@@ -233,5 +242,102 @@ pkgs.testers.runNixOSTest {
     primary.wait_until_succeeds(f"test -s {dataroot}/app/state.json", timeout=60)
     print(primary.succeed(f"cat {dataroot}/app/state.json"))
     print("service state is on the DRBD subvolume — install -> promote -> serve, on the shipped node")
+    ${pkgs.lib.optionalString broken ''
+
+    # ============================================================================================
+    # (V3.16i) THE FAILURE HALF — upgrade to a broken manifest, gate trips, roll back to v0 + data.
+    # Everything below drives the guest PRIMITIVES the way agent/host/service.go's applyServiceInstall
+    # drives them over the channel (snapshot -> switch -> health-gate -> restore + revert), because
+    # the host agent itself cannot run in this harness (the node IS the guest, no host on the wire).
+    # ============================================================================================
+    import json as _json
+
+    # The good service is serving v0. Capture its tick — the rollback must bring exactly THIS back.
+    good_tick = _json.loads(primary.succeed(f"cat {dataroot}/app/state.json"))["ticks"]
+    assert good_tick > 0, f"no pre-upgrade data to preserve (tick={good_tick}) — rollback proof would be vacuous"
+    print(f"pre-upgrade good tick = {good_tick}")
+
+    # --- Snapshot the rollback point (applyServiceInstall's data.snapshot). The .snapshots dir is
+    #     created by briard-data at mount, and the snapshot replicates with the volume (§7.4). ---
+    snap = "/var/lib/briard/.snapshots/fixture-preupgrade"
+    primary.succeed("test -d /var/lib/briard/.snapshots")
+    primary.succeed(f"btrfs subvolume snapshot -r {dataroot} {snap}")
+
+    # --- The BROKEN manifest: same image digest and same service/container names (so same units and
+    #     same promoter chain — this is an UPGRADE, not a rename), the ONLY change being env
+    #     BRIARD_BROKEN=1. The dummy then poisons its state and holds /healthz at 503 forever while
+    #     staying a live process — the exact shape a runtime service breaks in. Render it on EVERY
+    #     node (units are node-local) so a survivor would have it too. ---
+    broken_manifest = (
+        '{"name":"fixture","version":"v1-broken","containers":[{'
+        f'"name":"app","image":"${registryHost}/briard-fixture@{digest}",'
+        '"mount":"${fixtureMount}","primary":true,"port":8080,"healthPath":"/healthz",'
+        '"env":{"BRIARD_BROKEN":"1"}}]}'
+    )
+    for m in disk_nodes:
+        m.succeed(f"cat > /tmp/broken.json <<'EOF'\n{broken_manifest}\nEOF")
+        print(m.succeed("quadlet-render /tmp/broken.json /tmp/broken"))
+        m.succeed("cp /tmp/broken/*.pod /tmp/broken/*.container /tmp/broken/*.image /run/containers/systemd/")
+        m.succeed("systemctl daemon-reload")
+
+    # --- The maintenance bracket, mirrored (reactor.pause/resume). reactor.pause STOPS drbd-reactor
+    #     with the B.28 promote-vs-stop override removed; stop-services-on-exit defaults false, so the
+    #     promoted services + DRBD Primary stay UP (the volume stays mounted). Bracket BOTH disk nodes
+    #     — both run a promoter, so pausing only the primary would let the peer promote and pull the
+    #     volume out from under the maintenance. ---
+    def pause(m):
+        m.succeed("rm -f /run/systemd/system/drbd-services@r0.target.d/reactor-50-before.conf")
+        m.succeed("systemctl daemon-reload")
+        m.succeed("systemctl stop drbd-reactor.service")
+    def resume(m):
+        m.succeed("systemctl start drbd-reactor.service")
+
+    # Switch to the broken version: pause, quiesce the units so resume restarts them with the new
+    # content (systemd does not restart an already-active unit on daemon-reload alone), resume.
+    for m in disk_nodes:
+        pause(m)
+    primary.succeed("mountpoint -q /var/lib/briard")  # the bracket kept the volume mounted
+    primary.succeed("systemctl stop briard-fixture-app.service briard-fixture-pod.service")
+    for m in disk_nodes:
+        resume(m)
+
+    # --- THE GATE. The broken container comes up ACTIVE — a live process — so drbd-reactor's promoter
+    #     is satisfied and nothing at the DRBD layer knows anything is wrong. The only thing that does
+    #     is the FRONT DOOR, which forwards /healthz to the service and so stays 503. That is the
+    #     signal the host health gate trips on; prove it is real, and prove the upgrade actually did
+    #     damage (poisoned the data), so a green run cannot pass vacuously. ---
+    primary.wait_until_succeeds("test $(systemctl is-active briard-fixture-app.service) = active", timeout=120)
+    primary.wait_until_fails("curl -fsS http://192.168.1.100/healthz", timeout=90)
+    poisoned = _json.loads(primary.succeed(f"cat {dataroot}/app/state.json"))["ticks"]
+    assert poisoned > good_tick, f"broken upgrade did not poison the data (tick={poisoned}); the rollback proof would be vacuous"
+    print(f"health gate would TRIP: container active, front door 503, data poisoned to tick {poisoned}")
+
+    # --- ROLLBACK to the prior service (applyServiceInstall.revert): under one pause, stop the broken
+    #     units, restore the data subvolume from the snapshot (delete + rw-snapshot, the guest's
+    #     data.restore), re-render the prior (v0) units, then resume so v0 starts fresh on the
+    #     restored data. ---
+    for m in disk_nodes:
+        pause(m)
+    primary.succeed("systemctl stop briard-fixture-app.service briard-fixture-pod.service")
+    primary.succeed(f"btrfs subvolume delete {dataroot}")
+    primary.succeed(f"btrfs subvolume snapshot {snap} {dataroot}")
+    for m in disk_nodes:
+        m.succeed("cp /tmp/rendered/*.pod /tmp/rendered/*.container /tmp/rendered/*.image /run/containers/systemd/")
+        m.succeed("systemctl daemon-reload")
+    for m in disk_nodes:
+        resume(m)
+
+    # --- RECOVERY. The front door is healthy again, the good (v0) service serves, and the poison is
+    #     GONE — the tick is back at the pre-upgrade point and climbing again. {code+data} both rolled
+    #     back: a failed upgrade left a working node, not a broken one. ---
+    primary.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=120)
+    primary.wait_until_succeeds("test $(systemctl is-active briard-fixture-app.service) = active", timeout=120)
+    recovered = _json.loads(primary.succeed(f"cat {dataroot}/app/state.json"))["ticks"]
+    assert good_tick <= recovered < poisoned, f"data not rolled back to the pre-upgrade point: tick={recovered} (good={good_tick}, poison={poisoned})"
+    primary.succeed("sleep 2")
+    climbing = _json.loads(primary.succeed(f"cat {dataroot}/app/state.json"))["ticks"]
+    assert climbing > recovered, f"restored service is not making progress: {recovered} -> {climbing}"
+    print(f"ROLLED BACK: front door healthy, data restored (tick {recovered} < poison {poisoned}) and ticking again")
+    ''}
   '';
 }

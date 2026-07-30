@@ -146,6 +146,14 @@ let
     guestModule = shippedGuestModule;
     quadletRender = quadletRenderPkg;
   };
+  # V3.16i: the failure half — upgrade to a broken manifest, gate trips, {code+data} rollback to the
+  # prior service. Reuses the whole hermetic scaffolding above (registry, CA, renderer, DRBD).
+  serviceInstallBroken = import ./service-install.nix {
+    inherit pkgs;
+    guestModule = shippedGuestModule;
+    quadletRender = quadletRenderPkg;
+    broken = true;
+  };
 
   convergeAtPromotion = import ./converge-at-promotion.nix { inherit pkgs guestModule; };
   convergePayload = import ./converge-payload.nix { inherit pkgs guestModule; };
@@ -237,6 +245,7 @@ in
     install = {
       zero-service = zeroService; # V3.15: what a fresh install actually gives you — no service
       service-install = serviceInstall; # V3.16: and putting something on it at runtime
+      service-install-broken = serviceInstallBroken; # V3.16i: broken upgrade -> gate trips -> {code+data} rollback
       qemu-bundle = qemuBundle.test;
       report-card = reportCard;
       install-macvtap = installMacvtap; # DEFAULT substrate: curl|sh -> green, off-box VIP reach, cattle/pet reinstall

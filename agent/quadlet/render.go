@@ -123,6 +123,14 @@ func Render(m manifest.Manifest) (Rendered, error) {
 // DataRoot is the service's single btrfs subvolume on the replicated volume.
 func DataRoot(service string) string { return "/var/lib/briard/" + service }
 
+// SnapshotPath is the pre-upgrade rollback point for a service — a read-only sibling of its data
+// subvolume under the btrfs root's .snapshots dir (created by briard-data at mount), so it
+// replicates with the volume (§7.4). One in-flight upgrade per service, so a fixed name; a leftover
+// from a crashed upgrade is pruned by the retention GC (data.gc, V1.2b).
+func SnapshotPath(service string) string {
+	return "/var/lib/briard/.snapshots/" + service + "-preupgrade"
+}
+
 // DataPath is one container's plain subdirectory inside that subvolume.
 func DataPath(service, container string) string { return DataRoot(service) + "/" + container }
 

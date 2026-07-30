@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"briard.io/agent/drbd"
@@ -43,8 +44,14 @@ type serviceInstaller interface {
 	ReactorPause(ctx context.Context, snippet string) error
 	ReactorResume(ctx context.Context, snippet string) error
 	PayloadStart(ctx context.Context, unit string) error
+	PayloadStop(ctx context.Context, unit string) error
 	Adjust(ctx context.Context, req guestagent.ProvisionRequest) error
 	PayloadHealth(ctx context.Context, url string) (bool, error)
+	// Snapshot/Restore are the {data} half of the rollback (§7.4): a broken UPGRADE must put
+	// the service's data subvolume back to its pre-upgrade point, not only take the service out
+	// of the promoter chain. Fresh installs (no prior data) never call them.
+	Snapshot(ctx context.Context, dataDir, dest string) error
+	Restore(ctx context.Context, dataDir, src string) error
 }
 
 // installBudget bounds the whole operation. Generous, because a first install legitimately pulls
@@ -56,10 +63,22 @@ const installBudget = 15 * time.Minute
 // chain reverted. A container start plus an application's own boot; HA takes tens of seconds.
 const healthGate = 5 * time.Minute
 
-// applyServiceInstall installs the catalogued service named by the directive payload, returning
-// the terminal outcome (announce-before-act, V2.3). Idempotent by construction: re-installing the
-// same manifest re-renders identical units and reuses the existing subvolume, so a redelivered
-// directive converges rather than duplicating.
+// revertBudget bounds the rollback, on its own DETACHED deadline. The health gate's most likely
+// failure is the install budget expiring, and a revert inheriting that dead context could neither
+// restore data nor resume the promoter — leaving the node mid-bracket exactly when the install
+// went wrong (B.13). So the undo path never shares a deadline with the thing it undoes.
+const revertBudget = 3 * time.Minute
+
+// applyServiceInstall installs — or UPGRADES — the catalogued service named by the directive
+// payload, returning the terminal outcome (announce-before-act, V2.3). Install and upgrade are the
+// SAME path: install is an upgrade from "empty" to the target. Idempotent by construction —
+// re-installing the same manifest re-renders identical units and reuses the existing subvolume.
+//
+// The failure contract is the point of the path (§7.4, DESIGN §7 flow 4): a target that never
+// becomes healthy leaves the node serving what it served before. For a fresh install that is the
+// empty zero-service chain; for an UPGRADE it is the prior manifest AND its data — the service-level
+// twin of M3.3's {code+data} OS rollback. So the path snapshots the data before the switch and, on
+// a tripped gate, restores both the subvolume and the prior manifest, not just the promoter chain.
 func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d api.Directive, logf func(string, ...any)) api.DirectiveOutcome {
 	failed := func(detail string) api.DirectiveOutcome {
 		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: detail}
@@ -89,10 +108,20 @@ func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d
 		return failed("the promoter is already paused — another maintenance operation is in progress")
 	}
 
+	// What is installed NOW — the rollback target. nil on a fresh install (the shipped
+	// zero-service node) or an idempotent re-install of the same manifest. Read BEFORE
+	// ServiceProvision overwrites the volume's manifest, so a failed upgrade can put the prior back.
+	prior, priorSubdirs, priorRaw := cfg.priorService(ctx, g, raw, logf)
+
 	// Units are node-local (/run), so this node renders its own. A multi-node home has the
 	// directive delivered to EVERY node, and each renders locally — that is what lets a survivor
-	// start the pod. The volume holds the manifest as the identity they all render from.
-	if err := g.ServiceRender(ctx, rendered.Files, nil); err != nil {
+	// start the pod. The volume holds the manifest as the identity they all render from. Stale
+	// names a renamed prior service's orphan files, removed so a survivor cannot resurrect them.
+	var stale []string
+	if prior != nil {
+		stale = filesToRemove(prior.Files, rendered.Files)
+	}
+	if err := g.ServiceRender(ctx, rendered.Files, stale); err != nil {
 		return failed(fmt.Sprintf("render units: %v", err))
 	}
 
@@ -122,34 +151,42 @@ func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d
 		logf("service install %s: units rendered; not Primary, so no provisioning here", m.Name)
 		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone, Detail: "units rendered (secondary)"}
 	}
-	if err := g.ServiceProvision(ctx, quadlet.DataRoot(m.Name), quadlet.Subdirs(m), string(raw)); err != nil {
+
+	dataDir := quadlet.DataRoot(m.Name)
+
+	// Snapshot the rollback point BEFORE the switch, whenever a service is already installed — its
+	// data is what a broken upgrade can poison (M3.3), and the read-only snapshot on the replicated
+	// volume is what a failed gate restores. The snapshot is taken live; the data is quiesced on the
+	// rollback path, where `data.restore` needs the subvolume's bind released.
+	var snap string
+	if prior != nil {
+		snap = quadlet.SnapshotPath(m.Name)
+		if err := g.Snapshot(ctx, dataDir, snap); err != nil {
+			return failed(fmt.Sprintf("snapshot rollback point: %v", err))
+		}
+	}
+
+	// Provision writes the NEW manifest to the volume + ensures the subvolume/subdirs. On an
+	// upgrade this overwrites the prior manifest on the volume; the rollback re-writes the prior.
+	if err := g.ServiceProvision(ctx, dataDir, quadlet.Subdirs(m), string(raw)); err != nil {
 		return failed(fmt.Sprintf("provision storage: %v", err))
 	}
 
-	// The bracket. Everything past here must restore the promoter, hence the explicit revert on
-	// each failure path rather than a defer that would also fire on success.
+	// The bracket. Everything past here must return the node to the prior service, hence the
+	// explicit revert on each failure path rather than a defer that would also fire on success.
 	previous := cfg.Promoter
 	next := promoterUnits(rendered.Units)
-	if err := cfg.swapChain(ctx, g, next, logf); err != nil {
-		return failed(fmt.Sprintf("install %s: %v", m.Name, err))
+	revert := func(cause error) api.DirectiveOutcome {
+		return cfg.revert(ctx, g, d, dataDir, rendered, prior, priorSubdirs, priorRaw, snap, previous, logf, cause)
+	}
+	if err := cfg.switchService(ctx, g, next, rendered.Units, logf); err != nil {
+		return revert(fmt.Errorf("install %s: %w", m.Name, err))
 	}
 	logf("service install %s: promoter chain now %v; waiting for health", m.Name, next)
 
 	if err := cfg.awaitHealthy(ctx, g); err != nil {
-		logf("service install %s failed its health gate (%v); reverting the chain", m.Name, err)
-		// The revert gets a DETACHED context. The health gate's most likely failure is the budget
-		// expiring, and a revert inheriting that dead context cannot pause, rewrite or resume —
-		// so the node would be left mid-bracket precisely when the install went wrong. This is
-		// B.13's lesson (the upgrade deadline closing the channel and breaking rollback) in a
-		// second place: the undo path must never share a deadline with the thing it undoes.
-		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-		defer rcancel()
-		if rerr := cfg.swapChain(rctx, g, previous, logf); rerr != nil {
-			// Both the install AND its revert failed: the node is left with a chain naming a
-			// service that did not come up. Say so plainly — this is the state that needs a human.
-			return failed(fmt.Sprintf("%v; AND the revert failed: %v", err, rerr))
-		}
-		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeRolledBack, Detail: err.Error()}
+		logf("service install %s failed its health gate (%v); reverting", m.Name, err)
+		return revert(err)
 	}
 	// Record the manifest NODE-LOCALLY as well as on the volume. Both copies are needed and they
 	// do different jobs: the volume's is the replicated identity (what the service IS), while
@@ -214,33 +251,153 @@ func (cfg Config) installedService(logf func(string, ...any)) (model.ServiceSpec
 	return spec, promoterUnits(rendered.Units), true
 }
 
-// swapChain rewrites the promoter start-list inside the M3.4 bracket.
-//
-// Adjust is reused rather than a new verb, but note it writes the .res file UNCONDITIONALLY — so
-// the full resource config must be passed, not just the reactor snippet, or the resource
-// definition is truncated. `drbdadm adjust` against an unchanged .res is a no-op, so passing it
-// costs nothing and omitting it would be catastrophic.
-func (cfg Config) swapChain(ctx context.Context, g serviceInstaller, chain []string, logf func(string, ...any)) error {
+// priorService reads the manifest currently on the volume and renders it — the rollback target for
+// an upgrade. Returns (nil, nil, "") for a fresh install, an idempotent re-install of the same
+// manifest, or a prior that no longer parses/renders (no usable rollback target → treated as
+// fresh; the gate still guards the new service, so the worst case is a rollback to empty rather
+// than to the broken new one, never to it). The raw bytes and subdirs come back too, because the
+// rollback re-provisions them as the volume's identity.
+func (cfg Config) priorService(ctx context.Context, g serviceInstaller, incoming []byte, logf func(string, ...any)) (*quadlet.Rendered, []string, string) {
+	raw, err := g.ServiceManifest(ctx)
+	if err != nil {
+		logf("service install: could not read the installed manifest (%v); treating as a fresh install", err)
+		return nil, nil, ""
+	}
+	if raw == "" || raw == string(incoming) {
+		return nil, nil, ""
+	}
+	pm, _, perr := manifest.Parse([]byte(raw))
+	if perr != nil {
+		logf("service install: installed manifest does not parse (%v); no rollback target", perr)
+		return nil, nil, ""
+	}
+	pr, rerr := quadlet.Render(pm)
+	if rerr != nil {
+		logf("service install: installed manifest does not render (%v); no rollback target", rerr)
+		return nil, nil, ""
+	}
+	return &pr, quadlet.Subdirs(pm), raw
+}
+
+// filesToRemove lists filenames in `have` that `want` does not also write. Used both ways: forward
+// (drop a renamed prior service's orphans) and on revert (drop the new service's orphans). A
+// same-name upgrade shares every filename, so the list is empty and the content is simply
+// overwritten.
+func filesToRemove(have, want map[string]string) []string {
+	var out []string
+	for name := range have {
+		if _, ok := want[name]; !ok {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// switchService rewrites the promoter start-list to `chain` inside the M3.4 bracket, quiescing the
+// service units first so the units drbd-reactor restarts on resume pick up the freshly rendered
+// /run content. On a fresh install the units are not running and the stop is a harmless no-op; on
+// an upgrade (same service name ⇒ same unit names) it is what makes the new version actually take
+// effect, since systemd does not restart an already-active unit on daemon-reload alone.
+func (cfg Config) switchService(ctx context.Context, g serviceInstaller, chain, serviceUnits []string, logf func(string, ...any)) error {
 	if err := g.ReactorPause(ctx, cfg.ReactorSnippet); err != nil {
 		return fmt.Errorf("pause promoter: %w", err)
 	}
+	cfg.quiesce(ctx, g, serviceUnits, logf)
+	if err := cfg.adjustChain(ctx, g, chain); err != nil {
+		// Resume regardless: a paused promoter is a node that will not fail over, worse than a
+		// failed rewrite.
+		if rerr := g.ReactorResume(ctx, cfg.ReactorSnippet); rerr != nil {
+			logf("service install: promoter left PAUSED after a failed rewrite: %v", rerr)
+		}
+		return err
+	}
+	if err := g.ReactorResume(ctx, cfg.ReactorSnippet); err != nil {
+		return fmt.Errorf("resume promoter: %w", err)
+	}
+	return nil
+}
+
+// quiesce stops the service units, members before their pod (reverse order), best-effort — a unit
+// that is not running is not a failure worth aborting for. Called with the promoter PAUSED, so the
+// stop is not read as a fault and the units stay down until the deliberate resume.
+func (cfg Config) quiesce(ctx context.Context, g serviceInstaller, serviceUnits []string, logf func(string, ...any)) {
+	for i := len(serviceUnits) - 1; i >= 0; i-- {
+		if err := g.PayloadStop(ctx, serviceUnits[i]); err != nil {
+			logf("service switch: stop %s: %v (continuing)", serviceUnits[i], err)
+		}
+	}
+}
+
+// adjustChain writes the reactor start-list. Adjust writes the .res file UNCONDITIONALLY, so the
+// full resource config must ride along or the definition is truncated; `drbdadm adjust` against an
+// unchanged .res is a no-op, so passing it costs nothing and omitting it would be catastrophic.
+func (cfg Config) adjustChain(ctx context.Context, g serviceInstaller, chain []string) error {
 	req := guestagent.ProvisionRequest{
 		Resource:      cfg.Resource.Name,
 		ResConfig:     cfg.Resource.Config(),
 		ReactorConfig: drbd.ReactorConfig(cfg.Resource.Name, chain),
 	}
 	if err := g.Adjust(ctx, req); err != nil {
-		// Resume regardless: leaving the promoter down is worse than a failed rewrite, because a
-		// paused promoter is a node that will not fail over.
-		if rerr := g.ReactorResume(ctx, cfg.ReactorSnippet); rerr != nil {
-			logf("service install: promoter left PAUSED after a failed rewrite: %v", rerr)
-		}
 		return fmt.Errorf("rewrite promoter chain: %w", err)
 	}
-	if err := g.ReactorResume(ctx, cfg.ReactorSnippet); err != nil {
-		return fmt.Errorf("resume promoter: %w", err)
-	}
 	return nil
+}
+
+// revert returns the node to the service it ran before this install — the prior manifest and its
+// data (an upgrade), or the empty zero-service chain (a fresh install) — and reports the terminal
+// outcome. It runs on a DETACHED, freshly-budgeted context (revertBudget): the most likely trigger
+// is the health gate's deadline expiring, and a revert inheriting that dead deadline could restore
+// nothing (B.13).
+//
+// The whole rollback runs under ONE pause so the promoter cannot restart the broken service between
+// steps: stop the broken units → restore the data → put the prior units + manifest back → point the
+// chain at the prior → resume, which starts the prior service fresh. Data is restored BEFORE code,
+// the order the guest manager's rollback uses (§7.4) — and if the data cannot be rolled back the
+// promoter is deliberately left PAUSED rather than resumed onto poisoned data.
+func (cfg Config) revert(ctx context.Context, g serviceInstaller, d api.Directive, dataDir string, next quadlet.Rendered, prior *quadlet.Rendered, priorSubdirs []string, priorRaw, snap string, previous []string, logf func(string, ...any), cause error) api.DirectiveOutcome {
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), revertBudget)
+	defer rcancel()
+
+	bothFailed := func(what string, err error) api.DirectiveOutcome {
+		// The install AND its revert failed — the node needs a human. Name the exact failed step.
+		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed,
+			Detail: fmt.Sprintf("%v; AND the revert failed to %s: %v", cause, what, err)}
+	}
+
+	if err := g.ReactorPause(rctx, cfg.ReactorSnippet); err != nil {
+		return bothFailed("pause the promoter", err)
+	}
+	// Stop the just-installed units: releases the data subvolume's bind (restore needs it) and lets
+	// the prior units start fresh on resume.
+	cfg.quiesce(rctx, g, next.Units, logf)
+
+	if snap != "" {
+		if err := g.Restore(rctx, dataDir, snap); err != nil {
+			// Data could not be rolled back. Do NOT resume onto the prior units — they would run on
+			// the poisoned data. Leave the promoter paused for a human: a node that will not fail
+			// over is recoverable, silent data corruption is not.
+			return bothFailed("restore the data subvolume (promoter left PAUSED)", err)
+		}
+	}
+	if prior != nil {
+		if err := g.ServiceRender(rctx, prior.Files, filesToRemove(next.Files, prior.Files)); err != nil {
+			return bothFailed("re-render the prior units", err)
+		}
+		if err := g.ServiceProvision(rctx, dataDir, priorSubdirs, priorRaw); err != nil {
+			return bothFailed("re-record the prior manifest", err)
+		}
+	}
+	if err := cfg.adjustChain(rctx, g, previous); err != nil {
+		if rerr := g.ReactorResume(rctx, cfg.ReactorSnippet); rerr != nil {
+			logf("service install: promoter left PAUSED after a failed revert rewrite: %v", rerr)
+		}
+		return bothFailed("rewrite the promoter chain", err)
+	}
+	if err := g.ReactorResume(rctx, cfg.ReactorSnippet); err != nil {
+		return bothFailed("resume the promoter", err)
+	}
+	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeRolledBack, Detail: cause.Error()}
 }
 
 // awaitHealthy polls the front door until the node reports healthy. The probe is the same one the

@@ -23,16 +23,19 @@ import (
 // fakeInstaller records the ORDER of everything the install does — the bracket's correctness is
 // an ordering property, so order is what the tests assert.
 type fakeInstaller struct {
-	steps    []string
-	primary  bool
-	active   bool
-	healthy  bool
-	chains   [][]string
-	renderEr error
-	provEr   error
-	adjustEr error
-	resumeEr error
-	warmEr   error
+	steps     []string
+	primary   bool
+	active    bool
+	healthy   bool
+	chains    [][]string
+	prior     string // the manifest already on the volume; "" = fresh install
+	manifests []string
+	renderEr  error
+	provEr    error
+	adjustEr  error
+	resumeEr  error
+	warmEr    error
+	restoreEr error
 }
 
 func (f *fakeInstaller) Status(context.Context, string) (model.QuorumState, error) {
@@ -43,11 +46,27 @@ func (f *fakeInstaller) ServiceRender(context.Context, map[string]string, []stri
 	f.steps = append(f.steps, "render")
 	return f.renderEr
 }
-func (f *fakeInstaller) ServiceProvision(context.Context, string, []string, string) error {
+func (f *fakeInstaller) ServiceProvision(_ context.Context, _ string, _ []string, manifest string) error {
 	f.steps = append(f.steps, "provision")
+	f.manifests = append(f.manifests, manifest) // records what identity the volume ends up holding
 	return f.provEr
 }
-func (f *fakeInstaller) ServiceManifest(context.Context) (string, error) { return "", nil }
+func (f *fakeInstaller) ServiceManifest(context.Context) (string, error) {
+	f.steps = append(f.steps, "manifest?")
+	return f.prior, nil
+}
+func (f *fakeInstaller) PayloadStop(_ context.Context, unit string) error {
+	f.steps = append(f.steps, "stop:"+unit)
+	return nil
+}
+func (f *fakeInstaller) Snapshot(_ context.Context, _, dest string) error {
+	f.steps = append(f.steps, "snapshot:"+dest)
+	return nil
+}
+func (f *fakeInstaller) Restore(_ context.Context, _, src string) error {
+	f.steps = append(f.steps, "restore:"+src)
+	return f.restoreEr
+}
 func (f *fakeInstaller) ReactorActive(context.Context) (bool, error) {
 	f.steps = append(f.steps, "active?")
 	return f.active, nil
@@ -156,7 +175,13 @@ func TestInstallOrdersTheBracket(t *testing.T) {
 	if o := install(catalogFor(t, testManifest()), f); o.State != api.OutcomeDone {
 		t.Fatalf("outcome = %+v, want done", o)
 	}
-	want := []string{"active?", "render", "warm:briard-home-assistant-ha-image.service", "status", "provision", "pause", "adjust", "resume", "health"}
+	// A fresh install: read the (empty) installed manifest, render+warm, provision, then the
+	// bracket — pause, quiesce the units (a no-op here, nothing is running), rewrite, resume, gate.
+	// No snapshot: nothing is installed yet, so there is no rollback point to take.
+	want := []string{
+		"active?", "manifest?", "render", "warm:briard-home-assistant-ha-image.service", "status", "provision",
+		"pause", "stop:briard-home-assistant-ha.service", "stop:briard-home-assistant-pod.service", "adjust", "resume", "health",
+	}
 	if strings.Join(f.steps, ",") != strings.Join(want, ",") {
 		t.Fatalf("steps = %v\nwant   %v", f.steps, want)
 	}
@@ -233,6 +258,82 @@ func TestInstallRevertsOnAFailedHealthGate(t *testing.T) {
 	}
 	if n := strings.Count(strings.Join(f.steps, ","), "resume"); n != 2 {
 		t.Fatalf("resumed %d times, want 2 — a paused promoter is a node that cannot fail over: %v", n, f.steps)
+	}
+}
+
+// priorManifest is the same service at an earlier version — a real UPGRADE target (same name ⇒
+// same unit names + DataRoot, different bytes so priorService treats it as a rollback point).
+func priorManifest(t *testing.T) string {
+	t.Helper()
+	m := testManifest()
+	m.Version = "2026.6.0"
+	body, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+// TestUpgradeRollsBackDataAndManifest is the (i) contract at the orchestration layer: a broken
+// UPGRADE must put back the prior service's DATA and IDENTITY, not merely take the new one out of
+// the chain. So the path snapshots before the switch, and on a tripped gate it restores the
+// subvolume and re-records the prior manifest — the service-level twin of M3.3's {code+data} OS
+// rollback. (The real btrfs/quadlet/front-door mechanics are the job of service-install-broken.nix;
+// this asserts the host drives them in the right order.)
+func TestUpgradeRollsBackDataAndManifest(t *testing.T) {
+	prior := priorManifest(t)
+	cfg := catalogFor(t, testManifest())
+	f := &fakeInstaller{primary: true, active: true, healthy: false, prior: prior}
+	o := func() api.DirectiveOutcome {
+		d := api.Directive{ID: "d1", Kind: api.DirectiveServiceInstall, Payload: "home-assistant"}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		return cfg.applyServiceInstall(ctx, f, d, func(string, ...any) {})
+	}()
+	if o.State != api.OutcomeRolledBack {
+		t.Fatalf("outcome = %+v, want rolled-back", o)
+	}
+	joined := strings.Join(f.steps, ",")
+	snap := "snapshot:" + "/var/lib/briard/.snapshots/home-assistant-preupgrade"
+	// The rollback point is taken BEFORE the volume is mutated (provision) and before the switch.
+	si, pi := strings.Index(joined, snap), strings.Index(joined, "provision")
+	if si < 0 || pi < 0 || si > pi {
+		t.Fatalf("snapshot must precede provision: %v", f.steps)
+	}
+	// The data is rolled back from that exact snapshot.
+	if !strings.Contains(joined, "restore:/var/lib/briard/.snapshots/home-assistant-preupgrade") {
+		t.Fatalf("a failed upgrade did not restore the data subvolume: %v", f.steps)
+	}
+	// The volume ends up holding the PRIOR manifest again — the identity is reverted, not just the
+	// chain. provision is called with the new manifest, then again with the prior on rollback.
+	if n := len(f.manifests); n < 2 || f.manifests[n-1] != prior {
+		t.Fatalf("volume manifest not reverted to the prior: got %v", f.manifests)
+	}
+	// The promoter is resumed on both brackets (switch + revert) — a paused promoter cannot fail over.
+	if n := strings.Count(joined, "resume"); n != 2 {
+		t.Fatalf("resumed %d times, want 2 (switch then revert): %v", n, f.steps)
+	}
+}
+
+// TestUpgradeLeavesPromoterPausedIfDataCannotRestore: if the data rollback itself fails, the revert
+// must NOT resume the promoter onto the prior units — they would run on the poisoned data. A node
+// that will not fail over is recoverable; silent data corruption is not. So it stops, reports both
+// failures, and leaves the bracket open for a human.
+func TestUpgradeLeavesPromoterPausedIfDataCannotRestore(t *testing.T) {
+	cfg := catalogFor(t, testManifest())
+	f := &fakeInstaller{primary: true, active: true, healthy: false, prior: priorManifest(t), restoreEr: errors.New("btrfs: cannot delete subvolume")}
+	o := func() api.DirectiveOutcome {
+		d := api.Directive{ID: "d1", Kind: api.DirectiveServiceInstall, Payload: "home-assistant"}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		return cfg.applyServiceInstall(ctx, f, d, func(string, ...any) {})
+	}()
+	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "restore the data subvolume") {
+		t.Fatalf("outcome = %+v, want a failure naming the data restore", o)
+	}
+	// Only the forward switch resumed; the revert deliberately did not — the promoter is left paused.
+	if n := strings.Count(strings.Join(f.steps, ","), "resume"); n != 1 {
+		t.Fatalf("resumed %d times, want 1 — revert must NOT resume onto un-restored data: %v", n, f.steps)
 	}
 }
 
