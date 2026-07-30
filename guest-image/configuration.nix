@@ -114,6 +114,30 @@ in
   config = {
     system.stateVersion = "26.05";
 
+    # V3.17(a) — binary-cache substituters, the way a new OS closure reaches a
+    # field guest. Nix takes a *list* and fetches each path from whoever serves
+    # it: stock nixpkgs (~99% of the closure) comes from the public CDN; only our
+    # overlaid paths (drbd/drbd-reactor/reverse-proxy/briard-agent) + this guest's
+    # own `toplevel` come from cache.briard.io — the closure-*diff* model, not a
+    # re-image (DESIGN §8.5). cache.briard.io is a trust root DISTINCT from the
+    # V3.4c release keyring: nix's own per-path narinfo signatures, verified by the
+    # baked public key below. The matching private key signs at release time via
+    # scripts/publish-cache.sh and lives in the release secret store (never here).
+    # Baked, not a knob (CONTRIBUTING.md: no new flags). The split holds because
+    # flake.nix pins the `nixos-26.05` channel branch (only Hydra-built revs, so
+    # the public cache has everything) and the DRBD kernel module is stock.
+    # NOTE: the public key below is a DEV cache key — regenerate the authoritative
+    # keypair in the release secret environment before the first production publish
+    # and replace this line with that pubkey (`publish-cache.sh keygen`).
+    # cache.nixos.org + its key are the stock NixOS defaults (these lists merge),
+    # so we add only our cache and its key — the guest ends up trusting both.
+    nix.settings = {
+      substituters = [ "https://cache.briard.io" ];
+      trusted-public-keys = [
+        "cache.briard.io-1:pn9KI620aTZsVv/aKL9V9/VJ6Q/VTK8afM/ALXCDSKE=" # DEV key (V3.17a)
+      ];
+    };
+
     # DRBD 9: the out-of-tree 9.2.16 module (the one with quorum — DESIGN §2/§8.2),
     # built against the default 6.18 LTS kernel and loaded at boot. /proc/drbd then
     # reports a 9.x module.
