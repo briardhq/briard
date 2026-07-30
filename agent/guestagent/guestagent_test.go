@@ -756,6 +756,59 @@ func TestSystemPathReadsCurrentSystem(t *testing.T) {
 	}
 }
 
+// V3.17b: os.stage realises the closure into the store. In production it passes no
+// substituter options at all -- the guest uses the caches baked into its image
+// (cache.nixos.org + cache.briard.io), so an --option here would mean the host had
+// silently taken over a decision that belongs to the image.
+func TestStageRealisesClosureFromBakedCaches(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	closure := "/nix/store/abc123-nixos-system-guest-26.05"
+	if err := g.Stage(context.Background(), closure, StageSource{}); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"nix-store", "--realise", closure}}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v (no --option: the image's own substituters)", f.runs, want)
+	}
+}
+
+// A StageSource overrides both the cache and the key it must be signed by, for that one
+// call. The key travels with the URL deliberately: pointing a guest at a cache without
+// saying whose signature to accept would either fail (the baked keys don't cover it) or
+// tempt someone to relax require-sigs, which is the one thing this must never do.
+func TestStageFromOverridesCacheAndKey(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	closure := "/nix/store/abc123-nixos-system-guest-26.05"
+	src := StageSource{URL: "http://192.168.1.1:8080", Key: "briard-test-1:AAAA="}
+	if err := g.Stage(context.Background(), closure, src); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{
+		"nix-store", "--realise", closure,
+		"--option", "substituters", src.URL,
+		"--option", "trusted-public-keys", src.Key,
+	}}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
+// An empty closure is refused before anything runs: `nix-store --realise` with no path
+// exits 0 having done nothing, so without this guard a caller that lost its target would
+// see a successful stage and go on to switch to "".
+func TestStageRefusesEmptyClosure(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.Stage(context.Background(), "", StageSource{}); err == nil {
+		t.Fatal("staging an empty closure must fail")
+	}
+	if len(f.runs) != 0 {
+		t.Errorf("ran %v, want nothing", f.runs)
+	}
+}
+
 func TestSwitchSetsProfileAndActivates(t *testing.T) {
 	f := &fakeExec{}
 	g := dial(t, f)

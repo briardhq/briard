@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"briard.io/agent/guest"
+	"briard.io/agent/guestagent"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 	"briard.io/shared/notify"
@@ -69,8 +70,9 @@ func (cr *certRequester) keyFor(name string) string {
 type upgrader interface {
 	UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error)
 	Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error)
-	Converge(ctx context.Context, spec model.ServiceSpec, target string) error // V2.0c: host-driven failover code↔data converge
-	WriteCert(ctx context.Context, cert, key string) error                     // V1.6b: apply a renewed cert to the vol
+	Stage(ctx context.Context, closure string, src guestagent.StageSource) error // V3.17b: pull the closure in BEFORE anything switches to it
+	Converge(ctx context.Context, spec model.ServiceSpec, target string) error   // V2.0c: host-driven failover code↔data converge
+	WriteCert(ctx context.Context, cert, key string) error                       // V1.6b: apply a renewed cert to the vol
 }
 
 // selfUpdater is the slice of the V3.4c host-agent self-update the agent-update directive drives
@@ -136,9 +138,22 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			return failed("no target/upgrader on this node")
 		}
 		// The whole-OS switch is heavier than a payload re-pin (activation, service
-		// restarts), so give it a longer bound.
+		// restarts), so give it a longer bound. The same bound covers staging, which is
+		// the one part that goes to the network (tens of MB, V3.17a).
 		uctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 		defer cancel()
+		// Pull the closure in first (V3.17b). This is deliberately OUTSIDE the upgrade:
+		// a stage failure means the bytes never arrived, so nothing was quiesced,
+		// snapshotted or switched — the node keeps running what it ran, and the directive
+		// reports failed rather than rolled-back. Folding the fetch into Upgrade would
+		// dress a download error up as a failed upgrade and put a healthy node through a
+		// rollback it never needed.
+		logf("directive kind=upgrade-system: staging %s", d.Payload)
+		if err := up.Stage(uctx, d.Payload, guestagent.StageSource{}); err != nil {
+			logf("directive upgrade-system: staging failed, not switching (node unchanged): %v", err)
+			escalate(ctx, n, spec.Name, "OS stage", d.Payload, err)
+			return failed(err.Error())
+		}
 		logf("directive kind=upgrade-system: switch to %s", d.Payload)
 		if _, err := up.Upgrade(uctx, spec, d.Payload); err != nil {
 			logf("directive upgrade-system failed (rolled back): %v", err)

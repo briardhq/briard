@@ -76,6 +76,7 @@ const (
 	verbDataRestore   = "data.restore"   // replace the live subvolume with a snapshot
 	verbDataGC        = "data.gc"        // prune old pre-upgrade snapshots (retention, V1.2b)
 	verbOSSystem      = "os.system"      // readlink -f /run/current-system -> closure store path
+	verbOSStage       = "os.stage"       // nix-store --realise: pull a closure INTO the store (V3.17b)
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
 	verbOSPin         = "os.pin"         // pin the system closure the data expects (§7.7, whole-OS)
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
@@ -160,7 +161,7 @@ var guestCapabilities = []string{
 	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadHealth, verbPayloadSince, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
 	verbServiceRender, verbServiceProvision, verbServiceManifest, verbReactorActive,
-	verbOSSystem, verbOSSwitch, verbOSPin, verbOSReqSystem,
+	verbOSSystem, verbOSStage, verbOSSwitch, verbOSPin, verbOSReqSystem,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
 	verbResources,
@@ -226,6 +227,36 @@ type snapshotRequest struct {
 // systemRequest names a closure store path to switch the system to (os.switch).
 type systemRequest struct {
 	Path string `json:"path"`
+}
+
+// stageRequest names a closure to realise INTO the guest store (os.stage), and
+// optionally the one binary cache to realise it from.
+//
+// From/FromKey are empty in production: the guest substitutes from the caches baked
+// into its image (cache.nixos.org + cache.briard.io, guest-image/configuration.nix),
+// which is the whole point of V3.17(a). When set, they OVERRIDE that list for this one
+// call — fetch only from From, and accept only narinfos signed by FromKey.
+//
+// Letting the host name the source grants it no authority it lacks: it already dictates
+// WHICH closure the guest activates (os.switch, Principle 8 — the host owns every
+// generation switch), so naming WHERE the bytes come from and WHOSE signature to accept
+// cannot widen that. What it must never do is *weaken* the check, so `require-sigs` is
+// never relaxed — an override swaps the trusted key, it does not remove the gate. The
+// nixosTest harness uses this to point a guest at a cache served inside the test
+// (V3.17b), and the deferred flock peer-cache (A′, DESIGN §7.6 "substitute from the
+// peer's binary cache") is the same shape.
+type stageRequest struct {
+	Path    string `json:"path"`
+	From    string `json:"from,omitempty"`
+	FromKey string `json:"from_key,omitempty"`
+}
+
+// StageSource overrides where one Stage call fetches from: a binary cache URL and the
+// public key its narinfos must carry. The zero value means "use the guest's baked
+// caches", which is production. See stageRequest for why the host may name this.
+type StageSource struct {
+	URL string
+	Key string
 }
 
 // payloadPinRequest names the payload OCI image ref to pin (payload.pin).
@@ -644,6 +675,34 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			return strings.TrimSpace(string(out)), nil
+		case verbOSStage:
+			var req stageRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			if req.Path == "" {
+				return nil, fmt.Errorf("os.stage: empty system closure")
+			}
+			// The delivery half of §8.5, and the only verb that pulls bytes: realise the
+			// closure into the local store, substituting whatever is missing. Everything
+			// downstream (os.pin's staged check, os.switch, a promoting peer's converge)
+			// assumes the closure is ALREADY local -- the failover path must never fetch
+			// (§7.7) -- so this is what makes that assumption true ahead of time.
+			//
+			// Idempotent: a closure already present realises to a no-op, so re-staging the
+			// running system costs nothing and a retry after a partial fetch resumes.
+			args := []string{"--realise", req.Path}
+			if req.From != "" {
+				// Override, not extend: fetch ONLY from the named cache. Extending would
+				// leave the baked caches in the list, and in a hermetic test they are
+				// unreachable -- so nix would stall on them before trying the one cache
+				// that actually has the closure.
+				args = append(args, "--option", "substituters", req.From)
+				if req.FromKey != "" {
+					args = append(args, "--option", "trusted-public-keys", req.FromKey)
+				}
+			}
+			return nil, run("nix-store", args...)
 		case verbOSSwitch:
 			req, err := systemReq(payload)
 			if err != nil {
@@ -651,7 +710,8 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			// Point the profile at the closure (a new generation -- a roll-forward even
 			// when reverting, §7.4) then activate it. Closure must already be in the
-			// store (built/substituted from the binary cache -- §8.5).
+			// store -- os.stage put it there (V3.17b); before that verb existed the only
+			// way in was baking it at image-build time (§8.5).
 			if err := run("nix-env", "-p", systemProfile, "--set", req.Path); err != nil {
 				return nil, err
 			}
@@ -1448,9 +1508,21 @@ func (g *Client) SystemPath(ctx context.Context) (string, error) {
 	return path, err
 }
 
+// Stage realises closure into the guest's nix store, substituting whatever is missing --
+// the delivery half of §8.5 (V3.17b), and the ONLY call that pulls bytes. Everything after
+// it (SystemPin's staged check, Switch, a promoting peer's converge) requires the closure
+// to be local already, because the failover path must never fetch (§7.7).
+//
+// src is the zero StageSource in production, where the guest uses the caches baked into
+// its image; a caller sets it to override that for one call (see StageSource).
+func (g *Client) Stage(ctx context.Context, closure string, src StageSource) error {
+	return g.c.call(ctx, verbOSStage, stageRequest{Path: closure, From: src.URL, FromKey: src.Key}, nil)
+}
+
 // Switch points the system profile at closure (a store path) and activates it -- the
 // whole-VM code half of an upgrade/rollback (§7.4). Reverting is the same call with an
-// earlier closure (a roll-forward). The closure must already be in the store.
+// earlier closure (a roll-forward). The closure must already be in the store -- Stage
+// is what puts it there.
 func (g *Client) Switch(ctx context.Context, closure string) error {
 	return g.c.call(ctx, verbOSSwitch, systemRequest{Path: closure}, nil)
 }

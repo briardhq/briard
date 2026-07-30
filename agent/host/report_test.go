@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"briard.io/agent/guest"
+	"briard.io/agent/guestagent"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 	"briard.io/shared/notify"
@@ -25,6 +26,9 @@ type fakeUpgrader struct {
 	called         bool
 	sysCalled      bool
 	convCalled     bool
+	staged         string                 // Stage's closure (V3.17b)
+	stagedFrom     guestagent.StageSource // zero in production
+	stageErr       error                  // when set, staging fails and nothing may switch
 }
 
 func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error) {
@@ -35,6 +39,11 @@ func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec,
 func (f *fakeUpgrader) Upgrade(_ context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error) {
 	f.sysCalled, f.spec, f.target = true, spec, target
 	return guest.SnapshotRef{}, f.err
+}
+
+func (f *fakeUpgrader) Stage(_ context.Context, closure string, src guestagent.StageSource) error {
+	f.staged, f.stagedFrom = closure, src
+	return f.stageErr
 }
 
 func (f *fakeUpgrader) Converge(_ context.Context, spec model.ServiceSpec, target string) error {
@@ -116,6 +125,42 @@ func TestApplyDirectiveUpgradeSystem(t *testing.T) {
 	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", nil, nil, nil, func(string, ...any) {})
 	if !up.sysCalled || up.target != "/nix/store/abc-nixos-system" || up.called {
 		t.Errorf("Upgrade call = %+v, want the OS switch to the target closure (not UpgradePayload)", up)
+	}
+}
+
+// V3.17b: the OS switch stages the closure first, and stages the SAME closure it is about
+// to switch to. Production passes no source, so the guest uses the caches baked into its
+// image — a non-zero StageSource here would mean a test-shaped override leaked into the
+// product path.
+func TestApplyDirectiveUpgradeSystemStagesFirst(t *testing.T) {
+	up := &fakeUpgrader{}
+	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/var/lib/briard/dummy"}
+	const target = "/nix/store/abc-nixos-system"
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: target}, up, spec, "img:v0", nil, nil, nil, func(string, ...any) {})
+	if up.staged != target {
+		t.Errorf("staged %q, want the switch target %q", up.staged, target)
+	}
+	if (up.stagedFrom != guestagent.StageSource{}) {
+		t.Errorf("staged from %+v, want the zero source (the guest's own baked caches)", up.stagedFrom)
+	}
+}
+
+// V3.17b: if the bytes never arrive, nothing switches. The node is left exactly as it was
+// -- so this reports FAILED, not rolled-back: no snapshot was taken and no generation was
+// touched, and calling it a rollback would claim a recovery that never ran.
+func TestApplyDirectiveUpgradeSystemStageFailureDoesNotSwitch(t *testing.T) {
+	up := &fakeUpgrader{stageErr: fmt.Errorf("substituter unreachable")}
+	fn := &fakeNotifier{}
+	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/d"}
+	o := applyDirective(context.Background(), api.Directive{ID: "9", Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", fn, nil, nil, func(string, ...any) {})
+	if up.sysCalled {
+		t.Error("switched despite a failed stage — the closure is not in the store")
+	}
+	if o.State != api.OutcomeFailed {
+		t.Errorf("outcome = %+v, want failed (nothing was touched, so it is not a rollback)", o)
+	}
+	if len(fn.alerts) != 1 {
+		t.Errorf("a failed stage must escalate once, got %+v", fn.alerts)
 	}
 }
 

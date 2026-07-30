@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"briard.io/agent/guestagent"
 	"briard.io/shared/model"
 )
 
@@ -29,6 +30,9 @@ type fakeControl struct {
 	startErr                error    // PayloadStart returns this (to trigger a rollback)
 	restoreHangs            bool     // Restore blocks until ctx expires (a wedged guest, B.9)
 	syspins                 []string // closures passed to SystemPin, in order
+	staged                  []string // closures passed to Stage, in order (V3.17b)
+	stagedFrom              []guestagent.StageSource
+	stageErr                error
 	certs                   []string // cert|key pairs passed to WriteCert, in order
 	gcDir, gcPrefix         string
 	gcKeep                  int
@@ -62,6 +66,12 @@ func (f *fakeControl) PayloadHealth(context.Context, string) (bool, error) {
 	return f.health, nil
 }
 func (f *fakeControl) SystemPath(context.Context) (string, error) { return f.system, nil }
+func (f *fakeControl) Stage(_ context.Context, closure string, src guestagent.StageSource) error {
+	f.staged = append(f.staged, closure)
+	f.stagedFrom = append(f.stagedFrom, src)
+	f.ops = append(f.ops, "stage")
+	return f.stageErr
+}
 func (f *fakeControl) Switch(_ context.Context, closure string) error {
 	f.switches = append(f.switches, closure)
 	f.ops = append(f.ops, "switch")

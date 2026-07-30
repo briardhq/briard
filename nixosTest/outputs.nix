@@ -114,6 +114,31 @@ let
   };
   convergeSystem = import ./converge-system.nix { inherit pkgs netWrap; guestDisk = dummyGuestDisk; driver = driverPkg; };
 
+  # V3.17b: the closure a guest must FETCH. It is the SAME guest the test boots
+  # (dummyGuestDisk — the nested harness needs the fixture, since the driver's promoter
+  # unit list names the payload) plus one marker file, so the delta is a handful of paths:
+  # the shape of a real incremental release rather than a whole second system.
+  #
+  # Its marker deliberately differs from dummyGuestDisk's own `.v1System` ("v1"), because
+  # THAT one is baked into the disk — staging it would be satisfied from the local store
+  # and prove nothing. This one is baked nowhere, which is the entire point.
+  #
+  # Taking `.v1System` off a disk-image import builds only that toplevel, never the qcow2:
+  # the variant's `image` attr is simply not forced, so this costs no second disk build.
+  stagedSystem =
+    (import ../guest-image/disk-image.nix {
+      inherit nixpkgs pkgs overlay;
+      payloadModule = ./dummy-payload.nix;
+      stageSystemModule = {
+        environment.etc."briard-staged".text = "V3.17b";
+      };
+    }).v1System;
+  osStage = import ./os-stage.nix {
+    inherit pkgs netWrap stagedSystem;
+    guestDisk = dummyGuestDisk;
+    driver = driverPkg;
+  };
+
   # B.30: the maintenance-mode contract suite. Same nested-guest harness (PAUSE_ONLY driver
   # hook) as the reactor-pause-deadlock gate, but asserts the FULL pause/poke/resume contract
   # (non-destructive, promoter-inert-while-paused, clean resume) -- promoted to the nightly.
@@ -231,6 +256,7 @@ in
       agent-deadman = agentDeadman; # V3.4d: a lone node holds (never self-outages) when its agent dies
       managed-upgrade = managedUpgrade;
       converge-system = convergeSystem;
+      os-stage = osStage; # V3.17b: a closure the guest does NOT have, fetched over a cache
       maintenance-contract = maintenanceContract;
     };
 

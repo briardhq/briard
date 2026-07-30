@@ -136,7 +136,64 @@ func main() {
 		runConverge(ctx, g, target)
 	}
 
+	// V3.17b: if handed a target the guest does NOT hold, pull it in over a binary cache
+	// and switch to it -- the delivery half §8.5 always assumed and never had.
+	if target := os.Getenv("STAGE_SYSTEM"); target != "" {
+		runStage(ctx, g, target, guestagent.StageSource{
+			URL: os.Getenv("STAGE_FROM"),
+			Key: os.Getenv("STAGE_FROM_KEY"),
+		})
+	}
+
 	<-ctx.Done() // hold the guest alive until signalled
+}
+
+// runStage exercises V3.17(b) against a real guest: a closure that is NOT on the guest's
+// disk is fetched from a binary cache and switched to.
+//
+// The precondition is the whole point, so it is PROVEN rather than assumed, using a guard
+// that already exists: os.pin refuses a closure that is not in the store. So pin-before =
+// must fail (the guest really lacks it -> the fetch is real), pin-after = must succeed (the
+// bytes really landed). Without that first failing pin this test would pass just as well
+// against a disk that had the closure baked all along -- which is exactly the state V3.17
+// exists to end.
+func runStage(ctx context.Context, g *guestagent.Client, target string, src guestagent.StageSource) {
+	call := func(d time.Duration, f func(context.Context) error) error {
+		c, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		return f(c)
+	}
+	cur, err := g.SystemPath(ctx)
+	if err != nil {
+		log.Fatalf("SystemPath: %v", err)
+	}
+	if cur == target {
+		log.Fatalf("already running %s -- staging it would prove nothing", target)
+	}
+	// Precondition: the guest does not have it. os.pin is the existing "is it staged?"
+	// oracle, so a SUCCESS here means the closure was already present and the test is void.
+	if err := call(30*time.Second, func(c context.Context) error { return g.SystemPin(c, target) }); err == nil {
+		log.Fatalf("os.pin accepted %s BEFORE staging -- the closure was already on the disk, so this test proves nothing", target)
+	}
+	// The fetch. Generous bound: this is the one call that goes to the network.
+	if err := call(10*time.Minute, func(c context.Context) error { return g.Stage(c, target, src) }); err != nil {
+		log.Fatalf("stage %s from %q: %v", target, src.URL, err)
+	}
+	// It landed: the same guard that refused now accepts.
+	if err := call(30*time.Second, func(c context.Context) error { return g.SystemPin(c, target) }); err != nil {
+		log.Fatalf("os.pin still refuses %s after staging -- the closure did not land: %v", target, err)
+	}
+	fmt.Println("STAGED")
+
+	// And it is usable: activate it and prove the guest now runs it.
+	if err := call(5*time.Minute, func(c context.Context) error { return g.Switch(c, target) }); err != nil {
+		log.Fatalf("switch to staged %s: %v", target, err)
+	}
+	var sys string
+	if err := call(30*time.Second, func(c context.Context) (err error) { sys, err = g.SystemPath(c); return }); err != nil || sys != target {
+		log.Fatalf("post-switch SystemPath = %q, err=%v; want %s", sys, err, target)
+	}
+	fmt.Printf("STAGED_SYSTEM system=%s\n", sys)
 }
 
 // runConverge exercises the V2.0c host-driven converge-and-serve path against a real

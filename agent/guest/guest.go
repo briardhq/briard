@@ -100,6 +100,7 @@ type control interface {
 	Restore(ctx context.Context, dataDir, src string) error
 	GCSnapshots(ctx context.Context, dir, prefix string, keep int) error
 	SystemPath(ctx context.Context) (string, error)
+	Stage(ctx context.Context, closure string, src guestagent.StageSource) error
 	Switch(ctx context.Context, closure string) error
 	SystemPin(ctx context.Context, closure string) error
 	PayloadPin(ctx context.Context, ref string) error
@@ -223,6 +224,19 @@ func (m *Manager) WriteCert(ctx context.Context, cert, key string) error {
 
 func (m *Manager) Switch(ctx context.Context, closure string) error {
 	return m.ctl.Switch(ctx, closure)
+}
+
+// Stage pulls closure into the guest's store before anything needs it there (V3.17b,
+// DESIGN §8.5). It is separate from Switch — rather than folded into it — because the two
+// have opposite network contracts: staging is the one step that may fetch, and switching
+// (like rollback, and like a promoting peer's converge) must work with no network at all.
+// Keeping them apart is what lets every node hold the code warm and a failover stay local.
+//
+// src is the zero StageSource in production. Errors are the caller's to interpret: the
+// upgrade path treats a stage failure as "do not proceed", which leaves the node running
+// what it ran before — a refusal, not a rollback, since nothing was touched yet.
+func (m *Manager) Stage(ctx context.Context, closure string, src guestagent.StageSource) error {
+	return m.ctl.Stage(ctx, closure, src)
 }
 
 // probeReady reports whether the payload's health endpoint answers 200. It prefers the in-guest
