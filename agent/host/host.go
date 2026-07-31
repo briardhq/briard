@@ -199,124 +199,18 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		logf("installed service %q restored from cache; promoter chain %v", spec.Name, chain)
 		cfg.Service, cfg.Promoter = spec, chain
 	}
-	qspec := platform.QEMUSpec{
-		Binary:      cfg.QEMUBinary,
-		DataDir:     cfg.QEMUDataDir,
-		Accel:       cfg.Accel,
-		MemoryMB:    cfg.MemoryMB,
-		Cores:       cfg.Cores,
-		DiskImage:   cfg.GuestDisk,
-		DataDisk:    cfg.DataDisk,
-		ControlSock: cfg.ControlSock,
-		QMPSock:     cfg.QMPSock,
-		ServiceTap:  cfg.ServiceTap,
-		ServiceMAC:  deriveMAC(cfg.Node, "svc"),
-		SystemTap:   cfg.SystemTap,
-		SystemMAC:   deriveMAC(cfg.Node, "sys"),
-		WitnessTap:  cfg.WitnessTap,
-		WitnessMAC:  deriveMAC(cfg.Node, "wit"),
-		NetMode:     cfg.NetMode,
-		NetWrapBin:  cfg.NetWrapBin,
-		SerialLog:   cfg.SerialLog,
-	}
-	// Launch the guest as a transient systemd service, or RE-ADOPT one already
-	// running (DESIGN §8.8). The guest's lifecycle is decoupled from the agent's, so a
-	// `systemctl restart briard-agent` (e.g. an agent self-update, V3.4) leaves qemu
-	// serving; the restarted agent finds it active and re-adopts over the persisted
-	// control socket instead of booting a second VM. Bring-up below is idempotent
-	// (B.22b), so re-driving it on an adopted, already-converged guest is a no-op.
-	var g *platform.Guest
-	adopted := platform.Running(ctx, qspec)
-	if adopted {
-		logf("re-adopting running guest (%s)", platform.GuestUnit)
-		g = platform.Adopt(qspec)
-	} else {
-		var err error
-		if g, err = platform.Launch(ctx, qspec); err != nil {
-			return fmt.Errorf("host: launch guest: %w", err)
+	g, client, err := cfg.bringUp(ctx, cfg.guestSpec(), logf)
+	if err != nil {
+		if errors.Is(err, errNoChannel) {
+			return nil // never heard from the guest before the budget ran out -> clean shutdown
 		}
+		return err
 	}
+	defer client.Close()
 	// NOTE: no `defer g.Stop()` — an agent shutdown/restart must be transparent to the
 	// guest (DESIGN §8.8). g.Stop() is the explicit §2 self-fence VM-destroy backstop,
 	// invoked only on a wedged guest (the B.22b host-side reboot ladder), never here.
 	_ = g
-
-	spec := guestagent.BringUpSpec{
-		Resource:  cfg.Resource,
-		Diskless:  cfg.Diskless,
-		FreshInit: cfg.FreshInit, // exactly one node seeds; the rest sync from it (V1.1a)
-		Promoter:  cfg.Promoter,
-	}
-	// Bound the whole launch -> converge phase, including the wait for qemu to bind the control
-	// socket below.
-	bringup, cancel := context.WithTimeout(ctx, cfg.BringUpBudget)
-	// Wait for qemu to bind the control socket instead of exiting on the first "connection
-	// refused" (B.22b): on a container restart qemu may not have bound it yet when the host
-	// agent starts, and exiting crash-loops the agent -- systemd restarts it, the guest-disk
-	// reformat (briard-fleet-pre) re-runs, and the guest never boots, so the node stays down.
-	// The mid-run channel is already this resilient (B.22a); the initial connection must be too.
-	// Establish the control channel. On a fresh launch, wait patiently for qemu to bind the
-	// socket rather than exiting on the first "connection refused" (B.22b): exiting crash-loops
-	// the agent and the guest never boots. On a RE-ADOPT (V3.4a), the prior host's disconnect
-	// bounced the in-guest agent (it serves one connection then exits, systemd restarts it), so
-	// the handshake must RETRY with a bounded per-attempt deadline until the guest re-serves —
-	// a single blocking handshake would eat the whole bring-up budget. reconnect() is exactly
-	// that retry loop (B.22a); use it for adopt, and the patient one-shot dial for fresh launch.
-	var client *guestagent.Client
-	var err error
-	if adopted {
-		if client, err = reconnect(bringup, cfg.ControlSock, logf); err != nil {
-			cancel()
-			return nil // ctx cancelled while reconnecting -> clean shutdown
-		}
-	} else {
-		conn, derr := dialControl(bringup, cfg.ControlSock)
-		if derr != nil {
-			cancel()
-			return nil // ctx ended while waiting for the socket -> clean shutdown
-		}
-		client = guestagent.NewClient(conn)
-		// Handshake first (B.8): learn the guest's protocol version + capabilities and refuse
-		// a guest this host can't drive, before sending any real verb -- a skewed guest (e.g.
-		// a survivor on a newer OS generation after a rolling update) is a safe deferral, not
-		// silent misbehaviour.
-		hello, herr := client.Handshake(bringup)
-		if herr != nil {
-			err = herr
-		} else {
-			logf("guest protocol v%d, %d capabilities", hello.Version, len(hello.Capabilities))
-		}
-	}
-	defer client.Close()
-	if err == nil {
-		// Rename the guest to this node first: DRBD matches the running hostname against
-		// the `on <name>` stanzas, so create-md fails until the (baked "guest") image is
-		// renamed to cfg.Node. Then address the system/DRBD NIC (if any) -- DRBD
-		// binds/connects on it, so it must be up before drbd@<res>.target starts.
-		err = client.SetHostname(bringup, cfg.Node)
-	}
-	// Configure the guest's NICs when either a DRBD NIC is given (multi-node / a paired anchor --
-	// address it so DRBD binds/connects there) OR a VIP device is (the unified layout puts the VIP
-	// on eth2 even single-node, since eth1 is the idle DRBD NIC held ready for pairing -- then
-	// ConfigureNet just records VIP_DEV and skips addressing).
-	if err == nil && (cfg.SystemDev != "" || cfg.VIPDev != "") {
-		err = client.ConfigureNet(bringup, cfg.SystemDev, cfg.SystemCIDR, cfg.VIPDev)
-	}
-	if err == nil {
-		err = client.BringUp(bringup, spec)
-	}
-	if err == nil && len(spec.Promoter) > 0 {
-		// A data node converges when quorate: drbd-reactor then promotes exactly one
-		// of them to Primary (VIP + payload), the rest settle Secondary. Gating on
-		// quorate (not Primary) is what lets a multi-node cluster's secondaries
-		// converge instead of hanging. A witness has no promoter -- it just comes up.
-		err = client.WaitQuorate(bringup, cfg.Resource.Name, guestagent.DefaultPollInterval)
-	}
-	cancel()
-	if err != nil {
-		return fmt.Errorf("host: bring-up: %w", err)
-	}
-	logf("CONVERGED node=%s role=%s", cfg.Node, cfg.Role)
 
 	// Remote reach (V1.5): bring the overlay up after convergence. It's off the
 	// failover-critical path, so a failure warns but never fails bring-up -- LAN
@@ -410,6 +304,148 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 			mgr = guest.NewManager(client, guestCfg) // rebind to the fresh connection
 		}
 	}
+}
+
+// guestSpec describes this node's guest VM. It is derived from cfg alone, so any launch can
+// rebuild it identically — which is what the reboot path needs (V3.17c2): it relaunches the
+// same guest with the boot selector armed, and arming the selector must be the *only*
+// difference between the two launches.
+func (cfg Config) guestSpec() platform.QEMUSpec {
+	return platform.QEMUSpec{
+		Binary:      cfg.QEMUBinary,
+		DataDir:     cfg.QEMUDataDir,
+		Accel:       cfg.Accel,
+		MemoryMB:    cfg.MemoryMB,
+		Cores:       cfg.Cores,
+		DiskImage:   cfg.GuestDisk,
+		DataDisk:    cfg.DataDisk,
+		ControlSock: cfg.ControlSock,
+		QMPSock:     cfg.QMPSock,
+		ServiceTap:  cfg.ServiceTap,
+		ServiceMAC:  deriveMAC(cfg.Node, "svc"),
+		SystemTap:   cfg.SystemTap,
+		SystemMAC:   deriveMAC(cfg.Node, "sys"),
+		WitnessTap:  cfg.WitnessTap,
+		WitnessMAC:  deriveMAC(cfg.Node, "wit"),
+		NetMode:     cfg.NetMode,
+		NetWrapBin:  cfg.NetWrapBin,
+		SerialLog:   cfg.SerialLog,
+	}
+}
+
+// errNoChannel reports that the guest never spoke: qemu never bound the control socket, or
+// an adopted guest's agent never re-served, before the bring-up budget ran out. It is kept
+// distinct from a bring-up *failure* because the two deserve opposite treatment — never
+// having reached the guest is a clean give-up (the agent exits, systemd restarts it, and the
+// whole sequence runs again from scratch), whereas a bring-up that got as far as speaking to
+// the guest and then failed is a real error the caller must report and act on.
+var errNoChannel = errors.New("host: control channel never came up")
+
+// bringUp takes the guest from nothing to converged: launch it (or re-adopt one that
+// outlived an agent restart), establish the control channel, apply the runtime identity the
+// image does not carry, and converge DRBD.
+//
+// It is ONE call because a reboot has to redo ALL of it (V3.17c2). A guest that comes back
+// from a reboot is the image's baked `guest` again, with unaddressed NICs: SetHostname and
+// ConfigureNet are applied at runtime and never baked, so a relaunch that re-established
+// only the control channel would leave DRBD unable to match its `on <name>` stanzas. Every
+// step here is idempotent (B.22b) precisely so it can be re-driven — which is also why
+// re-adopting an already-converged guest costs nothing.
+//
+// On success the client is live and the caller owns closing it. On any error it is closed
+// here, and the guest is left running: bring-up failing is not grounds to destroy a VM (§2's
+// self-fence is a separate, explicit decision).
+func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf func(string, ...any)) (*platform.Guest, *guestagent.Client, error) {
+	// Launch the guest as a transient systemd service, or RE-ADOPT one already
+	// running (DESIGN §8.8). The guest's lifecycle is decoupled from the agent's, so a
+	// `systemctl restart briard-agent` (e.g. an agent self-update, V3.4) leaves qemu
+	// serving; the restarted agent finds it active and re-adopts over the persisted
+	// control socket instead of booting a second VM.
+	var g *platform.Guest
+	adopted := platform.Running(ctx, qspec)
+	if adopted {
+		logf("re-adopting running guest (%s)", platform.GuestUnit)
+		g = platform.Adopt(qspec)
+	} else {
+		var err error
+		if g, err = platform.Launch(ctx, qspec); err != nil {
+			return nil, nil, fmt.Errorf("host: launch guest: %w", err)
+		}
+	}
+
+	spec := guestagent.BringUpSpec{
+		Resource:  cfg.Resource,
+		Diskless:  cfg.Diskless,
+		FreshInit: cfg.FreshInit, // exactly one node seeds; the rest sync from it (V1.1a)
+		Promoter:  cfg.Promoter,
+	}
+	// Bound the whole launch -> converge phase, including the wait for qemu to bind the control
+	// socket below.
+	bringup, cancel := context.WithTimeout(ctx, cfg.BringUpBudget)
+	defer cancel()
+	// Establish the control channel. On a fresh launch, wait patiently for qemu to bind the
+	// socket rather than exiting on the first "connection refused" (B.22b): exiting crash-loops
+	// the agent -- systemd restarts it, the guest-disk reformat (briard-fleet-pre) re-runs, and
+	// the guest never boots, so the node stays down. The mid-run channel is already this
+	// resilient (B.22a); the initial connection must be too. On a RE-ADOPT (V3.4a), the prior
+	// host's disconnect bounced the in-guest agent (it serves one connection then exits,
+	// systemd restarts it), so the handshake must RETRY with a bounded per-attempt deadline
+	// until the guest re-serves — a single blocking handshake would eat the whole bring-up
+	// budget. reconnect() is exactly that retry loop; use it for adopt, and the patient
+	// one-shot dial for a fresh launch.
+	var client *guestagent.Client
+	var err error
+	if adopted {
+		if client, err = reconnect(bringup, cfg.ControlSock, logf); err != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errNoChannel, err)
+		}
+	} else {
+		conn, derr := dialControl(bringup, cfg.ControlSock)
+		if derr != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errNoChannel, derr)
+		}
+		client = guestagent.NewClient(conn)
+		// Handshake first (B.8): learn the guest's protocol version + capabilities and refuse
+		// a guest this host can't drive, before sending any real verb -- a skewed guest (e.g.
+		// a survivor on a newer OS generation after a rolling update) is a safe deferral, not
+		// silent misbehaviour.
+		hello, herr := client.Handshake(bringup)
+		if herr != nil {
+			err = herr
+		} else {
+			logf("guest protocol v%d, %d capabilities", hello.Version, len(hello.Capabilities))
+		}
+	}
+	if err == nil {
+		// Rename the guest to this node first: DRBD matches the running hostname against
+		// the `on <name>` stanzas, so create-md fails until the (baked "guest") image is
+		// renamed to cfg.Node. Then address the system/DRBD NIC (if any) -- DRBD
+		// binds/connects on it, so it must be up before drbd@<res>.target starts.
+		err = client.SetHostname(bringup, cfg.Node)
+	}
+	// Configure the guest's NICs when either a DRBD NIC is given (multi-node / a paired anchor --
+	// address it so DRBD binds/connects there) OR a VIP device is (the unified layout puts the VIP
+	// on eth2 even single-node, since eth1 is the idle DRBD NIC held ready for pairing -- then
+	// ConfigureNet just records VIP_DEV and skips addressing).
+	if err == nil && (cfg.SystemDev != "" || cfg.VIPDev != "") {
+		err = client.ConfigureNet(bringup, cfg.SystemDev, cfg.SystemCIDR, cfg.VIPDev)
+	}
+	if err == nil {
+		err = client.BringUp(bringup, spec)
+	}
+	if err == nil && len(spec.Promoter) > 0 {
+		// A data node converges when quorate: drbd-reactor then promotes exactly one
+		// of them to Primary (VIP + payload), the rest settle Secondary. Gating on
+		// quorate (not Primary) is what lets a multi-node cluster's secondaries
+		// converge instead of hanging. A witness has no promoter -- it just comes up.
+		err = client.WaitQuorate(bringup, cfg.Resource.Name, guestagent.DefaultPollInterval)
+	}
+	if err != nil {
+		_ = client.Close()
+		return nil, nil, fmt.Errorf("host: bring-up: %w", err)
+	}
+	logf("CONVERGED node=%s role=%s", cfg.Node, cfg.Role)
+	return g, client, nil
 }
 
 // reconnect re-dials the control socket and re-handshakes, retrying with backoff until it
