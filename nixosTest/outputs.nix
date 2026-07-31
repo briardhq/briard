@@ -267,7 +267,6 @@ in
       managed-upgrade = managedUpgrade;
       converge-system = convergeSystem;
       os-stage = osStage; # V3.17b: a closure the guest does NOT have, fetched over a cache
-      boot-select = bootSelect; # V3.17c2: which generation a launch boots, decided off the disk
       maintenance-contract = maintenanceContract;
     };
 
@@ -292,6 +291,14 @@ in
     # Debug harnesses — deliberately EXCLUDED from allTests / the nightly `.#all` (flake.nix
     # merges this into the flat `.#tests.*` only). Run by hand in a repro loop.
     debug = {
+      # V3.17c2: the boot selector, proven live -- but NOT in the nightly, because it cannot
+      # be made reliable here. The sequence needs the guest stopped CLEANLY between launches,
+      # and a nested L2 guest completes no shutdown by any trigger (B.51), so the harness
+      # power-cuts it moments after it rewrote its own bootloader -- and the next boot then
+      # sometimes never comes up at all. That failure is the honest consequence of a power cut
+      # at the worst possible moment, which is precisely what the product avoids and this
+      # harness cannot. Promote it back to `integration` when B.51's non-nested rig exists.
+      boot-select = bootSelect;
       reactor-pause-deadlock = reactorPauseDeadlock;
       # V3.16 spike: can a service be installed at runtime as a podman pod (quadlet), and does
       # that pod work as a promoter chain member? Answers a design question; promoted or deleted

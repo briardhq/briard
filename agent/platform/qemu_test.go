@@ -210,6 +210,20 @@ func TestQEMUArgsBootStaging(t *testing.T) {
 	}
 }
 
+// The monitor is opt-in per launch (V3.17c2): a guest that never needs stopping or
+// resetting should carry no total-control socket at all, so empty renders nothing.
+func TestQEMUArgsQMPSocket(t *testing.T) {
+	off := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s"}), " ")
+	if strings.Contains(off, "-qmp") {
+		t.Errorf("no QMPSock must mean no monitor at all:\n%s", off)
+	}
+	on := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s", QMPSock: "/run/briard/qmp.sock"}), " ")
+	// wait=off: the guest must never block on a supervisor being attached.
+	if !strings.Contains(on, "-qmp unix:/run/briard/qmp.sock,server=on,wait=off") {
+		t.Errorf("QMPSock should render a server socket that does not wait:\n%s", on)
+	}
+}
+
 // QMP addresses block devices by id, so the root drive must carry one (V3.17c2).
 func TestQEMUArgsRootDriveID(t *testing.T) {
 	got := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s", DiskImage: "/var/lib/briard/guest.qcow2"}), " ")

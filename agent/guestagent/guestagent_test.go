@@ -834,6 +834,22 @@ func TestStageBootArmsStagingWithoutMovingTheDefault(t *testing.T) {
 	}
 }
 
+// V3.17c2: os.poweroff must return BEFORE the machine goes down, or the reply races the
+// shutdown and the host sees a dead channel -- indistinguishable from a guest that crashed,
+// which is the one thing a clean-shutdown path must never look like. --no-block is what
+// buys that, so it is asserted rather than assumed.
+func TestPowerOffDoesNotBlockOnTheShutdown(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.PowerOff(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"systemctl", "poweroff", "--no-block"}}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
 // Arming never fetches (§7.7): a closure that is not already in the store is refused
 // before the bootloader is touched, so a half-armed grub cannot outlive the mistake.
 func TestStageBootRefusesUnstagedClosure(t *testing.T) {

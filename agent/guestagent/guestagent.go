@@ -80,6 +80,7 @@ const (
 	verbOSComponents  = "os.components"  // read a closure's boot-critical parts, for the reboot decision (V3.17c1)
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
 	verbOSStageBoot   = "os.stageboot"   // make a closure BOOTABLE without making it the default (V3.17c2)
+	verbOSPowerOff    = "os.poweroff"    // ask the guest OS to shut itself down cleanly (V3.17c2)
 	verbOSPin         = "os.pin"         // pin the system closure the data expects (§7.7, whole-OS)
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
 	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
@@ -163,7 +164,7 @@ var guestCapabilities = []string{
 	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadHealth, verbPayloadSince, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
 	verbServiceRender, verbServiceProvision, verbServiceManifest, verbReactorActive,
-	verbOSSystem, verbOSStage, verbOSComponents, verbOSSwitch, verbOSStageBoot, verbOSPin, verbOSReqSystem,
+	verbOSSystem, verbOSStage, verbOSComponents, verbOSSwitch, verbOSStageBoot, verbOSPowerOff, verbOSPin, verbOSReqSystem,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
 	verbResources,
@@ -820,6 +821,19 @@ func dispatch(x Executor) dispatchFunc {
 			// Flush it. The next thing that happens to this guest is a shutdown, and the
 			// staging entry is worthless if it is still in page cache when the VM stops.
 			return nil, run("sync")
+		case verbOSPowerOff:
+			// The FIRST-CHOICE clean shutdown: ask the guest OS directly, over the channel
+			// the host already has, instead of rattling its virtual power button and hoping
+			// something inside is listening. QMP's ACPI path (platform.Guest.Shutdown) stays
+			// as the fallback for a guest whose agent is gone -- the two fail independently,
+			// which is the whole reason to have both.
+			//
+			// --no-block because the reply must be written BEFORE systemd starts tearing the
+			// machine down: without it the shutdown races the response and the host sees a
+			// dead channel, which is indistinguishable from a guest that crashed. The host
+			// confirms the outcome by watching the VM disappear, not by this return value
+			// (platform.Guest.WaitStopped).
+			return nil, run("systemctl", "poweroff", "--no-block")
 		case verbOSPin:
 			req, err := systemReq(payload)
 			if err != nil {
@@ -1656,6 +1670,19 @@ func (g *Client) Switch(ctx context.Context, closure string) error {
 // The closure must already be staged; this call never fetches.
 func (g *Client) StageBoot(ctx context.Context, closure string) error {
 	return g.c.call(ctx, verbOSStageBoot, systemRequest{Path: closure}, nil)
+}
+
+// PowerOff asks the guest OS to shut itself down cleanly. It returns as soon as the request
+// is accepted -- the shutdown then proceeds without us, and the control channel dies with
+// it, which is expected rather than an error. Confirm completion by watching the VM stop
+// (platform.Guest.WaitStopped), never by this call.
+//
+// Preferred over the ACPI power button (platform.Guest.Shutdown) whenever the agent is
+// reachable: it asks the OS in the OS's own terms instead of relying on something inside
+// being subscribed to a virtual button. Keep both -- this one needs a live agent, and the
+// ACPI one is what remains when the agent is the thing that died.
+func (g *Client) PowerOff(ctx context.Context) error {
+	return g.c.call(ctx, verbOSPowerOff, nil, nil)
 }
 
 // SystemPin records the system closure a promoting peer must converge to -- the whole-OS

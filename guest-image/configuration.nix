@@ -144,6 +144,16 @@ in
       ];
     };
 
+    # Answer the ACPI power button (V3.17c2-ii). systemd-logind is what listens for it, and
+    # nothing on this appliance was starting it: it ships with no [Install] section and only
+    # a dbus alias, so on a box with no logins nothing ever touches login1 and it stays down.
+    # The guest therefore ignored QEMU's `system_powerdown` outright — measured, 60 s of
+    # silence — which meant every clean shutdown the host can ask for (an OS upgrade's reboot
+    # leg, a host reboot, a UPS event) degraded to killing QEMU: a power cut, to a machine
+    # whose whole job is not losing data. logind is already in the closure, so this starts it
+    # rather than adding anything, and its default HandlePowerKey=poweroff is what we want.
+    systemd.services.systemd-logind.wantedBy = [ "multi-user.target" ];
+
     # DRBD 9: the out-of-tree 9.2.16 module (the one with quorum — DESIGN §2/§8.2),
     # built against the default 6.18 LTS kernel and loaded at boot. /proc/drbd then
     # reports a 9.x module.

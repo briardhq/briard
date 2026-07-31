@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,12 +25,19 @@ type QEMUSpec struct {
 	DiskImage   string // guest OS disk; empty in kernel/initrd boots
 	DataDisk    string // backing block device for the DRBD volume -> guest /dev/vdb
 	ControlSock string // host end of the virtio-serial control channel (§8.7)
-	ServiceTap  string // host tap for the guest's service NIC (the VIP, LAN; -> eth2 on a data node); empty = no NIC
-	ServiceMAC  string // MAC for that NIC; empty = QEMU default (fine single-node, collides on a shared fleet bridge)
-	SystemTap   string // host tap for the guest's system NIC (private DRBD subnet §3; -> eth1); empty = none
-	SystemMAC   string // MAC for that NIC; empty = QEMU default
-	WitnessTap  string // host tap for the guest's private witness NIC (guest<->host cloud-witness reach, V3.6c; -> eth3); empty = none
-	WitnessMAC  string // MAC for that NIC; empty = QEMU default
+	// QMPSock is the host end of QEMU's own control channel -- the VM, not the guest OS
+	// inside it (V3.17c2). Empty = no monitor, which is what every path that never needs to
+	// stop or reset a VM should pass. It buys a clean ACPI shutdown (Guest.Shutdown) where
+	// the only alternative is killing QEMU, i.e. a power cut, and a forced reset for a
+	// wedged guest. Launch creates its parent directory 0700 root: QMP is unrestricted
+	// control of the VM, so the containment is the filesystem (see qmp.go).
+	QMPSock    string
+	ServiceTap string // host tap for the guest's service NIC (the VIP, LAN; -> eth2 on a data node); empty = no NIC
+	ServiceMAC string // MAC for that NIC; empty = QEMU default (fine single-node, collides on a shared fleet bridge)
+	SystemTap  string // host tap for the guest's system NIC (private DRBD subnet §3; -> eth1); empty = none
+	SystemMAC  string // MAC for that NIC; empty = QEMU default
+	WitnessTap string // host tap for the guest's private witness NIC (guest<->host cloud-witness reach, V3.6c; -> eth3); empty = none
+	WitnessMAC string // MAC for that NIC; empty = QEMU default
 	// NetMode selects the substrate for the *service + system* NICs (V3.6d, DESIGN §3):
 	// NetBridge (default) = host taps qemu opens by name (`ifname=`, the install.sh bridge-
 	// enslave substrate); NetMacvtap = macvtap chardevs qemu attaches to via an inherited fd
@@ -99,6 +107,12 @@ func qemuArgs(s QEMUSpec) []string {
 		"-device", "virtio-serial-pci",
 		"-chardev", "socket,id=briardctl,path=" + s.ControlSock + ",server=on,wait=off",
 		"-device", "virtserialport,chardev=briardctl,name=" + guestagent.ControlPort,
+	}
+	if s.QMPSock != "" {
+		// wait=off so a guest never blocks on the monitor being connected: the agent dials
+		// it only for the rare deliberate operations (V3.17c2), and a VM that cannot boot
+		// without a supervisor attached would be a worse dependency than the one it fixes.
+		args = append(args, "-qmp", "unix:"+s.QMPSock+",server=on,wait=off")
 	}
 	if s.DataDir != "" {
 		// Point qemu at the bundled firmware dir (V3.6a): its compiled-in datadir is a
@@ -224,6 +238,7 @@ const GuestUnit = "briard-guest.service"
 // Guest is a running guest VM, identified by its transient systemd unit.
 type Guest struct {
 	ControlSock string
+	QMPSock     string // empty = this guest was launched without a monitor
 	unit        string
 }
 
@@ -254,6 +269,9 @@ func Launch(ctx context.Context, s QEMUSpec) (*Guest, error) {
 		"--",
 	}
 	args = append(args, launchExec(s)...)
+	if err := secureQMPDir(s.QMPSock); err != nil {
+		return nil, err
+	}
 	if out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("platform: systemd-run guest: %w: %s", err, out)
 	}
@@ -261,7 +279,26 @@ func Launch(ctx context.Context, s QEMUSpec) (*Guest, error) {
 		_ = stopUnit(unit)
 		return nil, err
 	}
-	return &Guest{ControlSock: s.ControlSock, unit: unit}, nil
+	return &Guest{ControlSock: s.ControlSock, QMPSock: s.QMPSock, unit: unit}, nil
+}
+
+// secureQMPDir makes the monitor socket's directory owner-only, creating it if needed.
+// Anyone who can connect to QMP owns the VM outright (reset it, stop it, dump its RAM to a
+// file), and QEMU itself creates the socket 0755 -- so this is the containment, applied
+// BEFORE qemu is started rather than after, and applied on every launch so an existing
+// directory with looser modes is tightened rather than trusted.
+func secureQMPDir(sock string) error {
+	if sock == "" {
+		return nil
+	}
+	dir := filepath.Dir(sock)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("platform: QMP dir %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("platform: QMP dir %s: %w", dir, err)
+	}
+	return nil
 }
 
 // Adopt returns a handle to an already-running guest (re-adopt after an agent
@@ -269,14 +306,18 @@ func Launch(ctx context.Context, s QEMUSpec) (*Guest, error) {
 // persisted control socket; the guest's bring-up is idempotent (B.22b), so
 // re-driving it is a no-op on an already-converged node.
 func Adopt(s QEMUSpec) *Guest {
-	return &Guest{ControlSock: s.ControlSock, unit: s.unit()}
+	return &Guest{ControlSock: s.ControlSock, QMPSock: s.QMPSock, unit: s.unit()}
 }
 
 // Running reports whether the guest's transient service is currently active — the
 // re-adopt probe. Any non-"active" state (inactive/failed/absent) reads as false,
 // so the caller launches fresh.
 func Running(ctx context.Context, s QEMUSpec) bool {
-	out, _ := exec.CommandContext(ctx, "systemctl", "is-active", s.unit()).Output()
+	return unitActive(s.unit())
+}
+
+func unitActive(unit string) bool {
+	out, _ := exec.Command("systemctl", "is-active", unit).Output()
 	return strings.TrimSpace(string(out)) == "active"
 }
 

@@ -74,11 +74,26 @@ pkgs.testers.runNixOSTest {
             f"systemd-run --unit={unit} --collect "
             "--setenv=QEMU=${pkgs.qemu}/bin/qemu-system-x86_64 --setenv=ACCEL=kvm:tcg "
             "--setenv=GUEST_DISK=/tmp/guest.qcow2 --setenv=BOOT_SELECT=1 "
-            f"--setenv=CONTROL_SOCK=/run/{unit}.sock --setenv=GUEST_SERIAL=/tmp/{unit}-console.log "
+            f"--setenv=CONTROL_SOCK=/run/{unit}.sock --setenv=QMP_SOCK=/run/briard-qmp/{unit}.sock "
+            f"--setenv=GUEST_SERIAL=/tmp/{unit}-console.log "
             f"{extra} ${driver}/bin/driver"
         )
         try:
             host.wait_until_succeeds(f"journalctl -u {unit} | grep -q 'BOOTED system='", timeout=300)
+            # Each launch ends ITSELF -- it asks the guest OS to power off and waits for the
+            # VM to go -- rather than being stopped from out here. That ordering is what keeps
+            # a power cut away from the launch that has just rewritten the guest's bootloader,
+            # which is where killing QEMU hung the NEXT boot about half the time.
+            #
+            # The shutdown is NOT asserted to have been clean, and that is a real gap, not an
+            # oversight: under this NESTED harness an L2 guest completes no shutdown by any
+            # trigger (os.poweroff or the ACPI button alike) and prints no kernel console
+            # output at all, while the identical disk and qemu build power off in ~2 s on real
+            # qemu. So the driver waits, reports, and falls back to the power cut -- and it is
+            # that quiet wait that stabilises this sequence. Both mechanisms are unit-tested
+            # and hand-verified live; restoring the end-to-end assertion needs a non-nested
+            # rig (B.51).
+            host.wait_until_fails(f"systemctl is-active --quiet {unit}", timeout=180)
         finally:
             # Always dump the guest console -- grub speaks on ttyS0 too, so a launch that
             # never reaches the agent still leaves its evidence here.
@@ -92,25 +107,20 @@ pkgs.testers.runNixOSTest {
     shipped = boot("stage", "--setenv=STAGE_BOOT=${stagingSystem}")
     assert shipped != "${stagingSystem}", f"the disk already boots the staging target ({shipped}) -- nothing to select"
     host.wait_until_succeeds("journalctl -u stage | grep -q 'STAGED_BOOT system=${stagingSystem}'", timeout=300)
-    # Stopping the unit KILLS qemu -- a power cut from the guest's point of view, moments
-    # after it rewrote its own bootloader. The product will never do that: the reboot path
-    # shuts the guest down cleanly over QMP (V3.17c2-ii, which does not exist yet), so the
-    # settle here stands in for it rather than papering over a product behaviour.
-    host.sleep(3)
-    host.succeed("systemctl stop stage")
+    # The containment, asserted where it is actually created: anyone who can reach a QMP
+    # socket owns that VM outright, and QEMU makes the socket itself world-readable.
+    host.succeed("test $(stat -c %a /run/briard-qmp) = 700")
 
     # 2. Same disk, selector passed. This is the whole claim.
     selected = boot("select", "--setenv=BOOT_STAGING=1")
     assert selected == "${stagingSystem}", (
         f"selector ignored: booted {selected}, want the staging generation ${stagingSystem}"
     )
-    host.succeed("systemctl stop select")
 
     # 3. Same disk, selector withheld -> back to the shipped default. Nothing was armed on
     #    disk, so the rollback is just this: launch without the flag.
     released = boot("release")
     assert released == shipped, f"selector persisted: booted {released}, want the original {shipped}"
-    host.succeed("systemctl stop release")
 
     print("V3.17c2: the host picked the generation, per launch, from outside the disk —")
     print(f"  default={shipped}\n  staging={selected}\n  released={released}")

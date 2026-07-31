@@ -75,6 +75,7 @@ func main() {
 		SerialLog:  os.Getenv("GUEST_SERIAL"), // capture guest console for debugging (empty = discard)
 		// V3.17c2: arm the boot selector for this launch only (SMBIOS type-11 -> grub).
 		BootStaging: os.Getenv("BOOT_STAGING") != "",
+		QMPSock:     os.Getenv("QMP_SOCK"), // empty = no monitor, as for every other test
 	})
 	if err != nil {
 		log.Fatalf("launch: %v", err)
@@ -111,7 +112,33 @@ func main() {
 	// Each invocation is one boot; the testScript stops the unit and starts another.
 	if os.Getenv("BOOT_SELECT") != "" {
 		runBootSelect(ctx, g, os.Getenv("STAGE_BOOT"))
-		<-ctx.Done() // hold the guest alive until the testScript stops us
+		// V3.17c2-ii: this launch owns the guest's whole lifecycle, so it ends the guest
+		// itself -- an ACPI power-off over QMP -- instead of being killed and taking QEMU
+		// down with it. The deferred Stop is a power cut, and this sequence power-cuts a
+		// guest that has just rewritten its own bootloader, which is what made the test
+		// flaky before a monitor existed. Shutting down as ordinary work rather than from a
+		// signal handler also keeps the shutdown out of systemd's stop job for this unit.
+		// Ask the guest OS itself, over the channel we already hold, and confirm by watching
+		// the VM disappear. NOT the ACPI button: under this NESTED harness an L2 guest never
+		// acts on it, though the identical disk, qemu build and command power off in ~2 s on
+		// real qemu (B.51). Either way the guest must stop CLEANLY here -- the alternative is
+		// killing QEMU moments after the guest rewrote its own bootloader, which made the
+		// next boot hang about half the time.
+		down, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := g.PowerOff(down); err != nil {
+			log.Printf("poweroff request failed: %v", err)
+		}
+		if err := guest.WaitStopped(down, 25*time.Second); err != nil {
+			// Expected NESTED, and only nested: an L2 guest under a nixosTest L1 never
+			// completes a shutdown by any trigger, while the identical disk and qemu build
+			// power off in ~2 s on real qemu (B.51). Falling through to the deferred Stop
+			// power-cuts it -- acceptable here only because the wait above has left the
+			// guest idle with its writes flushed, which is what stops this test flaking.
+			log.Printf("guest did not stop cleanly, falling back to the power cut: %v", err)
+			return
+		}
+		fmt.Println("CLEAN_SHUTDOWN")
 		return
 	}
 
