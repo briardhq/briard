@@ -79,6 +79,7 @@ const (
 	verbOSStage       = "os.stage"       // nix-store --realise: pull a closure INTO the store (V3.17b)
 	verbOSComponents  = "os.components"  // read a closure's boot-critical parts, for the reboot decision (V3.17c1)
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
+	verbOSStageBoot   = "os.stageboot"   // make a closure BOOTABLE without making it the default (V3.17c2)
 	verbOSPin         = "os.pin"         // pin the system closure the data expects (§7.7, whole-OS)
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
 	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
@@ -162,7 +163,7 @@ var guestCapabilities = []string{
 	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadHealth, verbPayloadSince, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
 	verbServiceRender, verbServiceProvision, verbServiceManifest, verbReactorActive,
-	verbOSSystem, verbOSStage, verbOSComponents, verbOSSwitch, verbOSPin, verbOSReqSystem,
+	verbOSSystem, verbOSStage, verbOSComponents, verbOSSwitch, verbOSStageBoot, verbOSPin, verbOSReqSystem,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
 	verbResources,
@@ -178,6 +179,16 @@ const (
 	bootedSystem = "/run/booted-system"
 	// systemProfile is the profile os.switch repoints to roll the whole-VM generation.
 	systemProfile = "/nix/var/nix/profiles/system"
+	// stagingProfile is where a REBOOT-path upgrade parks its target (V3.17c2). It is a
+	// second system profile, NOT the system one: install-grub.pl globs
+	// /nix/var/nix/profiles/system-profiles/* at run time and gives each a submenu of its
+	// own, so registering here makes the closure bootable WITHOUT touching the default
+	// entry. The name is load-bearing -- it becomes the grub submenu title the SMBIOS
+	// selector names (guest-image/disk-image.nix) -- and must stay \w+ or install-grub.pl
+	// skips the profile entirely (it also globs the `staging-N-link` generations, which is
+	// what that filter exists to reject).
+	stagingProfileDir = "/nix/var/nix/profiles/system-profiles"
+	stagingProfile    = stagingProfileDir + "/staging"
 	// journalDir + containerStore are the appliance growth surfaces the resource telemetry
 	// measures (V1.7b): the systemd journal and the podman code/layer store. Both are the
 	// unmanaged-growth suspects the soak's disk trend names.
@@ -774,6 +785,41 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			return nil, run(req.Path+"/bin/switch-to-configuration", "switch")
+		case verbOSStageBoot:
+			req, err := systemReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			if req.Path == "" {
+				return nil, fmt.Errorf("os.stageboot: empty system closure")
+			}
+			// Same warm-standby rule as os.pin: the closure must ALREADY be local. This verb
+			// arms a boot; it never fetches (§7.7). os.stage is what puts it there.
+			if err := run("test", "-e", req.Path); err != nil {
+				return nil, fmt.Errorf("os.stageboot: system %s not staged: %w", req.Path, err)
+			}
+			// Register the closure as a generation of the `staging` profile. This both
+			// materialises it as a gcroot and gets it a grub submenu of its own, and it is
+			// the ONLY write -- the bootloader default still points at the running system.
+			if err := run("mkdir", "-p", stagingProfileDir); err != nil {
+				return nil, err
+			}
+			if err := run("nix-env", "-p", stagingProfile, "--set", req.Path); err != nil {
+				return nil, err
+			}
+			// Regenerate grub.cfg from the RUNNING system, not the staged one. This is the
+			// whole trick: install-grub.pl takes its default entry from the toplevel whose
+			// switch-to-configuration invoked it ($defaultConfig = $ARGV[1]), so running the
+			// current system's copy lists staging while leaving the default on current.
+			// (`nixos-rebuild boot --profile-name staging` runs the STAGED system's copy and
+			// would hand the default over -- the exact thing this must not do.) Nothing on
+			// disk selects staging; only the host's SMBIOS flag at launch does.
+			if err := run(currentSystem+"/bin/switch-to-configuration", "boot"); err != nil {
+				return nil, err
+			}
+			// Flush it. The next thing that happens to this guest is a shutdown, and the
+			// staging entry is worthless if it is still in page cache when the VM stops.
+			return nil, run("sync")
 		case verbOSPin:
 			req, err := systemReq(payload)
 			if err != nil {
@@ -1593,6 +1639,23 @@ func (g *Client) Components(ctx context.Context, closure string) (SystemComponen
 // is what puts it there.
 func (g *Client) Switch(ctx context.Context, closure string) error {
 	return g.c.call(ctx, verbOSSwitch, systemRequest{Path: closure}, nil)
+}
+
+// StageBoot makes closure bootable without making it the default: it registers the closure
+// as a generation of the `staging` system profile and reinstalls the bootloader from the
+// RUNNING system, so grub gains a staging submenu while its default entry does not move
+// (V3.17c2). Nothing on the guest's disk then decides which of the two boots -- the host
+// does, per launch, with the SMBIOS selector (platform.QEMUSpec.BootStaging).
+//
+// That split is deliberate: the arming lives OUTSIDE the disk, so an OS-disk snapshot taken
+// after this call contains nothing armed, and restoring it cannot re-run the generation the
+// restore was undoing. (The rejected alternative, `grub-reboot`, writes the arming into the
+// guest's own grubenv -- inside the snapshot.) It also fails safe: an unset or unrecognised
+// selector leaves grub on its default, so a bug boots the OLD system.
+//
+// The closure must already be staged; this call never fetches.
+func (g *Client) StageBoot(ctx context.Context, closure string) error {
+	return g.c.call(ctx, verbOSStageBoot, systemRequest{Path: closure}, nil)
 }
 
 // SystemPin records the system closure a promoting peer must converge to -- the whole-OS

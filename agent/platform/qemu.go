@@ -41,14 +41,35 @@ type QEMUSpec struct {
 	// NetMacvtap: systemd-run starts the guest via PID 1, so the agent cannot hand qemu an
 	// inherited macvtap fd (§5). Empty in NetBridge mode (qemu opens taps by name).
 	NetWrapBin string
-	SerialLog  string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
-	Unit       string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
+	// BootStaging arms the boot selector for THIS launch (V3.17c2): it hands the guest's
+	// firmware an SMBIOS type-11 OEM string that the guest's grub reads and, on a match,
+	// uses to boot the `staging` profile instead of its default entry (see
+	// guest-image/disk-image.nix and guestagent's os.stageboot).
+	//
+	// The arming is a property of the LAUNCH, not of the disk -- which is the point. An
+	// OS-disk snapshot taken before the reboot therefore contains nothing armed, so
+	// restoring it cannot re-run the generation the restore was undoing; and the rollback
+	// is simply not passing the flag next launch. Unrecognised or absent, grub keeps its
+	// default -- a bug boots the OLD system.
+	BootStaging bool
+	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
+	Unit        string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
 	// DataDir is qemu's firmware/BIOS blob directory, passed as `-L`. Empty = qemu's
 	// compiled-in default (correct when qemu is a distro/Nix package). The V3.6a relocatable
 	// bundle sets it to <prefix>/share/qemu: that qemu's built-in datadir is a /nix/store path
 	// absent on a stock host, so SeaBIOS/vgabios would not be found and the guest would not boot.
 	DataDir string
 }
+
+const (
+	// BootSelectStaging is the SMBIOS OEM string QEMUSpec.BootStaging passes and the guest's
+	// grub matches on, verbatim. Its two halves are written in two repos-worth of places
+	// apart (here and guest-image/disk-image.nix's extraConfig), so it is spelled out once
+	// here and quoted there.
+	BootSelectStaging = "briard_boot=staging"
+	// RootDriveID names the guest OS disk on the QEMU command line so QMP can address it.
+	RootDriveID = "briard-root"
+)
 
 // Net substrate modes for QEMUSpec.NetMode (V3.6d, §5).
 const (
@@ -89,8 +110,19 @@ func qemuArgs(s QEMUSpec) []string {
 		// Capture the guest's ttyS0 console (kernel + systemd) for debugging.
 		args = append(args, "-serial", "file:"+s.SerialLog)
 	}
+	if s.BootStaging {
+		// The boot selector (V3.17c2). QEMU emits this as an SMBIOS type-11 (OEM Strings)
+		// structure; the guest's grub reads it back with `smbios --type 11 --get-string 4`
+		// -- offset 4 is type 11's Count byte, and grub interprets the byte at the given
+		// offset as a string NUMBER, so it resolves to the last (here: only) OEM string.
+		// The full "briard_boot=staging" text is what grub matches, so the flag stays
+		// self-describing in a process list and under dmidecode.
+		args = append(args, "-smbios", "type=11,value="+BootSelectStaging)
+	}
 	if s.DiskImage != "" {
-		args = append(args, "-drive", "file="+s.DiskImage+",if=virtio,media=disk")
+		// id= is what a QMP command addresses the drive by (V3.17c2's snapshot work); the
+		// name is fixed rather than derived so both sides can hard-code it.
+		args = append(args, "-drive", "file="+s.DiskImage+",if=virtio,media=disk,id="+RootDriveID)
 	}
 	if s.DataDisk != "" {
 		args = append(args, "-drive", "file="+s.DataDisk+",if=virtio,format=raw")

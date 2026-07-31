@@ -139,6 +139,16 @@ let
     driver = driverPkg;
   };
 
+  # V3.17c2: the boot selector. Unlike os-stage this needs a second generation that IS on
+  # the disk — the question is which of two bootable entries grub picks, not how bytes get
+  # there — so it reuses dummyGuestDisk's baked `.v1System` and builds nothing new.
+  bootSelect = import ./boot-select.nix {
+    inherit pkgs;
+    guestDisk = dummyGuestDisk;
+    stagingSystem = dummyGuestDisk.v1System;
+    driver = driverPkg;
+  };
+
   # B.30: the maintenance-mode contract suite. Same nested-guest harness (PAUSE_ONLY driver
   # hook) as the reactor-pause-deadlock gate, but asserts the FULL pause/poke/resume contract
   # (non-destructive, promoter-inert-while-paused, clean resume) -- promoted to the nightly.
@@ -257,6 +267,7 @@ in
       managed-upgrade = managedUpgrade;
       converge-system = convergeSystem;
       os-stage = osStage; # V3.17b: a closure the guest does NOT have, fetched over a cache
+      boot-select = bootSelect; # V3.17c2: which generation a launch boots, decided off the disk
       maintenance-contract = maintenanceContract;
     };
 

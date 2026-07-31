@@ -73,6 +73,8 @@ func main() {
 		NetMode:    os.Getenv("NET_MODE"),
 		NetWrapBin: os.Getenv("NET_WRAP_BIN"),
 		SerialLog:  os.Getenv("GUEST_SERIAL"), // capture guest console for debugging (empty = discard)
+		// V3.17c2: arm the boot selector for this launch only (SMBIOS type-11 -> grub).
+		BootStaging: os.Getenv("BOOT_STAGING") != "",
 	})
 	if err != nil {
 		log.Fatalf("launch: %v", err)
@@ -102,6 +104,16 @@ func main() {
 	}
 	defer conn.Close()
 	g := guestagent.NewClient(conn)
+
+	// V3.17c2: the boot-selector harness. Deliberately BEFORE bring-up and returning early
+	// -- this proves one mechanism (which generation a launch comes up on) and nothing else,
+	// so it runs with no DRBD, no payload and no upgrade orchestration anywhere near it.
+	// Each invocation is one boot; the testScript stops the unit and starts another.
+	if os.Getenv("BOOT_SELECT") != "" {
+		runBootSelect(ctx, g, os.Getenv("STAGE_BOOT"))
+		<-ctx.Done() // hold the guest alive until the testScript stops us
+		return
+	}
 
 	bringup, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	if err := g.BringUp(bringup, spec); err != nil {
@@ -146,6 +158,44 @@ func main() {
 	}
 
 	<-ctx.Done() // hold the guest alive until signalled
+}
+
+// runBootSelect reports which generation this launch actually booted, and -- when handed a
+// closure -- makes that closure bootable first (os.stageboot: a `staging` profile + a
+// bootloader reinstall from the running system, with the default left alone).
+//
+// Two markers, because the two facts are independent: BOOTED names the generation that came
+// up, and STAGED_BOOT says the staging profile is now armable. The testScript reads BOOTED
+// from three separate launches of this same code -- one to stage, one with the selector, one
+// without -- and it is the comparison ACROSS launches that carries the proof.
+func runBootSelect(ctx context.Context, g *guestagent.Client, stage string) {
+	call, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	sys, err := g.SystemPath(call)
+	if err != nil {
+		log.Fatalf("SystemPath: %v", err)
+	}
+	fmt.Printf("BOOTED system=%s\n", sys)
+
+	if stage == "" {
+		return
+	}
+	if stage == sys {
+		log.Fatalf("asked to stage %s, which is already booted -- selecting it would prove nothing", stage)
+	}
+	if err := g.StageBoot(call, stage); err != nil {
+		log.Fatalf("stageboot %s: %v", stage, err)
+	}
+	// Cheap guard on the obvious way to get this wrong: staging must touch the `staging`
+	// profile, never the system one, and must not activate. Either mistake moves
+	// /run/current-system here. (That the DEFAULT BOOT ENTRY also stayed put is not
+	// observable from inside a running guest -- the launch without the selector is what
+	// proves it, and that is the testScript's job.)
+	if after, err := g.SystemPath(call); err != nil || after != sys {
+		log.Fatalf("post-stageboot SystemPath = %q, err=%v; want the unchanged %s", after, err, sys)
+	}
+	fmt.Printf("STAGED_BOOT system=%s\n", stage)
 }
 
 // runStage exercises V3.17(b) against a real guest: a closure that is NOT on the guest's

@@ -809,6 +809,49 @@ func TestStageRefusesEmptyClosure(t *testing.T) {
 	}
 }
 
+// V3.17c2: os.stageboot makes a closure BOOTABLE without making it the default. The exact
+// commands are the assertion, because two of them are easy to write in a way that looks
+// identical and is wrong: the profile must be `staging` (not the system profile, which
+// would hand over the default), and switch-to-configuration must be run from
+// /run/current-system (not from the staged closure, whose copy passes ITSELF as
+// install-grub.pl's default entry -- the `nixos-rebuild boot --profile-name` trap).
+func TestStageBootArmsStagingWithoutMovingTheDefault(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	closure := "/nix/store/abc123-nixos-system-guest-26.05"
+	if err := g.StageBoot(context.Background(), closure); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"test", "-e", closure},
+		{"mkdir", "-p", "/nix/var/nix/profiles/system-profiles"},
+		{"nix-env", "-p", "/nix/var/nix/profiles/system-profiles/staging", "--set", closure},
+		{"/run/current-system/bin/switch-to-configuration", "boot"},
+		{"sync"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v,\nwant %v", f.runs, want)
+	}
+}
+
+// Arming never fetches (§7.7): a closure that is not already in the store is refused
+// before the bootloader is touched, so a half-armed grub cannot outlive the mistake.
+func TestStageBootRefusesUnstagedClosure(t *testing.T) {
+	f := &fakeExec{runFn: func(name string, _ []string) ([]byte, error) {
+		if name == "test" {
+			return nil, errors.New("no such path")
+		}
+		return nil, nil
+	}}
+	g := dial(t, f)
+	if err := g.StageBoot(context.Background(), "/nix/store/missing"); err == nil {
+		t.Fatal("stageboot on an absent closure must fail")
+	}
+	if len(f.runs) != 1 {
+		t.Errorf("ran %v after the presence check failed; want nothing further", f.runs[1:])
+	}
+}
+
 // V3.17c1: os.components resolves the four boot-critical symlinks and reads kernel-params
 // as a FILE. An empty closure means the BOOTED generation — not /run/current-system, which
 // a switch-only update moves out from under the running kernel.

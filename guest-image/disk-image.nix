@@ -39,13 +39,51 @@ let
   # Common bootable-guest modules, shared by the good and broken generations so the
   # broken one is a minimal, honest delta (only the payload env differs).
   bootModule =
-    { lib, modulesPath, ... }:
+    { config, lib, modulesPath, ... }:
     {
       imports = [ "${modulesPath}/profiles/qemu-guest.nix" ]; # virtio_blk/pci/console in initrd
       networking.hostName = "guest"; # DRBD .res on-block name (matches the driver's NODE)
       boot.loader.grub = {
         enable = lib.mkForce true;
         device = "/dev/vda";
+        # The boot selector (V3.17c2): the host says which generation this launch boots, and
+        # says it OUTSIDE the disk. A reboot-path OS upgrade parks its target in the
+        # `staging` system profile (os.stageboot) WITHOUT moving grub's default; the host
+        # then passes `-smbios type=11,value=briard_boot=staging` for exactly the one launch
+        # that should come up on it. Nothing on this disk is ever armed, so an OS-disk
+        # snapshot taken before the reboot cannot re-run the bad generation when restored --
+        # the reason `grub-reboot` (which writes into the guest's own grubenv) was rejected.
+        #
+        # Every step fails safe onto the existing default, i.e. onto the OLD system: no
+        # smbios.mod, no type-11 structure, an unreadable string or a renamed submenu all
+        # leave `default` untouched. A bug here costs an upgrade, never a boot.
+        #
+        # Mechanics, each verified against the pinned nixpkgs/grub rather than assumed:
+        #   - grub reads the byte at the given offset as a string NUMBER (smbios.c). Type 11
+        #     is OEM Strings: its only such byte is offset 4 (Count), which resolves to the
+        #     last string -- the single one we pass.
+        #   - install-grub.pl globs /nix/var/nix/profiles/system-profiles/* at run time and
+        #     emits a submenu per profile, titled "<distro> - Profile '<name>'".
+        #   - "title>0" is a submenu path: grub matches the title up to the '>' and then
+        #     re-parses the remainder inside the submenu (menu.c), where 0 is the newest
+        #     generation (profile generations are listed newest-first).
+        #   - extraConfig lands AFTER `set default=` and BEFORE the menuentries, so this is
+        #     an override through a supported option, not a patch.
+        extraConfig = ''
+          # Let grub speak on ttyS0, the guest's only console (boot.kernelParams already
+          # points the kernel there). Until V3.17c2 grub had no decision to make and its
+          # VGA-only output cost nothing; now that a launch can select a generation, a
+          # bootloader that fails silently is a node that is simply "down" with no evidence.
+          insmod serial
+          serial --unit=0 --speed=115200
+          terminal_output --append serial
+
+          insmod smbios
+          smbios --type 11 --get-string 4 --set briard_boot
+          if [ "$briard_boot" = "briard_boot=staging" ]; then
+            set default="${config.system.nixos.distroName} - Profile 'staging'>0"
+          fi
+        '';
       };
       fileSystems."/" = lib.mkForce {
         device = "/dev/disk/by-label/nixos";
