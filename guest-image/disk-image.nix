@@ -19,6 +19,15 @@
 # target. Its store path is exposed as the `.v1System` passthru so the OS rolling-update
 # demo can pin it (`rollout -system`). Content-addressed => identical across the fleet, so
 # a survivor can switch to the primary's exact closure (converge-at-promotion, §7.7).
+#
+# rebootSystemModule (default null) bakes a THIRD generation, exposed as `.rebootSystem`, whose
+# delta is chosen to make ActivationFor return reboot-only (V3.17c1) — so the reboot path has a
+# target to aim at. A separate argument rather than a second entry in one list because the two
+# differ in kind, not degree: the point of one is that it CAN be activated in band and of the
+# other that it cannot, and a proof that mixed them up would still look like it passed. Costs
+# almost nothing to bake — a kernel-params delta shares every other store path with the running
+# generation.
+#
 # guestAgentEnv (default none) sets extra environment on the briard-guest-agent unit — used by
 # the V3.4d deadman test to bake a short BRIARD_DEADMAN so the reflex fires in seconds.
 #
@@ -28,8 +37,8 @@
 # (nixosTest/dummy-payload.nix), which is why there is a second disk build at all; V3.16's
 # runtime service install removes the need for it, and this argument with it. Note the broken
 # generation below exists only when a payload does — it *is* the payload misbehaving.
-{ nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null, guestAgentEnv ? { }
-, payloadModule ? null }:
+{ nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null
+, rebootSystemModule ? null, guestAgentEnv ? { }, payloadModule ? null }:
 let
   lib = nixpkgs.lib;
   # The guest VM only ever runs `agent --guest`, so build the trimmed guest-only binary
@@ -188,6 +197,11 @@ let
   v1System =
     if stageSystemModule == null then null else (mkGuest [ stageSystemModule ]).config.system.build.toplevel;
 
+  # The reboot-only upgrade target (V3.17c2). Same treatment, different promise: this one must
+  # NOT be reachable by an in-band switch, which is what makes it a proof rather than a repeat.
+  rebootSystem =
+    if rebootSystemModule == null then null else (mkGuest [ rebootSystemModule ]).config.system.build.toplevel;
+
   # The good (running) generation, with the broken + any staged upgrade-target closures
   # kept in its closure so they're present on the disk for an offline `os.switch` (no
   # substituter in the guest), and any pre-staged upgrade-target payload images baked in +
@@ -195,7 +209,9 @@ let
   sys = mkGuest [
     {
       system.extraDependencies =
-        lib.optional (brokenSystem != null) brokenSystem ++ lib.optional (v1System != null) v1System;
+        lib.optional (brokenSystem != null) brokenSystem
+        ++ lib.optional (v1System != null) v1System
+        ++ lib.optional (rebootSystem != null) rebootSystem;
       briard.payload.stagedImages = stageImages;
     }
   ];
@@ -222,3 +238,4 @@ image
 // { system = sys.config.system.build.toplevel; }
 // lib.optionalAttrs (brokenSystem != null) { inherit brokenSystem; }
 // lib.optionalAttrs (v1System != null) { inherit v1System; }
+// lib.optionalAttrs (rebootSystem != null) { inherit rebootSystem; }
