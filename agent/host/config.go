@@ -82,6 +82,12 @@ func ConfigFromEnv() Config {
 		GuestDisk:   os.Getenv("GUEST_DISK"),
 		DataDisk:    os.Getenv("DATA_DISK"),
 		ControlSock: env("CONTROL_SOCK", "/run/briard-ctl.sock"),
+		// V3.17c2: QEMU's own control channel -- the VM, not the guest OS inside it. Without
+		// it the host's only way to stop a guest is killing qemu, i.e. a power cut to the
+		// machine whose job is not losing data. Its own directory, because platform.Launch
+		// makes that directory 0700: QMP is unrestricted control of the VM (it can dump guest
+		// RAM to a file), so it must not share a directory with a socket meant to be reachable.
+		QMPSock: env("QMP_SOCK", "/run/briard/qmp/guest.sock"),
 		// V3.16b: on by default, because an admin door only an expert can find is not a door.
 		// The CLI defaults to this same path (agent/cli); keep the two literals in step.
 		AdminSock:  env("ADMIN_SOCK", "/run/briard/admin.sock"),

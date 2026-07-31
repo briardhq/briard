@@ -69,6 +69,12 @@ type Config struct {
 	GuestDisk   string
 	DataDisk    string
 	ControlSock string
+	// QMPSock is the host end of QEMU's monitor -- the channel to the VM itself, as opposed
+	// to ControlSock, which reaches the guest OS inside it (V3.17c2). It is what makes a
+	// clean shutdown possible when the guest agent cannot be reached, and what a forced reset
+	// goes through. Empty = launch with no monitor (the pre-V3.17 behaviour, and what every
+	// test that never stops a VM passes).
+	QMPSock string
 	// AdminSock is the local admin door `briard` submits directives to (V3.16b); "" disables it.
 	// Distinct from ControlSock in both direction and peer: that one is the agent DIALING the
 	// guest, this one is the agent LISTENING for an operator.
@@ -202,6 +208,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		DiskImage:   cfg.GuestDisk,
 		DataDisk:    cfg.DataDisk,
 		ControlSock: cfg.ControlSock,
+		QMPSock:     cfg.QMPSock,
 		ServiceTap:  cfg.ServiceTap,
 		ServiceMAC:  deriveMAC(cfg.Node, "svc"),
 		SystemTap:   cfg.SystemTap,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"reflect"
 	"slices"
 	"testing"
@@ -126,6 +127,26 @@ func TestConfigFromEnv_DefaultsAndAnchor(t *testing.T) {
 	}
 	if cfg.MemoryMB != 2048 || cfg.QEMUBinary != "qemu-system-x86_64" {
 		t.Errorf("VM defaults wrong: mem=%d bin=%q", cfg.MemoryMB, cfg.QEMUBinary)
+	}
+}
+
+// The shipped agent must launch its guest WITH a monitor. V3.17c2-ii built the clean
+// shutdown (ACPI over QMP, and a forced reset for a guest past talking to) but nothing
+// outside the test driver ever set QMPSock, so in the field every path that needed to stop
+// a guest still fell through to killing qemu -- a power cut. The mechanism existed and was
+// unreachable, which is the failure mode a default is for.
+//
+// It also gets its OWN directory, asserted here because platform.Launch chmods that
+// directory 0700: QMP is unrestricted control of the VM, so sharing a directory with a
+// socket meant to be reachable (AdminSock) would either widen QMP or break the admin door.
+func TestConfigFromEnv_GuestGetsAMonitor(t *testing.T) {
+	t.Setenv("QMP_SOCK", "")
+	cfg := ConfigFromEnv()
+	if cfg.QMPSock == "" {
+		t.Fatal("QMPSock empty by default -- the guest would launch with no monitor and could only be power-cut")
+	}
+	if dir := path.Dir(cfg.QMPSock); dir == path.Dir(cfg.AdminSock) {
+		t.Errorf("QMP socket shares directory %q with the admin socket; Launch makes it 0700", dir)
 	}
 }
 
