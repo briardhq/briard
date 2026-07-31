@@ -209,8 +209,8 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	defer client.Close()
 	// NOTE: no `defer g.Stop()` — an agent shutdown/restart must be transparent to the
 	// guest (DESIGN §8.8). g.Stop() is the explicit §2 self-fence VM-destroy backstop,
-	// invoked only on a wedged guest (the B.22b host-side reboot ladder), never here.
-	_ = g
+	// invoked only on a wedged guest (the B.22b host-side reboot ladder) or by the reboot
+	// path's rollback, which is about to revert the disk out from under it anyway.
 
 	// Remote reach (V1.5): bring the overlay up after convergence. It's off the
 	// failover-critical path, so a failure warns but never fails bring-up -- LAN
@@ -224,18 +224,18 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		}
 	}
 
-	// A guest.Manager so an `upgrade` directive can drive a health-gated payload
-	// upgrade (V1.2). nil-safe: a witness / payload-less node just won't act on it.
-	// guestCfg is hoisted so the reconnect loop can rebuild the Manager on a fresh
-	// connection (B.22a).
+	// The guest binding an `upgrade` directive drives: a guest.Manager for the health-gated
+	// payload/system upgrades (V1.2), plus the VM handle the reboot path needs (V3.17c2).
+	// nil-safe: a witness / payload-less node just won't act on those directives. guestCfg is
+	// hoisted so the reconnect loop can rebuild the Manager on a fresh connection (B.22a).
 	guestCfg := guest.Config{
 		HealthURL:         cfg.HealthURL,
 		ReactorSnippet:    cfg.ReactorSnippet,
 		SnapshotRetention: cfg.SnapshotRetention,
 	}
-	var mgr *guest.Manager
+	var mgr *osUpgrade
 	if cfg.Service.Name != "" {
-		mgr = guest.NewManager(client, guestCfg)
+		mgr = newOSUpgrade(cfg, g, client, guestCfg, logf)
 	}
 	// Redundancy alerting (V1.3): a data node warns when it loses a replica connection
 	// while still serving. Ntfy if a topic URL is configured, else a log-only notifier
@@ -296,12 +296,21 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		}
 		logf("control channel down (%v); reconnecting", err)
 		_ = client.Close()
+		// An OS upgrade that rebooted the guest (V3.17c2) has already re-established the
+		// channel on its way through, so adopt that one rather than dial. Dialling would not
+		// merely duplicate it: the guest agent serves a single connection at a time, so a
+		// second dial would block until this one was dropped.
+		if mgr != nil && mgr.channel() != client {
+			client = mgr.channel()
+			logf("adopting the channel the upgrade path re-established")
+			continue
+		}
 		client, err = reconnect(ctx, cfg.ControlSock, logf)
 		if err != nil {
 			return nil // ctx cancelled while reconnecting — clean shutdown
 		}
 		if mgr != nil {
-			mgr = guest.NewManager(client, guestCfg) // rebind to the fresh connection
+			mgr.rebind(client) // rebind to the fresh connection
 		}
 	}
 }

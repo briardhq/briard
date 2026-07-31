@@ -182,6 +182,28 @@ func (g *Guest) WaitStopped(ctx context.Context, grace time.Duration) error {
 	}
 }
 
+// SnapshotDropLive deletes the OS-upgrade rollback point from a RUNNING guest's root disk.
+//
+// It exists because of where the reboot path ends up: the upgrade is committed only once the
+// guest has booted the new generation and passed its health-gate, so at the moment the
+// snapshot becomes garbage the VM is up and must stay up. qemu-img cannot touch an image QEMU
+// holds open, so the delete has to go through QEMU itself. This and QEMUSpec.SnapshotDelete
+// are two ways to reach one snapshot rather than two mechanisms, and which applies is settled
+// entirely by whether the VM is running: the rollback leg has already stopped it, the commit
+// leg has not.
+//
+// Leaving the snapshot behind is the cost of not having this: its fixed tag's presence IS the
+// answer to "was an upgrade in flight?" (snapshot.go), so an undeleted one tells every later
+// restart it interrupted an upgrade.
+func (g *Guest) SnapshotDropLive(ctx context.Context) error {
+	if g == nil || g.unit == "" {
+		return nil
+	}
+	_, err := qmpExecute(ctx, g.QMPSock, "blockdev-snapshot-delete-internal-sync",
+		map[string]any{"device": RootDriveID, "name": UpgradeSnapshot})
+	return err
+}
+
 // Reset forces an immediate VM reset -- the hard reboot for a guest that is wedged past
 // talking to (its agent unreachable, ACPI ignored). It is the fallback path, not the reboot
 // mechanism: a planned reboot shuts down cleanly and relaunches, because only a relaunch can

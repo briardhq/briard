@@ -64,7 +64,7 @@ func (cr *certRequester) keyFor(name string) string {
 	return ""
 }
 
-// upgrader is the slice of guest.Manager the upgrade directives drive -- narrow so the
+// upgrader is the slice of the guest binding the upgrade directives drive -- narrow so the
 // dispatch is unit-testable without a live control channel. UpgradePayload is the payload
 // re-pin (§7.7 primary case); Upgrade is the whole-OS system-closure switch (the rarer,
 // heavier case). Both pin so a failover converges.
@@ -75,6 +75,13 @@ type upgrader interface {
 	ActivationMethod(ctx context.Context, target string) (guest.Activation, []string, error) // V3.17c1: switch-only or reboot-only, decided before activating
 	Converge(ctx context.Context, spec model.ServiceSpec, target string) error               // V2.0c: host-driven failover code↔data converge
 	WriteCert(ctx context.Context, cert, key string) error                                   // V1.6b: apply a renewed cert to the vol
+	// RebootUpgrade is Upgrade's counterpart for a target that changes the kernel (V3.17c2).
+	// Everything else here is guest.Manager's; this one cannot be, because only the host can
+	// perform it -- the reboot destroys the channel a Manager is bound to, and the selector
+	// deciding which generation comes up is a property of the launch, not of the disk. It
+	// reports rolledBack separately: a node healthy on its old code and a node the host could
+	// not finish with are different news, and the cloud acts on them differently.
+	RebootUpgrade(ctx context.Context, spec model.ServiceSpec, target string) (rolledBack bool, err error)
 }
 
 // selfUpdater is the slice of the V3.4c host-agent self-update the agent-update directive drives
@@ -167,15 +174,27 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			return failed(err.Error())
 		}
 		if method != guest.ActivateSwitch {
-			// Reboot-only activation is V3.17(c2) and does not exist yet, so REFUSE rather
-			// than switch anyway. Refusing leaves a healthy node running its current
-			// generation, which is the safe end state; switching a kernel/initrd change in
-			// band would leave the guest running userland from one generation on a kernel
-			// from another -- exactly the mismatch a reboot exists to avoid.
-			err := fmt.Errorf("target needs reboot activation (%s changed); reboot is not built yet [V3.17c2]", strings.Join(reasons, ", "))
-			logf("directive upgrade-system: %v — node left on its current generation", err)
-			escalate(ctx, n, spec.Name, "OS upgrade needs reboot", d.Payload, err)
-			return failed(err.Error())
+			// A kernel/initrd/systemd/params change cannot be applied in band -- doing so
+			// would leave the guest running userland from one generation on a kernel from
+			// another -- so it goes the heavy way: stage the boot, stop cleanly, snapshot
+			// the OS disk, come back up on the target, and gate the fresh boot (V3.17c2).
+			logf("directive kind=upgrade-system: reboot into %s (%s changed)", d.Payload, strings.Join(reasons, ", "))
+			back, err := up.RebootUpgrade(uctx, spec, d.Payload)
+			switch {
+			case err != nil && back:
+				logf("directive upgrade-system rolled back: %v", err)
+				escalate(ctx, n, spec.Name, "OS upgrade (reboot)", d.Payload, err)
+				return rolledBack(err.Error())
+			case err != nil:
+				// The node did NOT come back on the target and was not returned to where it
+				// started -- the one outcome that needs a human, so do not dress it up as a
+				// rollback the way a switch failure is allowed to.
+				logf("directive upgrade-system FAILED without a clean rollback: %v", err)
+				escalate(ctx, n, spec.Name, "OS upgrade (reboot)", d.Payload, err)
+				return failed(err.Error())
+			}
+			logf("directive upgrade-system applied: rebooted into %s", d.Payload)
+			return done
 		}
 		logf("directive kind=upgrade-system: switch to %s", d.Payload)
 		if _, err := up.Upgrade(uctx, spec, d.Payload); err != nil {

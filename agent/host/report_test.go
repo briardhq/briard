@@ -33,6 +33,9 @@ type fakeUpgrader struct {
 	staged            string                 // Stage's closure (V3.17b)
 	stagedFrom        guestagent.StageSource // zero in production
 	stageErr          error                  // when set, staging fails and nothing may switch
+	rebootTarget      string                 // RebootUpgrade's closure (V3.17c2)
+	rebootErr         error                  // when set, the reboot upgrade fails
+	rebootRolledBack  bool                   // ...and whether it got the node back
 }
 
 func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error) {
@@ -63,6 +66,11 @@ func (f *fakeUpgrader) ActivationMethod(_ context.Context, target string) (guest
 func (f *fakeUpgrader) Converge(_ context.Context, spec model.ServiceSpec, target string) error {
 	f.convCalled, f.spec, f.target = true, spec, target
 	return f.err
+}
+
+func (f *fakeUpgrader) RebootUpgrade(_ context.Context, spec model.ServiceSpec, target string) (bool, error) {
+	f.spec, f.rebootTarget = spec, target
+	return f.rebootRolledBack, f.rebootErr
 }
 
 func (f *fakeUpgrader) WriteCert(_ context.Context, cert, key string) error {
@@ -194,26 +202,63 @@ func TestApplyDirectiveUpgradeSystemDecidesActivationFirst(t *testing.T) {
 	}
 }
 
-// V3.17c1: a target needing a reboot is REFUSED until (c2) exists — never switched anyway.
-// Switching a kernel/initrd change in band would leave the guest running userland from one
-// generation on a kernel from another, which is the exact mismatch a reboot avoids. The
-// node keeps its current generation, so the outcome is failed, not rolled-back.
-func TestApplyDirectiveUpgradeSystemRefusesRebootTarget(t *testing.T) {
-	up := &fakeUpgrader{activation: guest.ActivateReboot, activationReasons: []string{"kernel", "initrd"}}
-	fn := &fakeNotifier{}
+// V3.17c1/c2: a target needing a reboot takes the reboot path, and must NEVER take the switch
+// one — switching a kernel/initrd change in band would leave the guest running userland from
+// one generation on a kernel from another, the exact mismatch a reboot exists to avoid. The
+// three outcomes are separated because the cloud acts on them differently: the node is on the
+// target, back on its old code, or somewhere a human has to look.
+func TestApplyDirectiveUpgradeSystemRebootTarget(t *testing.T) {
+	const target = "/nix/store/abc-nixos-system"
+	for _, tc := range []struct {
+		name      string
+		err       error
+		back      bool
+		want      string
+		wantAlert int
+	}{
+		{name: "booted and gated", want: api.OutcomeDone},
+		{name: "gate tripped, node recovered", err: fmt.Errorf("health-gate"), back: true, want: api.OutcomeRolledBack, wantAlert: 1},
+		{name: "no clean rollback", err: fmt.Errorf("disk not restored"), want: api.OutcomeFailed, wantAlert: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := &fakeUpgrader{
+				activation: guest.ActivateReboot, activationReasons: []string{"kernel", "initrd"},
+				rebootErr: tc.err, rebootRolledBack: tc.back,
+			}
+			fn := &fakeNotifier{}
+			spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/d"}
+			o := applyDirective(context.Background(), api.Directive{ID: "7", Kind: api.DirectiveUpgradeSystem, Payload: target}, up, spec, "img:v0", fn, nil, nil, func(string, ...any) {})
+			if up.sysCalled {
+				t.Error("switched a reboot-only target — that is the switch-then-maybe-reboot the rule forbids")
+			}
+			if up.rebootTarget != target {
+				t.Errorf("reboot upgrade drove %q, want the target %q", up.rebootTarget, target)
+			}
+			if o.State != tc.want {
+				t.Errorf("outcome = %+v, want %s", o, tc.want)
+			}
+			if len(fn.alerts) != tc.wantAlert {
+				t.Errorf("escalations = %+v, want %d", fn.alerts, tc.wantAlert)
+			}
+		})
+	}
+}
+
+// The staging half must still gate the reboot path: a closure that never arrived cannot be
+// booted into, and reporting a rollback for bytes that never landed would claim a recovery
+// that never ran (V3.17b).
+func TestApplyDirectiveUpgradeSystemRebootNeedsStagingFirst(t *testing.T) {
+	up := &fakeUpgrader{
+		activation: guest.ActivateReboot, activationReasons: []string{"kernel"},
+		stageErr: fmt.Errorf("no route to cache"),
+	}
 	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/d"}
-	o := applyDirective(context.Background(), api.Directive{ID: "7", Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", fn, nil, nil, func(string, ...any) {})
-	if up.sysCalled {
-		t.Error("switched a reboot-only target — that is the switch-then-maybe-reboot the rule forbids")
+	o := applyDirective(context.Background(), api.Directive{ID: "9", Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc"}, up, spec, "img:v0", &fakeNotifier{}, nil, nil, func(string, ...any) {})
+	if up.rebootTarget != "" {
+		t.Errorf("rebooted into %q after staging failed", up.rebootTarget)
 	}
 	if o.State != api.OutcomeFailed {
-		t.Errorf("outcome = %+v, want failed", o)
-	}
-	if !strings.Contains(o.Detail, "kernel") {
-		t.Errorf("detail = %q, want it to name what forced the reboot", o.Detail)
-	}
-	if len(fn.alerts) != 1 {
-		t.Errorf("a refused upgrade must escalate once, got %+v", fn.alerts)
+		t.Errorf("outcome = %+v, want failed (nothing was touched, so nothing rolled back)", o)
 	}
 }
 
