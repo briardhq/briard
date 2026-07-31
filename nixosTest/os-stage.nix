@@ -125,6 +125,10 @@ pkgs.testers.runNixOSTest {
     # only: journalctl prefixes every line with a timestamp/unit, so '^STAGED$' would never
     # match, and an unanchored 'STAGED' would be satisfied by STAGED_SYSTEM.
     host.wait_until_succeeds("journalctl -u briard-driver | grep -qE 'STAGED$'", timeout=900)
+    # V3.17c1: the activation method was decided from a REAL toplevel's boot components,
+    # before activating. A userland-only delta must read as `switch`; `reboot` here would
+    # mean every routine update costs a boot.
+    host.wait_until_succeeds("journalctl -u briard-driver | grep -q 'ACTIVATION method=switch'", timeout=900)
     # STAGED_SYSTEM = the fetched closure is not just present but activated and running.
     host.wait_until_succeeds("journalctl -u briard-driver | grep -q STAGED_SYSTEM", timeout=900)
 

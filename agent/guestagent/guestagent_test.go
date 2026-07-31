@@ -809,6 +809,54 @@ func TestStageRefusesEmptyClosure(t *testing.T) {
 	}
 }
 
+// V3.17c1: os.components resolves the four boot-critical symlinks and reads kernel-params
+// as a FILE. An empty closure means the BOOTED generation — not /run/current-system, which
+// a switch-only update moves out from under the running kernel.
+func TestComponentsReadsBootedByDefault(t *testing.T) {
+	f := &fakeExec{output: []byte("/nix/store/xxx\n")}
+	g := dial(t, f)
+	if _, err := g.Components(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"readlink", "-f", "/run/booted-system/kernel"},
+		{"readlink", "-f", "/run/booted-system/initrd"},
+		{"readlink", "-f", "/run/booted-system/kernel-modules"},
+		{"readlink", "-f", "/run/booted-system/systemd"},
+		{"cat", "/run/booted-system/kernel-params"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v,\nwant %v", f.runs, want)
+	}
+}
+
+// A named closure is read from that closure, and the values come back in the right fields —
+// a transposition here would silently compare a kernel against an initrd and read as
+// "changed", turning every update into a reboot.
+func TestComponentsReadsNamedClosureIntoFields(t *testing.T) {
+	f := &fakeExec{runFn: func(name string, args []string) ([]byte, error) {
+		if name == "cat" {
+			return []byte("console=ttyS0 quiet\n"), nil
+		}
+		return []byte("/resolved" + args[len(args)-1] + "\n"), nil
+	}}
+	g := dial(t, f)
+	c, err := g.Components(context.Background(), "/nix/store/tgt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := SystemComponents{
+		Kernel:        "/resolved/nix/store/tgt/kernel",
+		Initrd:        "/resolved/nix/store/tgt/initrd",
+		KernelModules: "/resolved/nix/store/tgt/kernel-modules",
+		Systemd:       "/resolved/nix/store/tgt/systemd",
+		KernelParams:  "console=ttyS0 quiet",
+	}
+	if c != want {
+		t.Errorf("components = %+v,\nwant %+v", c, want)
+	}
+}
+
 func TestSwitchSetsProfileAndActivates(t *testing.T) {
 	f := &fakeExec{}
 	g := dial(t, f)

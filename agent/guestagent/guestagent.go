@@ -77,6 +77,7 @@ const (
 	verbDataGC        = "data.gc"        // prune old pre-upgrade snapshots (retention, V1.2b)
 	verbOSSystem      = "os.system"      // readlink -f /run/current-system -> closure store path
 	verbOSStage       = "os.stage"       // nix-store --realise: pull a closure INTO the store (V3.17b)
+	verbOSComponents  = "os.components"  // read a closure's boot-critical parts, for the reboot decision (V3.17c1)
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
 	verbOSPin         = "os.pin"         // pin the system closure the data expects (§7.7, whole-OS)
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
@@ -161,7 +162,7 @@ var guestCapabilities = []string{
 	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadHealth, verbPayloadSince, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
 	verbServiceRender, verbServiceProvision, verbServiceManifest, verbReactorActive,
-	verbOSSystem, verbOSStage, verbOSSwitch, verbOSPin, verbOSReqSystem,
+	verbOSSystem, verbOSStage, verbOSComponents, verbOSSwitch, verbOSPin, verbOSReqSystem,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
 	verbResources,
@@ -171,6 +172,10 @@ var guestCapabilities = []string{
 const (
 	// currentSystem resolves to the running system's closure store path (the code identity).
 	currentSystem = "/run/current-system"
+	// bootedSystem is the generation this kernel actually booted -- NOT currentSystem, which a
+	// switch-only update moves out from under it. It is the honest reference for "would this
+	// take a reboot?" (V3.17c1): the kernel in the machine is the booted one.
+	bootedSystem = "/run/booted-system"
 	// systemProfile is the profile os.switch repoints to roll the whole-VM generation.
 	systemProfile = "/nix/var/nix/profiles/system"
 	// journalDir + containerStore are the appliance growth surfaces the resource telemetry
@@ -249,6 +254,25 @@ type stageRequest struct {
 	Path    string `json:"path"`
 	From    string `json:"from,omitempty"`
 	FromKey string `json:"from_key,omitempty"`
+}
+
+// SystemComponents are the parts of a system closure that a running kernel cannot be
+// talked out of: swapping them takes a boot, not a `switch-to-configuration switch`
+// (V3.17c1). Every field is a resolved store path except KernelParams, which is the
+// literal command line — a params change is invisible in the store paths and still needs a
+// boot to take effect.
+//
+// This is FACTS, not a verdict: the guest reads, the host decides
+// ([[logic-on-host-by-default]]). That split is what makes the decision exhaustively
+// unit-testable on the host without a live guest, and it keeps the policy — which
+// differences are worth a reboot — in one place instead of baked into a guest binary that
+// updates on its own schedule.
+type SystemComponents struct {
+	Kernel        string `json:"kernel"`
+	Initrd        string `json:"initrd"`
+	KernelModules string `json:"kernel_modules"`
+	Systemd       string `json:"systemd"`
+	KernelParams  string `json:"kernel_params"`
 }
 
 // StageSource overrides where one Stage call fetches from: a binary cache URL and the
@@ -703,6 +727,40 @@ func dispatch(x Executor) dispatchFunc {
 				}
 			}
 			return nil, run("nix-store", args...)
+		case verbOSComponents:
+			req, err := systemReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			// Empty path = the BOOTED generation, the reference the host diffs against.
+			root := req.Path
+			if root == "" {
+				root = bootedSystem
+			}
+			var c SystemComponents
+			for _, f := range []struct {
+				name string
+				out  *string
+			}{
+				{"kernel", &c.Kernel},
+				{"initrd", &c.Initrd},
+				{"kernel-modules", &c.KernelModules},
+				{"systemd", &c.Systemd},
+			} {
+				out, err := x.Run(ctx, "readlink", "-f", root+"/"+f.name)
+				if err != nil {
+					return nil, fmt.Errorf("os.components: %s/%s: %w", root, f.name, err)
+				}
+				*f.out = strings.TrimSpace(string(out))
+			}
+			// kernel-params is a FILE, not a link: the command line is not a store path, so a
+			// params-only change leaves every other field identical while still needing a boot.
+			out, err := x.Run(ctx, "cat", root+"/kernel-params")
+			if err != nil {
+				return nil, fmt.Errorf("os.components: %s/kernel-params: %w", root, err)
+			}
+			c.KernelParams = strings.TrimSpace(string(out))
+			return c, nil
 		case verbOSSwitch:
 			req, err := systemReq(payload)
 			if err != nil {
@@ -1517,6 +1575,16 @@ func (g *Client) SystemPath(ctx context.Context) (string, error) {
 // its image; a caller sets it to override that for one call (see StageSource).
 func (g *Client) Stage(ctx context.Context, closure string, src StageSource) error {
 	return g.c.call(ctx, verbOSStage, stageRequest{Path: closure, From: src.URL, FromKey: src.Key}, nil)
+}
+
+// Components reads a closure's boot-critical parts (V3.17c1). An empty closure reads the
+// BOOTED generation -- the reference to diff a staged target against, since that is the
+// kernel actually running. The host compares the two and picks the activation method;
+// this call has no opinion.
+func (g *Client) Components(ctx context.Context, closure string) (SystemComponents, error) {
+	var c SystemComponents
+	err := g.c.call(ctx, verbOSComponents, systemRequest{Path: closure}, &c)
+	return c, err
 }
 
 // Switch points the system profile at closure (a store path) and activates it -- the

@@ -17,18 +17,22 @@ import (
 
 // fakeUpgrader records the upgrade call a directive drives.
 type fakeUpgrader struct {
-	spec           model.ServiceSpec
-	oldImg, newImg string
-	target         string // Upgrade's system closure (whole-OS)
-	certCert       string // WriteCert's cert PEM
-	certKey        string // WriteCert's key PEM
-	err            error
-	called         bool
-	sysCalled      bool
-	convCalled     bool
-	staged         string                 // Stage's closure (V3.17b)
-	stagedFrom     guestagent.StageSource // zero in production
-	stageErr       error                  // when set, staging fails and nothing may switch
+	spec              model.ServiceSpec
+	oldImg, newImg    string
+	target            string // Upgrade's system closure (whole-OS)
+	certCert          string // WriteCert's cert PEM
+	certKey           string // WriteCert's key PEM
+	err               error
+	called            bool
+	sysCalled         bool
+	convCalled        bool
+	activation        guest.Activation // ActivationMethod's verdict; "" -> switch (V3.17c1)
+	activationReasons []string
+	activationErr     error
+	activationFor     string                 // the closure ActivationMethod was asked about
+	staged            string                 // Stage's closure (V3.17b)
+	stagedFrom        guestagent.StageSource // zero in production
+	stageErr          error                  // when set, staging fails and nothing may switch
 }
 
 func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error) {
@@ -44,6 +48,16 @@ func (f *fakeUpgrader) Upgrade(_ context.Context, spec model.ServiceSpec, target
 func (f *fakeUpgrader) Stage(_ context.Context, closure string, src guestagent.StageSource) error {
 	f.staged, f.stagedFrom = closure, src
 	return f.stageErr
+}
+
+// Defaults to a switch when unset, so tests about other things don't all have to opt into
+// an activation method; the reboot/error cases set it explicitly.
+func (f *fakeUpgrader) ActivationMethod(_ context.Context, target string) (guest.Activation, []string, error) {
+	f.activationFor = target
+	if f.activation == "" && f.activationErr == nil {
+		return guest.ActivateSwitch, nil, nil
+	}
+	return f.activation, f.activationReasons, f.activationErr
 }
 
 func (f *fakeUpgrader) Converge(_ context.Context, spec model.ServiceSpec, target string) error {
@@ -161,6 +175,56 @@ func TestApplyDirectiveUpgradeSystemStageFailureDoesNotSwitch(t *testing.T) {
 	}
 	if len(fn.alerts) != 1 {
 		t.Errorf("a failed stage must escalate once, got %+v", fn.alerts)
+	}
+}
+
+// V3.17c1: the activation method is decided BEFORE anything is touched, and against the
+// closure about to be activated. Ordering matters as much as the verdict — deciding after
+// the switch would be deciding after the point of no return.
+func TestApplyDirectiveUpgradeSystemDecidesActivationFirst(t *testing.T) {
+	up := &fakeUpgrader{}
+	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/d"}
+	const target = "/nix/store/abc-nixos-system"
+	applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: target}, up, spec, "img:v0", nil, nil, nil, func(string, ...any) {})
+	if up.activationFor != target {
+		t.Errorf("activation checked for %q, want the target %q", up.activationFor, target)
+	}
+	if !up.sysCalled {
+		t.Error("a switch-only target must still upgrade")
+	}
+}
+
+// V3.17c1: a target needing a reboot is REFUSED until (c2) exists — never switched anyway.
+// Switching a kernel/initrd change in band would leave the guest running userland from one
+// generation on a kernel from another, which is the exact mismatch a reboot avoids. The
+// node keeps its current generation, so the outcome is failed, not rolled-back.
+func TestApplyDirectiveUpgradeSystemRefusesRebootTarget(t *testing.T) {
+	up := &fakeUpgrader{activation: guest.ActivateReboot, activationReasons: []string{"kernel", "initrd"}}
+	fn := &fakeNotifier{}
+	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/d"}
+	o := applyDirective(context.Background(), api.Directive{ID: "7", Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc-nixos-system"}, up, spec, "img:v0", fn, nil, nil, func(string, ...any) {})
+	if up.sysCalled {
+		t.Error("switched a reboot-only target — that is the switch-then-maybe-reboot the rule forbids")
+	}
+	if o.State != api.OutcomeFailed {
+		t.Errorf("outcome = %+v, want failed", o)
+	}
+	if !strings.Contains(o.Detail, "kernel") {
+		t.Errorf("detail = %q, want it to name what forced the reboot", o.Detail)
+	}
+	if len(fn.alerts) != 1 {
+		t.Errorf("a refused upgrade must escalate once, got %+v", fn.alerts)
+	}
+}
+
+// If the method can't be determined at all, refuse too: an unknown answer is not a licence
+// to guess the cheap one.
+func TestApplyDirectiveUpgradeSystemRefusesOnActivationError(t *testing.T) {
+	up := &fakeUpgrader{activationErr: fmt.Errorf("guest unreachable")}
+	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/d"}
+	o := applyDirective(context.Background(), api.Directive{ID: "8", Kind: api.DirectiveUpgradeSystem, Payload: "/nix/store/abc"}, up, spec, "img:v0", &fakeNotifier{}, nil, nil, func(string, ...any) {})
+	if up.sysCalled || o.State != api.OutcomeFailed {
+		t.Errorf("switched=%v outcome=%+v, want no switch and failed", up.sysCalled, o)
 	}
 }
 

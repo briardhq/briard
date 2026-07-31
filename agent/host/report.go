@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"strings"
 	"time"
 
 	"briard.io/agent/guest"
@@ -70,9 +71,10 @@ func (cr *certRequester) keyFor(name string) string {
 type upgrader interface {
 	UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error)
 	Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error)
-	Stage(ctx context.Context, closure string, src guestagent.StageSource) error // V3.17b: pull the closure in BEFORE anything switches to it
-	Converge(ctx context.Context, spec model.ServiceSpec, target string) error   // V2.0c: host-driven failover code↔data converge
-	WriteCert(ctx context.Context, cert, key string) error                       // V1.6b: apply a renewed cert to the vol
+	Stage(ctx context.Context, closure string, src guestagent.StageSource) error             // V3.17b: pull the closure in BEFORE anything switches to it
+	ActivationMethod(ctx context.Context, target string) (guest.Activation, []string, error) // V3.17c1: switch-only or reboot-only, decided before activating
+	Converge(ctx context.Context, spec model.ServiceSpec, target string) error               // V2.0c: host-driven failover code↔data converge
+	WriteCert(ctx context.Context, cert, key string) error                                   // V1.6b: apply a renewed cert to the vol
 }
 
 // selfUpdater is the slice of the V3.4c host-agent self-update the agent-update directive drives
@@ -152,6 +154,27 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		if err := up.Stage(uctx, d.Payload, guestagent.StageSource{}); err != nil {
 			logf("directive upgrade-system: staging failed, not switching (node unchanged): %v", err)
 			escalate(ctx, n, spec.Name, "OS stage", d.Payload, err)
+			return failed(err.Error())
+		}
+		// Decide HOW to activate before touching anything (V3.17c1, §7 flow 3). Committing
+		// up front is the whole rule: a switch that discovers halfway through that it needed
+		// a boot has already replaced the running services, leaving no honest rollback point
+		// and a health-gate judging a state that is neither generation.
+		method, reasons, err := up.ActivationMethod(uctx, d.Payload)
+		if err != nil {
+			logf("directive upgrade-system: could not determine activation method, not switching: %v", err)
+			escalate(ctx, n, spec.Name, "OS activation check", d.Payload, err)
+			return failed(err.Error())
+		}
+		if method != guest.ActivateSwitch {
+			// Reboot-only activation is V3.17(c2) and does not exist yet, so REFUSE rather
+			// than switch anyway. Refusing leaves a healthy node running its current
+			// generation, which is the safe end state; switching a kernel/initrd change in
+			// band would leave the guest running userland from one generation on a kernel
+			// from another -- exactly the mismatch a reboot exists to avoid.
+			err := fmt.Errorf("target needs reboot activation (%s changed); reboot is not built yet [V3.17c2]", strings.Join(reasons, ", "))
+			logf("directive upgrade-system: %v — node left on its current generation", err)
+			escalate(ctx, n, spec.Name, "OS upgrade needs reboot", d.Payload, err)
 			return failed(err.Error())
 		}
 		logf("directive kind=upgrade-system: switch to %s", d.Payload)

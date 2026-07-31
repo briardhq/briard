@@ -101,6 +101,7 @@ type control interface {
 	GCSnapshots(ctx context.Context, dir, prefix string, keep int) error
 	SystemPath(ctx context.Context) (string, error)
 	Stage(ctx context.Context, closure string, src guestagent.StageSource) error
+	Components(ctx context.Context, closure string) (guestagent.SystemComponents, error)
 	Switch(ctx context.Context, closure string) error
 	SystemPin(ctx context.Context, closure string) error
 	PayloadPin(ctx context.Context, ref string) error
@@ -237,6 +238,74 @@ func (m *Manager) Switch(ctx context.Context, closure string) error {
 // what it ran before — a refusal, not a rollback, since nothing was touched yet.
 func (m *Manager) Stage(ctx context.Context, closure string, src guestagent.StageSource) error {
 	return m.ctl.Stage(ctx, closure, src)
+}
+
+// Activation is how a staged generation must be brought into service (V3.17c1).
+type Activation string
+
+const (
+	// ActivateSwitch: `switch-to-configuration switch`, in band, no downtime.
+	ActivateSwitch Activation = "switch"
+	// ActivateReboot: install as boot default and reboot. The guest keeps serving until
+	// the reboot, so this is not "worse" -- it is a different, heavier shape, and on an HA
+	// pair it is a failover rather than an outage.
+	ActivateReboot Activation = "reboot"
+)
+
+// ActivationFor decides how a target must be activated by diffing it against the BOOTED
+// generation, and returns the component names that forced a reboot (empty for a switch) so
+// the decision explains itself in a log rather than being a bare verdict.
+//
+// The rule this implements is "commit to ONE method before activating, never
+// switch-then-maybe-reboot" (§7 flow 3). A switch that discovers halfway through that it
+// needed a boot has already replaced the running system's services; there is no honest
+// rollback point left, and the health-gate would be judging a state that is neither
+// generation. Deciding first means rollback robustness scales with the change: a cheap
+// change gets an in-band switch-back, a kernel change gets a real prior boot.
+//
+// The reference is the BOOTED generation, not the current one: after a switch-only update
+// they differ, and it is the booted kernel that is actually running. (Our own policy keeps
+// them consistent -- a switch-only update never changes the kernel -- so today the two
+// agree; comparing against booted is right for the reason, not just the result.)
+//
+// systemd counts. NixOS itself re-execs PID 1 rather than demanding a boot, and we are
+// deliberately stricter: a re-exec'd init is a third state, neither generation as-booted,
+// and the health-gate's verdict is only meaningful about a state we can return to.
+func ActivationFor(booted, target guestagent.SystemComponents) (Activation, []string) {
+	var reasons []string
+	for _, d := range []struct {
+		name          string
+		before, after string
+	}{
+		{"kernel", booted.Kernel, target.Kernel},
+		{"initrd", booted.Initrd, target.Initrd},
+		{"kernel-modules", booted.KernelModules, target.KernelModules},
+		{"systemd", booted.Systemd, target.Systemd},
+		{"kernel-params", booted.KernelParams, target.KernelParams},
+	} {
+		if d.before != d.after {
+			reasons = append(reasons, d.name)
+		}
+	}
+	if len(reasons) > 0 {
+		return ActivateReboot, reasons
+	}
+	return ActivateSwitch, nil
+}
+
+// ActivationMethod reads both sides over the control channel and applies ActivationFor:
+// the target's components against the booted generation's.
+func (m *Manager) ActivationMethod(ctx context.Context, target string) (Activation, []string, error) {
+	booted, err := m.ctl.Components(ctx, "") // "" = the booted generation
+	if err != nil {
+		return "", nil, fmt.Errorf("read booted components: %w", err)
+	}
+	want, err := m.ctl.Components(ctx, target)
+	if err != nil {
+		return "", nil, fmt.Errorf("read target components %s: %w", target, err)
+	}
+	method, reasons := ActivationFor(booted, want)
+	return method, reasons, nil
 }
 
 // probeReady reports whether the payload's health endpoint answers 200. It prefers the in-guest

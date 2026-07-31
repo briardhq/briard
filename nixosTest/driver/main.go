@@ -185,6 +185,30 @@ func runStage(ctx context.Context, g *guestagent.Client, target string, src gues
 	}
 	fmt.Println("STAGED")
 
+	// V3.17c1: decide HOW to activate before activating, against a REAL toplevel. The unit
+	// tests cover the policy; what only a live guest can prove is that the four boot
+	// components are actually readable where we think they are (`readlink` on
+	// kernel/initrd/kernel-modules/systemd, `cat` on kernel-params) on both the booted
+	// system and a staged closure. The target here differs from the booted generation by one
+	// userland file, so the honest answer is `switch` -- if this ever says `reboot`, either
+	// the fixture stopped being a userland-only delta or the component reads are lying, and
+	// both would make every routine update cost a boot.
+	var booted, want guestagent.SystemComponents
+	if err := call(30*time.Second, func(c context.Context) (err error) { booted, err = g.Components(c, ""); return }); err != nil {
+		log.Fatalf("read booted components: %v", err)
+	}
+	if err := call(30*time.Second, func(c context.Context) (err error) { want, err = g.Components(c, target); return }); err != nil {
+		log.Fatalf("read target components: %v", err)
+	}
+	if booted.Kernel == "" || booted.KernelParams == "" {
+		log.Fatalf("booted components came back empty (%+v) -- the reads are not seeing a real toplevel", booted)
+	}
+	method, reasons := guest.ActivationFor(booted, want)
+	if method != guest.ActivateSwitch {
+		log.Fatalf("activation = %s %v for a userland-only delta; want switch", method, reasons)
+	}
+	fmt.Printf("ACTIVATION method=%s\n", method)
+
 	// And it is usable: activate it and prove the guest now runs it.
 	if err := call(5*time.Minute, func(c context.Context) error { return g.Switch(c, target) }); err != nil {
 		log.Fatalf("switch to staged %s: %v", target, err)
