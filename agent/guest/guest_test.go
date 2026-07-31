@@ -21,6 +21,8 @@ type fakeControl struct {
 	system                  string   // current system path (SystemPath)
 	switches                []string // closures passed to Switch, in order
 	switchErr               error    // Switch returns this (converge can't reach the staged closure)
+	stagedBoot              []string // closures passed to StageBoot, in order (V3.17c2)
+	stageBootErr            error
 	snapDataDir, snapTo     string
 	snapErr                 error
 	restoreFrom, restoreDir string
@@ -83,6 +85,11 @@ func (f *fakeControl) Switch(_ context.Context, closure string) error {
 	f.switches = append(f.switches, closure)
 	f.ops = append(f.ops, "switch")
 	return f.switchErr
+}
+func (f *fakeControl) StageBoot(_ context.Context, closure string) error {
+	f.stagedBoot = append(f.stagedBoot, closure)
+	f.ops = append(f.ops, "stageboot")
+	return f.stageBootErr
 }
 func (f *fakeControl) PayloadPin(_ context.Context, ref string) error {
 	f.pins = append(f.pins, ref)
@@ -263,7 +270,7 @@ func TestAwaitReadyPollsOnDetachedContext(t *testing.T) {
 		pollCtxCancelled = hctx.Err() != nil // fixed: poll ctx is detached, so still live here
 	}
 
-	if err := m.awaitReady(ctx, haSpec); err == nil {
+	if err := m.AwaitReady(ctx, haSpec); err == nil {
 		t.Fatal("awaitReady should return the health-gate deadline error")
 	}
 	if pollCtxCancelled {

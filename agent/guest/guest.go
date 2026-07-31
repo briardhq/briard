@@ -103,6 +103,7 @@ type control interface {
 	Stage(ctx context.Context, closure string, src guestagent.StageSource) error
 	Components(ctx context.Context, closure string) (guestagent.SystemComponents, error)
 	Switch(ctx context.Context, closure string) error
+	StageBoot(ctx context.Context, closure string) error
 	SystemPin(ctx context.Context, closure string) error
 	PayloadPin(ctx context.Context, ref string) error
 	WriteCert(ctx context.Context, cert, key string) error
@@ -238,6 +239,26 @@ func (m *Manager) Switch(ctx context.Context, closure string) error {
 // what it ran before — a refusal, not a rollback, since nothing was touched yet.
 func (m *Manager) Stage(ctx context.Context, closure string, src guestagent.StageSource) error {
 	return m.ctl.Stage(ctx, closure, src)
+}
+
+// StageBoot makes a staged closure BOOTABLE without making it the default (V3.17c2): it
+// registers the closure in a `staging` system profile and reinstalls the bootloader from
+// the *running* system, so grub gains an entry while its default entry does not move.
+//
+// This is the reboot path's counterpart to Switch, and the asymmetry is the safety: after
+// StageBoot the disk still boots what it booted before, and which generation actually comes
+// up is decided per-launch by the host (QEMUSpec.BootStaging). So the rollback is to not
+// pass a flag, and nothing armed on disk can survive into a snapshot restore.
+func (m *Manager) StageBoot(ctx context.Context, closure string) error {
+	return m.ctl.StageBoot(ctx, closure)
+}
+
+// SystemPin records the closure the data expects, on the replicated volume (§7.7), so a
+// peer that promotes mid-window converges to the same code instead of serving the data with
+// whatever it happens to be running. Exposed because the reboot path (V3.17c2) runs its
+// bracket host-side and needs the same pin at the same point as Upgrade does.
+func (m *Manager) SystemPin(ctx context.Context, closure string) error {
+	return m.ctl.SystemPin(ctx, closure)
 }
 
 // Activation is how a staged generation must be brought into service (V3.17c1).
@@ -380,16 +401,16 @@ func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
 func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (ref SnapshotRef, err error) {
 	// Sample the pre-upgrade readiness baseline while the old code still serves (§7.4);
 	// no-op unless an assessor is configured.
-	rd := m.captureBaseline(ctx)
+	rd := m.CaptureBaseline(ctx)
 	// Hold drbd-reactor's promoter (maintenance mode) so a planned payload stop isn't
 	// treated as a failure; resume ALWAYS (even on rollback) or the resource is left
 	// unmanaged. Resume runs on a detached context so a tripped deadline can't skip it.
 	m.cfg.Logf("upgrade %s -> %s: enter maintenance", spec.Name, target)
-	if e := m.enterMaintenance(ctx); e != nil {
+	if e := m.EnterMaintenance(ctx); e != nil {
 		return SnapshotRef{}, fmt.Errorf("enter maintenance: %w", e)
 	}
 	defer func() {
-		if e := m.exitMaintenance(ctx); e != nil {
+		if e := m.ExitMaintenance(ctx); e != nil {
 			err = errors.Join(err, fmt.Errorf("exit maintenance: %w", e))
 		}
 	}()
@@ -420,11 +441,11 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 	if e := m.Start(ctx, spec); e != nil {
 		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("start: %w", e))
 	}
-	if e := m.awaitReady(ctx, spec); e != nil {
+	if e := m.AwaitReady(ctx, spec); e != nil {
 		m.cfg.Logf("upgrade %s: health-gate tripped (%v) -> rollback", spec.Name, e)
 		return ref, m.rollback(ctx, spec, ref, e)
 	}
-	if e := m.assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
+	if e := m.Assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
 		m.cfg.Logf("upgrade %s: readiness gate tripped (%v) -> rollback", spec.Name, e)
 		return ref, m.rollback(ctx, spec, ref, e)
 	}
@@ -441,13 +462,13 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 // mid-window safely converges to the same image (converge-at-promotion). newImage /
 // oldImage must be pre-staged on this node (warm-standby); the pin is a selector.
 func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (ref SnapshotRef, err error) {
-	rd := m.captureBaseline(ctx) // pre-upgrade readiness signal, old payload still serving (§7.4)
+	rd := m.CaptureBaseline(ctx) // pre-upgrade readiness signal, old payload still serving (§7.4)
 	m.cfg.Logf("upgrade %s -> %s: enter maintenance", spec.Name, newImage)
-	if e := m.enterMaintenance(ctx); e != nil {
+	if e := m.EnterMaintenance(ctx); e != nil {
 		return SnapshotRef{}, fmt.Errorf("enter maintenance: %w", e)
 	}
 	defer func() {
-		if e := m.exitMaintenance(ctx); e != nil {
+		if e := m.ExitMaintenance(ctx); e != nil {
 			err = errors.Join(err, fmt.Errorf("exit maintenance: %w", e))
 		}
 	}()
@@ -469,11 +490,11 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 	if e := m.Start(ctx, spec); e != nil {
 		return ref, m.rollbackPayload(ctx, spec, ref, fmt.Errorf("start: %w", e))
 	}
-	if e := m.awaitReady(ctx, spec); e != nil {
+	if e := m.AwaitReady(ctx, spec); e != nil {
 		m.cfg.Logf("upgrade %s: health-gate tripped (%v) -> rollback", spec.Name, e)
 		return ref, m.rollbackPayload(ctx, spec, ref, e)
 	}
-	if e := m.assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
+	if e := m.Assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
 		m.cfg.Logf("upgrade %s: readiness gate tripped (%v) -> rollback", spec.Name, e)
 		return ref, m.rollbackPayload(ctx, spec, ref, e)
 	}
@@ -497,11 +518,11 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 // meanwhile. That deferral IS the safety, exactly as the gate's refuse branch.
 func (m *Manager) Converge(ctx context.Context, spec model.ServiceSpec, target string) (err error) {
 	m.cfg.Logf("converge %s: enter maintenance (code -> %s)", spec.Name, target)
-	if e := m.enterMaintenance(ctx); e != nil {
+	if e := m.EnterMaintenance(ctx); e != nil {
 		return fmt.Errorf("enter maintenance: %w", e)
 	}
 	defer func() {
-		if e := m.exitMaintenance(ctx); e != nil {
+		if e := m.ExitMaintenance(ctx); e != nil {
 			err = errors.Join(err, fmt.Errorf("exit maintenance: %w", e))
 		}
 	}()
@@ -547,7 +568,7 @@ func (m *Manager) rollbackPayload(ctx context.Context, spec model.ServiceSpec, r
 }
 
 // enterMaintenance holds the promoter for the payload's resource, if configured.
-func (m *Manager) enterMaintenance(ctx context.Context) error {
+func (m *Manager) EnterMaintenance(ctx context.Context) error {
 	if m.cfg.ReactorSnippet == "" {
 		return nil
 	}
@@ -556,7 +577,7 @@ func (m *Manager) enterMaintenance(ctx context.Context) error {
 
 // exitMaintenance resumes the promoter, on a detached context (recovery-critical: it
 // must run even when the upgrade context is already cancelled).
-func (m *Manager) exitMaintenance(ctx context.Context) error {
+func (m *Manager) ExitMaintenance(ctx context.Context) error {
 	if m.cfg.ReactorSnippet == "" {
 		return nil
 	}
@@ -572,7 +593,7 @@ func (m *Manager) exitMaintenance(ctx context.Context) error {
 // detaching, the upgrade deadline is observed only in the select below — between polls,
 // never during one — so the channel handed to rollback is always live. The detached
 // poll is itself bounded (healthPollTimeout) so a wedged guest can't stall it.
-func (m *Manager) awaitReady(ctx context.Context, spec model.ServiceSpec) error {
+func (m *Manager) AwaitReady(ctx context.Context, spec model.ServiceSpec) error {
 	for {
 		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.cfg.healthPollTimeout)
 		h, err := m.Health(hctx, spec)
@@ -591,7 +612,7 @@ func (m *Manager) awaitReady(ctx context.Context, spec model.ServiceSpec) error 
 // readiness carries the pre-upgrade baseline from capture (before quiesce) to the
 // post-floor assessment. The zero value (no assessor, or a baseline that couldn't be
 // captured) makes assess a no-op — the floor + rollback window stand alone.
-type readiness struct {
+type Readiness struct {
 	base Baseline
 	on   bool
 }
@@ -599,16 +620,16 @@ type readiness struct {
 // captureBaseline samples the assessor's pre-upgrade signal while the old payload still
 // serves. A missing assessor or a capture failure degrades to the floor-only gate (S1
 // never blocks an upgrade because its own telemetry failed — the safe direction).
-func (m *Manager) captureBaseline(ctx context.Context) readiness {
+func (m *Manager) CaptureBaseline(ctx context.Context) Readiness {
 	if m.cfg.ReadinessAssessor == nil {
-		return readiness{}
+		return Readiness{}
 	}
 	base, err := m.cfg.ReadinessAssessor.Baseline(ctx)
 	if err != nil {
 		m.cfg.Logf("readiness: baseline capture failed (%v) -> floor-only gate", err)
-		return readiness{}
+		return Readiness{}
 	}
-	return readiness{base: base, on: true}
+	return Readiness{base: base, on: true}
 }
 
 // assess runs the differential S1 gate above the liveness floor (§7.4). It returns a
@@ -616,7 +637,7 @@ func (m *Manager) captureBaseline(ctx context.Context) readiness {
 // Hold keeps the upgrade but is surfaced loudly (freeze/notify delivery is V3.5), and a
 // Pass keeps it silently. A nil assessor, uncaptured baseline, or an assess failure is a
 // no-op — never an auto-rollback on our own signal breaking.
-func (m *Manager) assess(ctx context.Context, r readiness) error {
+func (m *Manager) Assess(ctx context.Context, r Readiness) error {
 	if !r.on {
 		return nil
 	}
