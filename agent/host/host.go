@@ -30,6 +30,7 @@ import (
 	"briard.io/agent/guestagent"
 	"briard.io/agent/overlay"
 	"briard.io/agent/platform"
+	"briard.io/agent/quadlet"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 	"briard.io/shared/notify"
@@ -102,12 +103,17 @@ type Config struct {
 	WitnessCA    string
 
 	// Node identity + DRBD bring-up.
-	Node      string        // this node's name
-	Role      model.Role    // anchor / diskless ("" reserved for plain machines, V3.0a)
-	Resource  drbd.Resource // the DRBD resource this node serves
-	Promoter  []string      // drbd-reactor units in start order; nil on a witness
-	Diskless  bool          // this node is a diskless witness (M5.2c)
-	FreshInit bool          // seed a fresh cluster (skip initial sync); exactly one node
+	Node     string        // this node's name
+	Role     model.Role    // anchor / diskless ("" reserved for plain machines, V3.0a)
+	Resource drbd.Resource // the DRBD resource this node serves
+	Promoter []string      // drbd-reactor units in start order; nil on a witness
+	// ServiceRendered is the runtime-installed service's units, re-derived from the node-local
+	// manifest cache at start-up and handed to bring-up so they exist before the promoter looks
+	// for them (B.55). Set alongside Promoter by installedService, for the same reason and from
+	// the same source; zero when no service is installed.
+	ServiceRendered quadlet.Rendered
+	Diskless        bool // this node is a diskless witness (M5.2c)
+	FreshInit       bool // seed a fresh cluster (skip initial sync); exactly one node
 
 	// System/DRBD NIC address (the private subnet, §3). When SystemDev is set, the
 	// agent configures it on the guest before bring-up so DRBD can use it; "" for a
@@ -194,9 +200,9 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// from the node-local manifest cache before anything derives from cfg. Without this an agent
 	// restart would re-derive the chain from env alone and silently drop the installed service
 	// out of the promoter — the node would come back serving nothing.
-	if spec, chain, ok := cfg.installedService(logf); ok {
+	if spec, chain, rendered, ok := cfg.installedService(logf); ok {
 		logf("installed service %q restored from cache; promoter chain %v", spec.Name, chain)
-		cfg.Service, cfg.Promoter = spec, chain
+		cfg.Service, cfg.Promoter, cfg.ServiceRendered = spec, chain, rendered
 	}
 	g, client, err := cfg.bringUp(ctx, cfg.guestSpec(), logf)
 	if err != nil {
@@ -386,6 +392,11 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 		Diskless:  cfg.Diskless,
 		FreshInit: cfg.FreshInit, // exactly one node seeds; the rest sync from it (V1.1a)
 		Promoter:  cfg.Promoter,
+		// The guest's /run is tmpfs, so a reboot took these with it while the host's cache kept
+		// the manifest. Re-rendered here, before ReactorStart, or the promoter starts a chain
+		// whose units are gone (B.55).
+		ServiceUnits:  cfg.ServiceRendered.Files,
+		ServiceImages: cfg.ServiceRendered.ImageUnits,
 	}
 	// Bound the whole launch -> converge phase, including the wait for qemu to bind the control
 	// socket below.

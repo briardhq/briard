@@ -220,29 +220,35 @@ func (cfg Config) cacheService(raw []byte) error {
 }
 
 // installedService reads the node-local manifest cache and returns the service spec + promoter
-// chain it implies. Called at bring-up so a restarted agent rebuilds the chain it had, rather
-// than reverting to whatever the environment describes.
+// chain it implies, and the RENDERED UNITS themselves. Called at bring-up so a restarted agent
+// rebuilds the chain it had, rather than reverting to whatever the environment describes.
+//
+// The rendered output is returned rather than discarded because the chain alone is not enough
+// (B.55). The units it names live under /run/containers/systemd — tmpfs — so a guest reboot
+// erases them while this cache survives, leaving a promoter chain pointing at unit files that do
+// not exist. restoreService puts them back; see there for why re-rendering is the canonical
+// answer rather than persisting them somewhere durable.
 //
 // Every failure is a soft "nothing installed": a cache that is absent (the shipped zero-service
 // node), unreadable, or no longer valid must leave the node bringing up empty rather than
 // refusing to start. A node that will not boot is worse than a node that lost its service.
-func (cfg Config) installedService(logf func(string, ...any)) (model.ServiceSpec, []string, bool) {
+func (cfg Config) installedService(logf func(string, ...any)) (model.ServiceSpec, []string, quadlet.Rendered, bool) {
 	if cfg.ServiceCache == "" {
-		return model.ServiceSpec{}, nil, false
+		return model.ServiceSpec{}, nil, quadlet.Rendered{}, false
 	}
 	raw, err := os.ReadFile(cfg.ServiceCache)
 	if err != nil {
-		return model.ServiceSpec{}, nil, false // absent = nothing installed, the shipped state
+		return model.ServiceSpec{}, nil, quadlet.Rendered{}, false // absent = nothing installed, the shipped state
 	}
 	m, _, err := manifest.Parse(raw)
 	if err != nil {
 		logf("installed-service cache at %s is unusable (%v); bringing up with no service", cfg.ServiceCache, err)
-		return model.ServiceSpec{}, nil, false
+		return model.ServiceSpec{}, nil, quadlet.Rendered{}, false
 	}
 	rendered, err := quadlet.Render(m)
 	if err != nil {
 		logf("installed-service cache at %s does not render (%v); bringing up with no service", cfg.ServiceCache, err)
-		return model.ServiceSpec{}, nil, false
+		return model.ServiceSpec{}, nil, quadlet.Rendered{}, false
 	}
 	primary := m.Primary()
 	spec := model.ServiceSpec{
@@ -252,7 +258,7 @@ func (cfg Config) installedService(logf func(string, ...any)) (model.ServiceSpec
 		Units:   rendered.Units,
 		Unit:    "briard-" + m.Name + "-" + primary.Name + ".service",
 	}
-	return spec, promoterUnits(rendered.Units), true
+	return spec, promoterUnits(rendered.Units), rendered, true
 }
 
 // priorService reads the manifest currently on the volume and renders it — the rollback target for

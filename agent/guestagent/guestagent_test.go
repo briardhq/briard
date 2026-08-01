@@ -1045,3 +1045,77 @@ func TestBackupSaveRestore(t *testing.T) {
 		t.Errorf("restored config = %q, want %q", got, sentinel)
 	}
 }
+
+// B.55: bring-up must put a runtime-installed service's units back BEFORE it starts the
+// promoter. The units live on the guest's tmpfs, so a reboot erases them while the host's
+// manifest cache survives — and drbd-reactor, started at the end of BringUp, would otherwise
+// promote into a chain naming units that do not exist.
+//
+// The ordering is the assertion, not merely that both happened: a render that lands after
+// ReactorStart is the bug with extra steps.
+func TestBringUpRendersServiceUnitsBeforeStartingThePromoter(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+
+	err := g.BringUp(context.Background(), BringUpSpec{
+		Resource:      drbd.Resource{Name: "r0", Device: "/dev/drbd0", Peers: []drbd.Peer{{Name: "n1", Address: "10.0.0.1", NodeID: 0}}},
+		Promoter:      []string{"briard-app.service"},
+		ServiceUnits:  map[string]string{"briard-app.container": "[Container]\nImage=x\n"},
+		ServiceImages: []string{"briard-app-img.service"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.files[quadletDir+"/briard-app.container"]; got == "" {
+		t.Fatalf("the service unit was never written under %s: %v", quadletDir, f.files)
+	}
+	idx := func(want ...string) int {
+		for i, r := range f.runs {
+			if len(r) < len(want) {
+				continue
+			}
+			match := true
+			for j, w := range want {
+				if r[j] != w {
+					match = false
+					break
+				}
+			}
+			if match {
+				return i
+			}
+		}
+		return -1
+	}
+	reload := idx("systemctl", "daemon-reload")
+	warm := idx("systemctl", "start", "briard-app-img.service")
+	reactor := idx("systemctl", "start", "drbd-reactor.service")
+	if reload < 0 || warm < 0 || reactor < 0 {
+		t.Fatalf("missing a step: daemon-reload=%d warm=%d reactor=%d (%v)", reload, warm, reactor, f.runs)
+	}
+	if !(reload < warm && warm < reactor) {
+		t.Errorf("wrong order: daemon-reload=%d, warm=%d, reactor=%d — units and images must both precede the promoter", reload, warm, reactor)
+	}
+}
+
+// ...and a node with no installed service renders nothing, so the shipped zero-service node is
+// untouched by the above. Without this, "renders before the promoter" could be satisfied by
+// rendering unconditionally, which would write an empty unit set on every ordinary bring-up.
+func TestBringUpRendersNothingWithNoInstalledService(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+
+	err := g.BringUp(context.Background(), BringUpSpec{
+		Resource: drbd.Resource{Name: "r0", Device: "/dev/drbd0", Peers: []drbd.Peer{{Name: "n1", Address: "10.0.0.1", NodeID: 0}}},
+		Promoter: []string{"briard-app.service"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path := range f.files {
+		if strings.HasPrefix(path, quadletDir+"/") {
+			t.Errorf("a node with no installed service wrote a quadlet unit: %s", path)
+		}
+	}
+}

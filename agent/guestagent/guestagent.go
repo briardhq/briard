@@ -1707,6 +1707,21 @@ type BringUpSpec struct {
 	Diskless  bool     // this node is a diskless witness (no create-md, no promoter)
 	FreshInit bool     // first-ever bring-up of this resource: declare it UpToDate (skip initial sync)
 	Promoter  []string // drbd-reactor promoter units in start order; nil on a witness
+	// ServiceUnits re-materialises a runtime-installed service's quadlet files before the
+	// promoter is started (B.55). They live on tmpfs inside the guest, so a reboot erases them
+	// while the host's manifest cache survives — and Promoter above then names units that do not
+	// exist. Empty on a node with no runtime-installed service, which is the shipped state.
+	//
+	// It has to happen HERE rather than after BringUp returns, and that is the whole reason this
+	// field exists: ReactorStart is the last thing below, so by the time the caller has its
+	// channel back the promoter is already trying to start the chain. Units must exist before
+	// anything can be asked to start them.
+	ServiceUnits map[string]string
+	// ServiceImages are the .image warm units to start after rendering. Their
+	// WantedBy=multi-user.target already fired during boot, so units written now would never run
+	// otherwise, and the containers' Pull=never would fail the chain at promotion instead of
+	// fetching. On a reboot the images are still in local storage, so this is a no-op, not a pull.
+	ServiceImages []string
 }
 
 // BringUp performs the agent-owned bring-up (DESIGN §8.2): render + drop the DRBD
@@ -1741,6 +1756,21 @@ func (g *Client) BringUp(ctx context.Context, spec BringUpSpec) error {
 	if spec.FreshInit && prov.CreatedMetadata {
 		if err := g.InitUpToDate(ctx, res.Name); err != nil {
 			return err
+		}
+	}
+	// Put the service's units back before the promoter can look for them (B.55). A failure here
+	// fails bring-up, like every other step: the alternative is a node that comes up with a
+	// promoter chain naming units that do not exist, which fails later and less legibly. (The
+	// soft-failure rule lives one level up, in reading the cache at all — an unusable cache means
+	// "nothing installed", and this code never runs.)
+	if len(spec.ServiceUnits) > 0 {
+		if err := g.ServiceRender(ctx, spec.ServiceUnits, nil); err != nil {
+			return fmt.Errorf("re-render installed service units: %w", err)
+		}
+		for _, u := range spec.ServiceImages {
+			if err := g.PayloadStart(ctx, u); err != nil {
+				return fmt.Errorf("warm image unit %s: %w", u, err)
+			}
 		}
 	}
 	if len(spec.Promoter) > 0 {
