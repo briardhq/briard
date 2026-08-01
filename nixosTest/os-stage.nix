@@ -15,16 +15,9 @@
 # the fetch and the test fails at the second read — it cannot pass vacuously against a disk that
 # had the closure all along ([[verification-assertions-must-fail]]).
 #
-# THE CACHE IS REAL, AND SIGNED. nix-serve on the L1 host serves the target from the L1
-# store, signing narinfos with a keypair generated inside the test — so the guest does a
-# genuine signature-checked substitution with `require-sigs` at its production default.
-# Relaxing that would have skipped the integrity binding that makes a fetched closure
-# trustworthy at all. nix-serve rather than a static file cache because a `nix copy` into a
-# file:// cache must write the WHOLE closure (nix refuses to write a cache whose references
-# it does not hold — the same rule that shaped V3.17a's publish model), which here would
-# mean ~1.6 GB of copying to deliver a few kilobytes of delta. nix-serve synthesises
-# narinfos from the store on demand, so the test pays for the delta only. The guest speaks
-# the identical protocol either way.
+# THE CACHE IS REAL, AND SIGNED — see ./test-cache.nix, which this was the first caller of
+# and which now serves V3.17(e)'s tests too. The guest does a genuine signature-checked
+# substitution with `require-sigs` at its production default.
 #
 # The guest is pointed at that cache by the host, per call (os.stage's StageSource), NOT by
 # rebuilding the image with different substituters — a test-only disk variant is a
@@ -39,6 +32,9 @@
   driver,
   netWrap,
 }:
+let
+  cache = import ./test-cache.nix { inherit pkgs; } { paths = [ stagedSystem ]; };
+in
 pkgs.testers.runNixOSTest {
   name = "os-stage";
   skipTypeCheck = true;
@@ -46,31 +42,18 @@ pkgs.testers.runNixOSTest {
   nodes.host =
     { ... }:
     {
+      imports = [ cache.module ]; # the stand-in cache.briard.io, holding + serving the target
       virtualisation.memorySize = 4096;
       virtualisation.cores = 4;
       virtualisation.diskSize = 12288;
       virtualisation.vlans = [ ];
       virtualisation.qemu.options = [ "-cpu" "host" ]; # expose vmx -> nested KVM in L1
-      # The target closure must be in THIS store for nix-serve to have anything to serve —
-      # it is the stand-in for cache.briard.io holding a freshly published release.
-      virtualisation.additionalPaths = [ stagedSystem ];
       environment.systemPackages = [
         pkgs.qemu
         driver
         pkgs.iproute2
         pkgs.curl
       ];
-
-      # The fake cache.briard.io. Started by hand from the testScript, once its signing key
-      # exists — the key is generated at run time so nothing secret-shaped is committed and
-      # the real cache key is never involved.
-      services.nix-serve = {
-        enable = true;
-        bindAddress = "0.0.0.0"; # reachable from the nested guest at 192.168.1.1
-        port = 8080;
-        secretKeyFile = "/run/briard-cache.key";
-      };
-      systemd.services.nix-serve.wantedBy = pkgs.lib.mkForce [ ];
 
       # The nested guest reaches the cache on the L1 host's shim address; nothing here
       # faces a real network (B.27 — the same reason the fleet's L1 launchers do this).
@@ -81,19 +64,10 @@ pkgs.testers.runNixOSTest {
     host.wait_for_unit("multi-user.target")
     host.succeed("ls -l /dev/kvm")
 
-    # Sign with a keypair minted here. The guest is told this public key for this one
-    # os.stage call, which swaps WHICH key it trusts without ever weakening require-sigs.
-    host.succeed("nix-store --generate-binary-cache-key briard-test-1 /run/briard-cache.key /run/briard-cache.pub")
-    pubkey = host.succeed("cat /run/briard-cache.pub").strip()
-    host.succeed("systemctl start nix-serve")
-    host.wait_for_open_port(8080)
-
-    # The cache really serves the target: its narinfo exists and is signed by our key.
-    # Checked from the L1 side first, so a later guest-side failure is unambiguously the
-    # guest's fetch and not a broken fixture.
-    store_hash = "${stagedSystem}".split("/")[3].split("-")[0]
-    narinfo = host.succeed(f"curl -sf http://127.0.0.1:8080/{store_hash}.narinfo")
-    assert "briard-test-1:" in narinfo, f"target narinfo is not signed by the test key:\n{narinfo}"
+    # Mint the key, serve, and prove the target is served signed before the guest is asked
+    # to fetch it. The guest is told this public key for this one os.stage call, which swaps
+    # WHICH key it trusts without ever weakening require-sigs.
+    ${cache.start "host"}
 
     host.succeed(
         "ip link add parent type veth peer name parent_peer && ip link set parent_peer up && ip link set parent up && "
@@ -112,8 +86,8 @@ pkgs.testers.runNixOSTest {
         "--setenv=CONTROL_SOCK=/run/briard-ctl.sock --setenv=NODE=guest "
         "--setenv=SERVICE_TAP=svc0 --setenv=SERVICE_MAC=52:54:00:aa:bb:cc --setenv=NET_MODE=macvtap --setenv=NET_WRAP_BIN=${netWrap}/bin/briard-net-wrap "
         "--setenv=STAGE_SYSTEM=${stagedSystem} "
-        "--setenv=STAGE_FROM=http://192.168.1.1:8080 "
-        f"--setenv=STAGE_FROM_KEY={pubkey} "
+        f"--setenv=STAGE_FROM={cache_url} "
+        f"--setenv=STAGE_FROM_KEY={cache_pubkey} "
         "--setenv=GUEST_SERIAL=/tmp/guest-console.log "
         "${driver}/bin/driver"
     )
