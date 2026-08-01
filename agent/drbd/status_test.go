@@ -19,9 +19,10 @@ func TestParseStatus(t *testing.T) {
 		quorate   bool
 		connected int
 	}{
-		{"status-primary.json", true, true, 2},   // quorate primary, both peers connected
-		{"status-witness.json", false, true, 2},  // diskless witness: secondary, quorate, 2 peers
-		{"status-noquorum.json", true, false, 0}, // primary in the minority: no quorum, no peers
+		{"status-primary.json", true, true, 2},     // quorate primary, both peers connected
+		{"status-witness.json", false, true, 2},    // diskless witness: secondary, quorate, 2 peers
+		{"status-noquorum.json", true, false, 0},   // primary in the minority: no quorum, no peers
+		{"status-lone-anchor.json", true, true, 1}, // sole diskful anchor + a connected witness: quorate
 	}
 	for _, tt := range tests {
 		t.Run(tt.fixture, func(t *testing.T) {
@@ -67,6 +68,13 @@ func TestParseCluster(t *testing.T) {
 		{"status-noquorum.json", map[string]model.PeerState{
 			"node2":   {Name: "node2", NodeID: 1, Connected: false, Role: "Unknown", Diskful: false, UpToDate: false},
 			"witness": {Name: "witness", NodeID: 2, Connected: false, Role: "Unknown", Diskful: false, UpToDate: false},
+		}, false},
+		// THE DISCRIMINATING CASE: one anchor holding the data, one connected witness. This
+		// node is Primary and fully quorate, and there is still nobody to take over. It is the
+		// only fixture where "quorate" and "has a successor" disagree, which is what makes it
+		// the one that proves the predicate is not a quorum test wearing a different name.
+		{"status-lone-anchor.json", map[string]model.PeerState{
+			"witness": {Name: "witness", NodeID: 2, Connected: true, Role: "Secondary", Diskful: false, UpToDate: false},
 		}, false},
 	}
 	for _, tt := range tests {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"briard.io/agent/guest"
@@ -46,6 +47,24 @@ import (
 // guest that is stuck rather than slow.
 const shutdownGrace = 90 * time.Second
 
+// ErrHandoverRequired is the refusal: this node is serving, a peer could take the work, and
+// applying the update means a reboot -- which on an HA pair IS a failover (§7). Sequencing a
+// failover is not a decision a node makes about itself, so the node-local path declines and
+// leaves everything exactly as it found it.
+//
+// B.54 is what taught us this. The reboot path used to run here regardless, and the health-gate
+// then asked a Primary-shaped question -- PayloadActive && probe -- of a node that comes back
+// Secondary, because a peer legitimately took over while it was down. On a Secondary the payload
+// never runs (drbd-reactor promotes exactly one node), so the gate could not pass and EVERY HA
+// reboot upgrade false-rolled-back. The first fix considered was to demote deliberately before
+// going down; that is the right operation but the wrong owner. Demote-then-reboot is a handover,
+// a handover has to be scheduled against the other nodes (both anchors must not go at once), and
+// only the cloud sees the flock -- V3.17(c2-iv) and the open question under V3.17(b2).
+//
+// So the node's job is to recognise the case and refuse it, which is also why the refusal is a
+// clean no-op rather than a partial attempt: nothing has moved when it returns.
+var ErrHandoverRequired = errors.New("reboot needs a handover: a peer can take over, so this is a failover to schedule, not a local update")
+
 // osUpgrade is the host's binding to the guest, and the upgrade surface the directive path
 // drives: a guest.Manager plus the one operation only the host can perform. Everything the
 // Manager already does is promoted unchanged; RebootUpgrade is the addition.
@@ -84,13 +103,37 @@ func (u *osUpgrade) rebind(client *guestagent.Client) {
 func (u *osUpgrade) channel() *guestagent.Client { return u.client }
 
 // RebootUpgrade upgrades this node to target by rebooting into it. It reports whether the node
-// was returned to its previous generation (rolledBack) alongside the error, because the two
-// carry different news: rolled back means the node is healthy on its old code, while a bare
-// failure means the host could not finish the job and the node needs looking at. Both are
-// false/nil only when the node is up and gated on target.
+// is on its previous generation (rolledBack) alongside the error, because the two carry
+// different news: rolledBack means the node is healthy on its old code, while a bare failure
+// means the host could not finish the job and the node needs looking at. Both are false/nil
+// only when the node is up and gated on target.
+//
+// The gate below returns (true, ErrHandoverRequired) without having done anything, which reads
+// oddly until you take rolledBack at its word: it says where the NODE is, not what was done to
+// it. Untouched and serving on prev is the same answer as reverted to prev for everyone
+// downstream, and a caller that needs to tell them apart has errors.Is.
 func (u *osUpgrade) RebootUpgrade(ctx context.Context, spec model.ServiceSpec, target string) (rolledBack bool, err error) {
 	mgr := u.Manager
 	qspec := u.cfg.guestSpec()
+
+	// The gate, before anything moves and before anything is read that could go stale: would
+	// going down hand the work to someone else? If it would, decline (ErrHandoverRequired).
+	//
+	// The predicate is "a peer CAN TAKE OVER" -- connected, diskful, UpToDate (model.PeerState)
+	// -- deliberately not "would the flock still be quorate without me". Quorum answers who may
+	// write, not who can serve: a 1-anchor + 2-witness flock is quorate without this node and has
+	// nobody to hand the workload to, so a quorum-shaped test would wave through exactly the
+	// reboot that takes the house offline.
+	//
+	// A read failure declines too. Not knowing whether a peer would take over is not the same as
+	// knowing none would, and the two outcomes are a reboot apart.
+	cl, err := u.client.Cluster(ctx, u.cfg.Resource.Name)
+	if err != nil {
+		return true, fmt.Errorf("read cluster before reboot upgrade: %w", err)
+	}
+	if cl.PeerCanTakeOver() {
+		return true, fmt.Errorf("%w (peers: %s)", ErrHandoverRequired, describePeers(cl))
+	}
 
 	// Read the rollback target before anything moves: the closure running right now. Kept as a
 	// name rather than re-derived later because between here and the verdict this node is
@@ -191,6 +234,25 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, spec model.ServiceSpec, t
 	}
 	u.logf("reboot-upgrade: %s committed", target)
 	return false, nil
+}
+
+// describePeers renders why the gate decided as it did, so the refusal names the successor
+// rather than merely asserting one exists -- the difference between a log line a human can act
+// on and one they have to reproduce.
+func describePeers(cl model.Cluster) string {
+	parts := make([]string, 0, len(cl.Peers))
+	for _, p := range cl.Peers {
+		why := "cannot take over"
+		if p.CanTakeOver() {
+			why = "CAN take over"
+		}
+		parts = append(parts, fmt.Sprintf("%s[%s connected=%v diskful=%v uptodate=%v: %s]",
+			p.Name, p.Role, p.Connected, p.Diskful, p.UpToDate, why))
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, " ")
 }
 
 // resume puts the node back the way it was found, for a failure BEFORE the guest went down:

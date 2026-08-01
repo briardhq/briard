@@ -219,6 +219,11 @@ func TestApplyDirectiveUpgradeSystemRebootTarget(t *testing.T) {
 		{name: "booted and gated", want: api.OutcomeDone},
 		{name: "gate tripped, node recovered", err: fmt.Errorf("health-gate"), back: true, want: api.OutcomeRolledBack, wantAlert: 1},
 		{name: "no clean rollback", err: fmt.Errorf("disk not restored"), want: api.OutcomeFailed, wantAlert: 1},
+		// B.54: a peer can take over, so the reboot would be a failover and the node declines.
+		// wantAlert is 0, and that zero IS the assertion rather than an omission -- an HA pair
+		// would otherwise mail its owner on every OS release, about a node serving perfectly.
+		{name: "declined, needs a scheduled handover", err: fmt.Errorf("gate: %w", ErrHandoverRequired),
+			back: true, want: api.OutcomeRolledBack, wantAlert: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			up := &fakeUpgrader{

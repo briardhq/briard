@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -180,6 +181,19 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			logf("directive kind=upgrade-system: reboot into %s (%s changed)", d.Payload, strings.Join(reasons, ", "))
 			back, err := up.RebootUpgrade(uctx, spec, d.Payload)
 			switch {
+			case errors.Is(err, ErrHandoverRequired):
+				// Not an incident: the node looked, saw a peer that could take the work, and
+				// declined to fail itself over unattended (B.54). Nothing moved, so there is
+				// nothing for an owner to do and no alert -- an HA pair would otherwise mail
+				// them on every OS release. The cloud is the audience here: it holds the flock
+				// view and is what schedules the handover (V3.17c2-iv).
+				//
+				// Reported as rolled-back because that is the closest TRUE thing in the existing
+				// outcome set (the node is healthy on its old code) and shared/api is a closed
+				// allowlist, not a place to add an enum value in passing. A distinct "declined"
+				// state is the honest shape and belongs with the cloud work that will read it.
+				logf("directive upgrade-system DECLINED, node untouched and serving: %v", err)
+				return rolledBack(err.Error())
 			case err != nil && back:
 				logf("directive upgrade-system rolled back: %v", err)
 				escalate(ctx, n, spec.Name, "OS upgrade (reboot)", d.Payload, err)
