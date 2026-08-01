@@ -3,7 +3,10 @@ package drbd
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+
+	"briard.io/shared/model"
 )
 
 // Fixtures are real `drbdsetup status --json` captured from the drbd-witness
@@ -35,6 +38,120 @@ func TestParseStatus(t *testing.T) {
 					tt.fixture, got, tt.primary, tt.quorate, tt.connected)
 			}
 		})
+	}
+}
+
+// ParseCluster adds the peer half (B.54): can anyone else take the workload?
+// The fixtures carry all three answers — a real successor, a diskless witness that
+// only looks like one, and a partitioned peer that reports no devices at all.
+func TestParseCluster(t *testing.T) {
+	tests := []struct {
+		fixture   string
+		peers     map[string]model.PeerState // by name
+		successor bool                       // want PeerCanTakeOver()
+	}{
+		// The primary's view: node2 is a real successor; the witness is connected and
+		// Secondary and yet must not count — it holds no data.
+		{"status-primary.json", map[string]model.PeerState{
+			"node2":   {Name: "node2", NodeID: 1, Connected: true, Role: "Secondary", Diskful: true, UpToDate: true},
+			"witness": {Name: "witness", NodeID: 2, Connected: true, Role: "Secondary", Diskful: false, UpToDate: false},
+		}, true},
+		// The witness's own view: it can see who is Primary — the fact that makes a
+		// handover observable rather than inferred.
+		{"status-witness.json", map[string]model.PeerState{
+			"node1": {Name: "node1", NodeID: 0, Connected: true, Role: "Primary", Diskful: true, UpToDate: true},
+			"node2": {Name: "node2", NodeID: 1, Connected: true, Role: "Secondary", Diskful: true, UpToDate: true},
+		}, true},
+		// The minority primary: both peers Connecting, neither reporting a device.
+		// Nobody can take over, so demoting here would be an outage, not a handover.
+		{"status-noquorum.json", map[string]model.PeerState{
+			"node2":   {Name: "node2", NodeID: 1, Connected: false, Role: "Unknown", Diskful: false, UpToDate: false},
+			"witness": {Name: "witness", NodeID: 2, Connected: false, Role: "Unknown", Diskful: false, UpToDate: false},
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", tt.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ParseCluster(raw, "r0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Peers) != len(tt.peers) {
+				t.Fatalf("got %d peers, want %d: %+v", len(got.Peers), len(tt.peers), got.Peers)
+			}
+			for _, p := range got.Peers {
+				want, ok := tt.peers[p.Name]
+				if !ok {
+					t.Errorf("unexpected peer %q", p.Name)
+					continue
+				}
+				if p != want {
+					t.Errorf("peer %s = %+v; want %+v", p.Name, p, want)
+				}
+			}
+			if got.PeerCanTakeOver() != tt.successor {
+				t.Errorf("PeerCanTakeOver() = %v; want %v", got.PeerCanTakeOver(), tt.successor)
+			}
+		})
+	}
+}
+
+// The three ways a peer stops being a successor, each on its own. Every conjunct in
+// CanTakeOver must be able to fail the predicate by itself, or one of them is dead
+// weight that would let a bad demote through.
+func TestPeerCanTakeOverIsNotVacuous(t *testing.T) {
+	tests := []struct {
+		name string
+		conn string // connection-state
+		peer string // peer-disk-state
+		cli  bool   // peer-client
+	}{
+		{"disconnected", "Connecting", "UpToDate", false},
+		{"diskless witness", "Connected", "Diskless", true},
+		{"stale replica", "Connected", "Outdated", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := []byte(`[{"name":"r0","role":"Primary","devices":[{"quorum":true}],"connections":[` +
+				`{"name":"peer","connection-state":"` + tt.conn + `","peer-role":"Secondary","peer_devices":[` +
+				`{"peer-disk-state":"` + tt.peer + `","peer-client":` + strconv.FormatBool(tt.cli) + `}]}]}]`)
+			got, err := ParseCluster(raw, "r0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.PeerCanTakeOver() {
+				t.Errorf("a %s peer must not count as a successor: %+v", tt.name, got.Peers)
+			}
+		})
+	}
+
+	// ...and the same shape with none of those defects DOES pass, or the three
+	// negatives above would be proving nothing.
+	healthy := []byte(`[{"name":"r0","role":"Primary","devices":[{"quorum":true}],"connections":[` +
+		`{"name":"peer","connection-state":"Connected","peer-role":"Secondary","peer_devices":[` +
+		`{"peer-disk-state":"UpToDate","peer-client":false}]}]}]`)
+	got, err := ParseCluster(healthy, "r0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.PeerCanTakeOver() {
+		t.Errorf("a connected, diskful, UpToDate peer must count as a successor: %+v", got.Peers)
+	}
+
+	// A peer with no peer_devices at all: the vacuous-truth trap. An empty fold over
+	// "every volume is UpToDate" is true, and that would make an absent peer look
+	// like the best successor there is.
+	bare := []byte(`[{"name":"r0","role":"Primary","devices":[{"quorum":true}],"connections":[` +
+		`{"name":"peer","connection-state":"Connected","peer-role":"Secondary"}]}]`)
+	got, err = ParseCluster(bare, "r0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PeerCanTakeOver() {
+		t.Errorf("a peer reporting no devices must not count as a successor: %+v", got.Peers)
 	}
 }
 

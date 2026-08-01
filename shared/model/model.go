@@ -28,6 +28,56 @@ type QuorumState struct {
 	Connected int  `json:"connected"` // peers connected right now
 }
 
+// PeerState is one peer as *this* node sees it, read from the same
+// `drbdsetup status --json` that yields QuorumState (B.54). It answers a question
+// QuorumState structurally cannot: not "am I serving?" but "is there someone else
+// who could?". Read-only ground truth, like QuorumState — the agent follows it.
+type PeerState struct {
+	Name      string `json:"name"`      // the peer's resource-config name (its node name)
+	NodeID    int    `json:"node_id"`   // DRBD node-id; distinct from address (V3.1d)
+	Connected bool   `json:"connected"` // connection-state == Connected right now
+	Role      string `json:"role"`      // Primary | Secondary | Unknown (DRBD's spelling, verbatim)
+	Diskful   bool   `json:"diskful"`   // has real storage — false for a diskless witness/client
+	UpToDate  bool   `json:"uptodate"`  // every volume this peer carries is UpToDate
+}
+
+// CanTakeOver reports whether this peer could serve the workload if this node
+// stopped — the predicate the demote-first reboot rests on (B.54). All three
+// conjuncts are load-bearing, and each rules out a peer that would otherwise look
+// like a successor: an unreachable one cannot promote, a *diskless* one has no data
+// to serve (a 1-data + 2-witness flock is quorate without us and yet has no
+// successor — demoting into it is an outage), and an out-of-date one would serve
+// stale data. Deliberately NOT "am I still quorate without me": quorum is about
+// who may write, not about who can take the work.
+func (p PeerState) CanTakeOver() bool { return p.Connected && p.Diskful && p.UpToDate }
+
+// Cluster is this node's whole view of its DRBD resource: its own QuorumState plus
+// its peers. One sample, one call — the demote decision compares "am I Primary" with
+// "can a peer take over", so reading the two halves from separate calls would tear
+// across exactly the state change being decided about.
+//
+// QuorumState is embedded, not nested, so the wire keys stay where they were: this
+// rides the existing drbd.status verb, and an agent on either side of the version
+// skew (B.8) reads what it knows and ignores the rest.
+//
+// Peers deliberately do NOT ride the cloud wire — shared/api's NodeStatus keeps the
+// three-field QuorumState summary. This is an input to a local decision, not
+// product-health telemetry, and widening the closed allowlist is a visible act (§5).
+type Cluster struct {
+	QuorumState
+	Peers []PeerState `json:"peers,omitempty"`
+}
+
+// PeerCanTakeOver reports whether any peer could serve if this node stopped.
+func (c Cluster) PeerCanTakeOver() bool {
+	for _, p := range c.Peers {
+		if p.CanTakeOver() {
+			return true
+		}
+	}
+	return false
+}
+
 // ServiceSpec describes the payload the unit should run.
 type ServiceSpec struct {
 	Name    string // e.g. "home-assistant"

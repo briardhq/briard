@@ -17,7 +17,14 @@ type statusResource struct {
 		Quorum bool `json:"quorum"`
 	} `json:"devices"`
 	Connections []struct {
+		PeerNodeID      int    `json:"peer-node-id"`
+		Name            string `json:"name"`
 		ConnectionState string `json:"connection-state"`
+		PeerRole        string `json:"peer-role"`
+		PeerDevices     []struct {
+			PeerDiskState string `json:"peer-disk-state"`
+			PeerClient    bool   `json:"peer-client"`
+		} `json:"peer_devices"`
 	} `json:"connections"`
 }
 
@@ -26,9 +33,18 @@ type statusResource struct {
 // primary, does it currently have quorum, how many peers are connected. It only
 // reads; it never decides or drives the lifecycle (CONTRIBUTING.md invariant 2).
 func ParseStatus(raw []byte, resource string) (model.QuorumState, error) {
+	c, err := ParseCluster(raw, resource)
+	return c.QuorumState, err
+}
+
+// ParseCluster reads the same output into the fuller view: this node's QuorumState
+// plus every peer's role and disk state (B.54), so a node can tell whether anyone
+// else could take the workload. One parse of one sample — see model.Cluster for why
+// the two halves must not be read separately.
+func ParseCluster(raw []byte, resource string) (model.Cluster, error) {
 	var resources []statusResource
 	if err := json.Unmarshal(raw, &resources); err != nil {
-		return model.QuorumState{}, fmt.Errorf("drbd: parse status: %w", err)
+		return model.Cluster{}, fmt.Errorf("drbd: parse status: %w", err)
 	}
 	for _, r := range resources {
 		if r.Name != resource {
@@ -43,18 +59,44 @@ func ParseStatus(raw []byte, resource string) (model.QuorumState, error) {
 			}
 		}
 		connected := 0
+		peers := make([]model.PeerState, 0, len(r.Connections))
 		for _, c := range r.Connections {
 			if c.ConnectionState == "Connected" {
 				connected++
 			}
+			// Same shape as the quorum fold, and for the same reason: a peer with no
+			// peer_devices at all (a disconnected one reports none) must not come out
+			// diskful-and-UpToDate by vacuous truth — that peer is precisely the one a
+			// demote would hand the workload to and get nothing back.
+			diskful := len(c.PeerDevices) > 0
+			uptodate := len(c.PeerDevices) > 0
+			for _, d := range c.PeerDevices {
+				if d.PeerClient || d.PeerDiskState == "Diskless" {
+					diskful = false
+				}
+				if d.PeerDiskState != "UpToDate" {
+					uptodate = false
+				}
+			}
+			peers = append(peers, model.PeerState{
+				Name:      c.Name,
+				NodeID:    c.PeerNodeID,
+				Connected: c.ConnectionState == "Connected",
+				Role:      c.PeerRole,
+				Diskful:   diskful,
+				UpToDate:  uptodate,
+			})
 		}
-		return model.QuorumState{
-			Primary:   r.Role == "Primary",
-			Quorate:   quorate,
-			Connected: connected,
+		return model.Cluster{
+			QuorumState: model.QuorumState{
+				Primary:   r.Role == "Primary",
+				Quorate:   quorate,
+				Connected: connected,
+			},
+			Peers: peers,
 		}, nil
 	}
-	return model.QuorumState{}, fmt.Errorf("drbd: resource %q not in status", resource)
+	return model.Cluster{}, fmt.Errorf("drbd: resource %q not in status", resource)
 }
 
 // PeerCounts reads `drbdsetup status --json` for the first resource and returns how many peers

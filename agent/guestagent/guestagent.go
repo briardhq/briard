@@ -45,7 +45,7 @@ const (
 	verbUp        = "drbd.up"            // start drbd@<res>.target (attach+connect)
 	verbInitUUID  = "drbd.init-uptodate" // new-current-uuid: declare a fresh resource UpToDate
 	verbReactor   = "drbd.reactor.start" // start drbd-reactor (it then promotes)
-	verbStatus    = "drbd.status"        // drbdsetup status --json -> QuorumState
+	verbStatus    = "drbd.status"        // drbdsetup status --json -> model.Cluster (QuorumState + peers)
 	verbAdjust    = "drbd.adjust"        // rewrite the .res + `drbdadm adjust` (runtime mesh growth, V3.6b)
 )
 
@@ -502,7 +502,9 @@ func dispatch(x Executor) dispatchFunc {
 			if err != nil {
 				return nil, err
 			}
-			return drbd.ParseStatus(out, req.Resource)
+			// The fuller view (B.54). QuorumState is embedded, so a host that only knows
+			// the three summary fields reads this response unchanged.
+			return drbd.ParseCluster(out, req.Resource)
 		case verbPayloadPin:
 			var req payloadPinRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -1465,11 +1467,20 @@ func (g *Client) ReactorStart(ctx context.Context, resource string) error {
 	return g.c.call(ctx, verbReactor, resourceRequest{Resource: resource}, nil)
 }
 
-// Status reads the guest's DRBD/quorum ground truth into a QuorumState.
+// Status reads the guest's DRBD/quorum ground truth into a QuorumState — the
+// summary the node reports up (shared/api's closed allowlist).
 func (g *Client) Status(ctx context.Context, resource string) (model.QuorumState, error) {
-	var qs model.QuorumState
-	err := g.c.call(ctx, verbStatus, resourceRequest{Resource: resource}, &qs)
-	return qs, err
+	c, err := g.Cluster(ctx, resource)
+	return c.QuorumState, err
+}
+
+// Cluster reads the same sample whole: this node's QuorumState plus its peers'
+// roles and disk states (B.54), the input to "could someone else take over?".
+// Stays home — the peer half never rides the cloud wire.
+func (g *Client) Cluster(ctx context.Context, resource string) (model.Cluster, error) {
+	var c model.Cluster
+	err := g.c.call(ctx, verbStatus, resourceRequest{Resource: resource}, &c)
+	return c, err
 }
 
 // PayloadStart starts the payload's systemd unit inside the guest.
