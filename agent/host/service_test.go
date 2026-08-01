@@ -445,9 +445,12 @@ func TestPrewarmRendersAndWarmsAndNothingElse(t *testing.T) {
 	}
 }
 
-// Role-independent, which is the whole reason it is a separate kind. A secondary already did this
-// as a side effect of being handed an install it could not finish; the Primary could not, and the
-// Primary is precisely the node that must warm in parallel with the rest.
+// Role-independence is the SAFETY property, and this is its guard. A directive sits queued between
+// enqueue and execution, and a node's role can change in that window — drbd-reactor promotes on
+// quorum events, which is nobody's decision to schedule. Under the old shape, where a prewarm was
+// just "an install on a node that happens to be Secondary", a promotion in that window silently
+// converted a DOWNLOAD into provision + chain rewrite + health gate, on a node mid-failover. If
+// these two step lists ever diverge, that race is back.
 func TestPrewarmIsIdenticalOnAPrimaryAndASecondary(t *testing.T) {
 	var steps [2]string
 	for i, primary := range []bool{true, false} {

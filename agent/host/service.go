@@ -78,9 +78,16 @@ const revertBudget = 3 * time.Minute
 // Primary installs is a peer that cannot take over, which is the exact failure this exists to
 // prevent.
 //
-// Role-independent, and that is the point. A secondary already did precisely this as a side
-// effect of being handed an install it could not finish — but a phase inferred from a role cannot
-// be expressed for the Primary, and the Primary needs it too so every anchor pulls at once.
+// ROLE-INDEPENDENT, and that is the point — for safety before speed. A secondary already did
+// precisely this as a side effect of being handed an install it could not finish, which made the
+// phase a function of the role. Roles are not ours to control (drbd-reactor promotes on quorum
+// events), so that directive's MEANING could change between enqueue and execution: a node sent a
+// "download" while Secondary, promoted before it got round to executing, would instead provision
+// the volume, rewrite the promoter chain and health-gate itself — mid-failover, the worst possible
+// moment to be handed an install nobody asked for. Naming the phase removes the race outright.
+//
+// The parallelism is the second reason, not the first: the Primary needs warming too, so every
+// anchor pulls at once instead of the Primary pulling again after the peers have finished.
 func (cfg Config) applyServicePrewarm(ctx context.Context, g serviceInstaller, d api.Directive, logf func(string, ...any)) api.DirectiveOutcome {
 	failed := func(detail string) api.DirectiveOutcome {
 		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: detail}

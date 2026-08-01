@@ -212,12 +212,21 @@ const (
 	//                        named operation (V3.17b2).
 	//
 	//                        WHY IT IS ITS OWN KIND rather than "service-install on a node that happens
-	//                        not to be Primary", which is what a secondary already did. That inferred
-	//                        the PHASE from the ROLE, so the one node it could never express it for is
-	//                        the Primary -- and warming every anchor in PARALLEL, the Primary included,
-	//                        is the point: the pull is the expensive step and it is the same pull
-	//                        everywhere. Serialised behind the Primary's own install it costs two pulls
-	//                        end to end; stated as a phase it costs one, and the Primary's later
+	//                        not to be Primary", which is what a secondary already did.
+	//
+	//                        THE REASON THAT MATTERS IS SAFETY, not tidiness. That design inferred the
+	//                        PHASE from the ROLE, and roles are not ours to control: drbd-reactor
+	//                        promotes on quorum events. So a directive enqueued to a secondary meaning
+	//                        "download this" would, if that node promoted between enqueue and
+	//                        execution, silently become "provision the volume, rewrite the promoter
+	//                        chain, health-gate it" -- an EXECUTE the sender never asked for, landing
+	//                        on a node in the middle of a failover. A download and an execute are
+	//                        different operations and must not be the same message read twice.
+	//
+	//                        Second, and it is why the Primary gets one too: warming every anchor in
+	//                        PARALLEL. The pull is the expensive step and it is the same pull
+	//                        everywhere. Serialised behind the Primary's own install it costs two
+	//                        pulls end to end; stated as a phase it costs one, and the Primary's later
 	//                        install finds the image already local and warms in a no-op.
 	//
 	//                        Idempotent and safe to re-send: rendering is a file write, and pulling a
