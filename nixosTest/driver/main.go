@@ -165,7 +165,13 @@ func main() {
 	// M3.3: if handed a broken target generation, drive a managed upgrade and expect the
 	// health-gate to trip and auto-roll-back {code + data} (DESIGN §7.4) -- same connection.
 	if broken := os.Getenv("BROKEN_SYSTEM"); broken != "" {
-		runBrokenUpgrade(ctx, g, broken)
+		// STAGE_FROM is shared with the staging path below: set it and the broken generation
+		// is FETCHED rather than expected on the disk (V3.17e). Unset, the old baked-target
+		// behaviour stands, so a caller that has not migrated is not silently broken.
+		runBrokenUpgrade(ctx, g, broken, guestagent.StageSource{
+			URL: os.Getenv("STAGE_FROM"),
+			Key: os.Getenv("STAGE_FROM_KEY"),
+		})
 	}
 
 	// V3.17b: if handed a target the guest does NOT hold, pull it in over a binary cache
@@ -229,11 +235,7 @@ func runBootSelect(ctx context.Context, g *guestagent.Client, stage string) {
 // against a disk that had the closure baked all along -- which is exactly the state V3.17
 // exists to end.
 func runStage(ctx context.Context, g *guestagent.Client, target string, src guestagent.StageSource) {
-	call := func(d time.Duration, f func(context.Context) error) error {
-		c, cancel := context.WithTimeout(ctx, d)
-		defer cancel()
-		return f(c)
-	}
+	call := bounded(ctx)
 	cur, err := g.SystemPath(ctx)
 	if err != nil {
 		log.Fatalf("SystemPath: %v", err)
@@ -294,11 +296,48 @@ func runStage(ctx context.Context, g *guestagent.Client, target string, src gues
 	fmt.Printf("STAGED_SYSTEM system=%s\n", sys)
 }
 
+// bounded returns a helper that runs one guest call under its own deadline, derived from
+// ctx. Every control-channel call wants a bound of its own -- a hung guest must surface as a
+// failed step, not a hung driver -- and the bound differs per call (a read is seconds, a
+// fetch is minutes). It was a closure inside runStage until the staged broken upgrade needed
+// the same thing (V3.17e).
+func bounded(ctx context.Context) func(time.Duration, func(context.Context) error) error {
+	return func(d time.Duration, f func(context.Context) error) error {
+		c, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		return f(c)
+	}
+}
+
 // runBrokenUpgrade exercises guest.Manager.Upgrade against a deliberately-broken
 // target generation, with promoter-coordinated quiesce (M3.4). A correct run trips
 // the health-gate and rolls back, surfacing as an error here — that is success,
 // printed as ROLLED_BACK for the testScript.
-func runBrokenUpgrade(ctx context.Context, g *guestagent.Client, target string) {
+//
+// V3.17(e): the broken generation is no longer BAKED onto the disk — it is fetched, from the
+// same in-test cache os-stage uses. That is the whole point of the change (a baked target
+// meant every nested test carried a second full OS closure in its image), but it also puts
+// the test one silent regression away from being vacuous: if the closure were still baked,
+// the fetch would be a no-op and nothing would notice. So the absence is PROVEN first, with
+// the same read os-stage uses — os.components resolves paths inside a closure, so it cannot
+// answer for one that is not there, and unlike os.switch it changes nothing while asking.
+func runBrokenUpgrade(ctx context.Context, g *guestagent.Client, target string, src guestagent.StageSource) {
+	call := bounded(ctx)
+	if src.URL != "" {
+		if err := call(30*time.Second, func(c context.Context) error {
+			_, e := g.Components(c, target)
+			return e
+		}); err == nil {
+			log.Fatalf("guest ALREADY holds %s before staging — the broken generation is still "+
+				"baked into the disk, so this run would prove nothing", target)
+		}
+		log.Printf("guest does not hold %s (as required); staging it from %s", target, src.URL)
+		if err := call(10*time.Minute, func(c context.Context) error { return g.Stage(c, target, src) }); err != nil {
+			log.Fatalf("stage %s: %v", target, err)
+		}
+		fmt.Printf("STAGED_BROKEN system=%s\n", target)
+	}
+
 	mgr := guest.NewManager(g, guest.Config{
 		HealthURL:      vipHealth,
 		ReactorSnippet: "briard", // pause/resume the promoter around the swap (M3.4)

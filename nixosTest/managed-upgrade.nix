@@ -21,7 +21,26 @@
 # real defect or a test artifact?" -- resolved a test-shim artifact: it was the single-node
 # host-reaches-guest-via-macvlan-shim topology, never the substrate. This test is the client-based
 # resolution folded back in.)
+#
+# V3.17(e): THE BROKEN GENERATION IS FETCHED, NOT BAKED. It used to ride the disk via
+# system.extraDependencies — a whole second OS closure in the image, which is what made the
+# fixture disk expensive. Now the L1 host serves it from a real signed binary cache
+# (./test-cache.nix) and the driver stages it before upgrading, which is also the truer
+# rehearsal: a field node receives every generation this way. The driver PROVES the guest
+# lacks it first, so re-baking it by accident fails the run instead of quietly making it
+# vacuous ([[verification-assertions-must-fail]]).
 { pkgs, guestDisk, driver, netWrap }:
+#
+# The cache lives on the CLIENT, not the host, and that is forced rather than chosen: macvtap
+# isolates host from guest, which is the very property this test asserts elsewhere — so the
+# guest cannot reach a cache on its own host. It reaches an off-box LAN peer instead, which is
+# also what a real node does.
+let
+  cache = import ./test-cache.nix { inherit pkgs; } {
+    paths = [ guestDisk.brokenSystem ];
+    host = "192.168.1.2"; # the client
+  };
+in
 pkgs.testers.runNixOSTest {
   name = "managed-upgrade";
   skipTypeCheck = true;
@@ -32,7 +51,7 @@ pkgs.testers.runNixOSTest {
       {
         virtualisation.memorySize = 4096;
         virtualisation.cores = 4;
-        virtualisation.diskSize = 12288; # the overlay + data disk + the baked broken closure
+        virtualisation.diskSize = 12288; # the overlay + data disk + the served broken closure
         virtualisation.vlans = [ 1 ]; # eth1 on the shared 192.168.1.0/24 L2 (the LAN)
         virtualisation.qemu.options = [ "-cpu" "host" ]; # expose vmx -> nested KVM in L1
         networking.useDHCP = false;
@@ -47,11 +66,15 @@ pkgs.testers.runNixOSTest {
     client =
       { ... }:
       {
+        imports = [ cache.module ]; # holds + serves the broken generation the guest must fetch
         virtualisation.vlans = [ 1 ];
         networking.useDHCP = false;
         networking.interfaces.eth1.ipv4.addresses = [
           { address = "192.168.1.2"; prefixLength = 24; }
         ];
+        # The guest substitutes from this node, so the cache port must actually be reachable
+        # (B.27 — nothing here faces a real network).
+        networking.firewall.enable = false;
         environment.systemPackages = [ pkgs.curl pkgs.iputils ];
       };
   };
@@ -62,6 +85,10 @@ pkgs.testers.runNixOSTest {
     client.wait_for_unit("multi-user.target")
     host.succeed("ls -l /dev/kvm")
     client.wait_until_succeeds("ping -c1 -W2 192.168.1.1", timeout=30)
+
+    # Stand up the stand-in cache.briard.io on the client and prove it serves the broken
+    # generation signed, before the guest is asked to fetch it.
+    ${cache.start "client"}
 
     # The guest's service NIC is a macvtap child of the real VLAN NIC (eth1) -- NO host-side bridge
     # or macvlan shim. The host keeps its IP on eth1 and cannot reach the guest over IP (macvtap
@@ -85,11 +112,18 @@ pkgs.testers.runNixOSTest {
         "--setenv=SERVICE_TAP=svc0 --setenv=SERVICE_MAC=52:54:00:aa:bb:cc "
         "--setenv=NET_MODE=macvtap --setenv=NET_WRAP_BIN=${netWrap}/bin/briard-net-wrap "
         "--setenv=BROKEN_SYSTEM=${guestDisk.brokenSystem} "
+        f"--setenv=STAGE_FROM={cache_url} "
+        f"--setenv=STAGE_FROM_KEY={cache_pubkey} "
         "--setenv=GUEST_SERIAL=/tmp/guest-console.log "
         "${driver}/bin/driver"
     )
 
     host.wait_until_succeeds("journalctl -u briard-driver | grep -q CONVERGED", timeout=900)
+
+    # V3.17e: the guest did NOT hold the broken generation and fetched it over the cache. The
+    # driver fatals if the closure was already present, so this marker cannot appear on a disk
+    # that still bakes it -- which is what stops the deletion from silently going vacuous.
+    host.wait_until_succeeds("journalctl -u briard-driver | grep -q STAGED_BROKEN", timeout=900)
     # NB: no pre-upgrade healthz check -- the driver quiesces (stops) the payload right after
     # CONVERGED, so it would race the upgrade. Bring-up health is proven by M5.3b.
 

@@ -4,10 +4,11 @@
 # and bake it into a disk with make-disk-image. This is the *bootstrap* artifact;
 # field updates are incremental NixOS generation switches, not re-imaging (§8.5).
 #
-# For M3.3 the disk also carries a second, deliberately-broken system generation
-# (the payload runs with BRIARD_BROKEN=1): its closure is baked in via
-# system.extraDependencies so `os.switch` can activate it offline, and its store
-# path is exposed as `.brokenSystem` for the managed-upgrade test to target.
+# For M3.3 a second, deliberately-broken system generation is BUILT (the payload runs with
+# BRIARD_BROKEN=1) and exposed as the `.brokenSystem` passthru for managed-upgrade to target.
+# It is no longer BAKED into the disk (V3.17e): the test now fetches it from a binary cache,
+# the way a field node receives any generation, so the image stops carrying a whole second OS
+# closure. Taking the passthru off an import builds only that toplevel, never a second qcow2.
 #
 # stageImages (default none) bakes extra payload image tarballs into the disk and warms
 # them into podman at boot (briard.payload.stagedImages) — warm-standby upgrade targets a
@@ -202,15 +203,21 @@ let
   rebootSystem =
     if rebootSystemModule == null then null else (mkGuest [ rebootSystemModule ]).config.system.build.toplevel;
 
-  # The good (running) generation, with the broken + any staged upgrade-target closures
-  # kept in its closure so they're present on the disk for an offline `os.switch` (no
-  # substituter in the guest), and any pre-staged upgrade-target payload images baked in +
-  # warmed at boot (V1.2).
+  # The good (running) generation, with any staged upgrade-target closures kept in its
+  # closure so they're present on the disk for an offline `os.switch`, and any pre-staged
+  # upgrade-target payload images baked in + warmed at boot (V1.2).
+  #
+  # BAKING A TARGET IS THE OLD WAY, and it is being unwound (V3.17e). It existed because the
+  # guest had no substituter, so the only way a closure could ever reach it was at image-build
+  # time — the very gap V3.17 was filed for. Each baked target is a WHOLE SECOND OS CLOSURE in
+  # the image, so this list is what made the fixture disk expensive, not the ~8 MB payload.
+  # `brokenSystem` is already off it: managed-upgrade now fetches that generation from a real
+  # (in-test) binary cache, which is both cheaper and a truer rehearsal of a field upgrade.
+  # `v1System`/`rebootSystem` are the remaining two, and go the same way.
   sys = mkGuest [
     {
       system.extraDependencies =
-        lib.optional (brokenSystem != null) brokenSystem
-        ++ lib.optional (v1System != null) v1System
+        lib.optional (v1System != null) v1System
         ++ lib.optional (rebootSystem != null) rebootSystem;
       briard.payload.stagedImages = stageImages;
     }
