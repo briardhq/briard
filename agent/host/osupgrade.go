@@ -140,8 +140,8 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, spec model.ServiceSpec, t
 	// The rollback point, taken offline on a guest that shut itself down -- so it is a quiesced
 	// filesystem rather than a crash-consistent one (snapshot.go).
 	if e := qspec.SnapshotCreate(ctx); e != nil {
-		// Nothing is running to put back the pin, but nothing has changed on the disk either:
-		// relaunching without the selector comes up on prev, and the pin is reconciled there.
+		// Nothing on the disk has changed that a launch cannot undo: relaunching without the
+		// selector comes up on prev, and restore handles the rest.
 		return u.restore(ctx, qspec, spec, prev, fmt.Errorf("snapshot: %w", e))
 	}
 
