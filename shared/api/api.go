@@ -206,6 +206,24 @@ const (
 	//                        then be trusting the sender rather than the signature. Sent by the cloud,
 	//                        or injected locally by `briard service install` over the admin socket
 	//                        (V3.16b) — both land in the same dispatch.
+	DirectiveServicePrewarm = "service-prewarm" // Payload = a CATALOG NAME, as service-install. Renders
+	//                        the quadlet units and pulls the images WITHOUT touching the promoter chain,
+	//                        the volume, or what is currently serving -- the warm-standby half, made a
+	//                        named operation (V3.17b2).
+	//
+	//                        WHY IT IS ITS OWN KIND rather than "service-install on a node that happens
+	//                        not to be Primary", which is what a secondary already did. That inferred
+	//                        the PHASE from the ROLE, so the one node it could never express it for is
+	//                        the Primary -- and warming every anchor in PARALLEL, the Primary included,
+	//                        is the point: the pull is the expensive step and it is the same pull
+	//                        everywhere. Serialised behind the Primary's own install it costs two pulls
+	//                        end to end; stated as a phase it costs one, and the Primary's later
+	//                        install finds the image already local and warms in a no-op.
+	//
+	//                        Idempotent and safe to re-send: rendering is a file write, and pulling a
+	//                        digest already present is a no-op. It never changes what the node serves,
+	//                        which is what lets the cloud fan it out to every anchor before committing
+	//                        anything.
 	DirectivePair = "pair" // Payload = a JSON MeshSpec: reconcile this node's DRBD to a target mesh
 	//                        (runtime anchor pairing, V3.6b). The serving primary adjusts in place
 	//                        (keeps its data); a blank joiner (anchor/witness) brings up and resyncs

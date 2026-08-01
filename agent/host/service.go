@@ -69,6 +69,51 @@ const healthGate = 5 * time.Minute
 // went wrong (B.13). So the undo path never shares a deadline with the thing it undoes.
 const revertBudget = 3 * time.Minute
 
+// applyServicePrewarm renders a catalogued service's units and pulls its images, and stops there
+// (V3.17b2). It is the warm-standby half on its own: no provisioning, no promoter change, no
+// health gate — nothing that alters what this node is currently serving.
+//
+// It runs the same fetch/verify/render/warm prefix as an install, deliberately sharing the code
+// rather than approximating it: a peer that warmed from a different rendering than the one the
+// Primary installs is a peer that cannot take over, which is the exact failure this exists to
+// prevent.
+//
+// Role-independent, and that is the point. A secondary already did precisely this as a side
+// effect of being handed an install it could not finish — but a phase inferred from a role cannot
+// be expressed for the Primary, and the Primary needs it too so every anchor pulls at once.
+func (cfg Config) applyServicePrewarm(ctx context.Context, g serviceInstaller, d api.Directive, logf func(string, ...any)) api.DirectiveOutcome {
+	failed := func(detail string) api.DirectiveOutcome {
+		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: detail}
+	}
+	if d.Payload == "" {
+		return failed("no service named")
+	}
+	ctx, cancel := context.WithTimeout(ctx, installBudget)
+	defer cancel()
+
+	m, _, err := cfg.fetchManifest(ctx, d.Payload)
+	if err != nil {
+		logf("service prewarm %s: %v", d.Payload, err)
+		return failed(err.Error())
+	}
+	rendered, err := quadlet.Render(m)
+	if err != nil {
+		return failed(err.Error())
+	}
+	// No `stale` list: a prewarm must not remove another service's units. Cleaning up a renamed
+	// service's orphans is the install's job, on the node that is actually changing what serves.
+	if err := g.ServiceRender(ctx, rendered.Files, nil); err != nil {
+		return failed(fmt.Sprintf("render units: %v", err))
+	}
+	for _, u := range rendered.ImageUnits {
+		if err := g.PayloadStart(ctx, u); err != nil {
+			return failed(fmt.Sprintf("warm image (%s): %v", u, err))
+		}
+	}
+	logf("service prewarm %s: %d units rendered, %d images warmed; nothing promoted", m.Name, len(rendered.Files), len(rendered.ImageUnits))
+	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone, Detail: "prewarmed"}
+}
+
 // applyServiceInstall installs — or UPGRADES — the catalogued service named by the directive
 // payload, returning the terminal outcome (announce-before-act, V2.3). Install and upgrade are the
 // SAME path: install is an upgrade from "empty" to the target. Idempotent by construction —

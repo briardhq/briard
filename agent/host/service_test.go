@@ -418,3 +418,57 @@ func TestInstallRefusesNoName(t *testing.T) {
 		t.Fatalf("outcome = %+v, want failed", o)
 	}
 }
+
+func prewarm(cfg Config, f *fakeInstaller) api.DirectiveOutcome {
+	d := api.Directive{ID: "p1", Kind: api.DirectiveServicePrewarm, Payload: "home-assistant"}
+	return cfg.applyServicePrewarm(context.Background(), f, d, func(string, ...any) {})
+}
+
+// V3.17b2: prewarm is the warm-standby half ALONE. The assertion is the exact step list, because
+// what makes this safe to fan out to every anchor — including the one currently serving — is that
+// it touches nothing else: no provision (that writes the volume), no pause/adjust/resume (that is
+// the promoter), no health gate. An extra step here is a directive that can disturb a serving home.
+func TestPrewarmRendersAndWarmsAndNothingElse(t *testing.T) {
+	f := &fakeInstaller{primary: true, active: true, healthy: true}
+	if o := prewarm(catalogFor(t, testManifest()), f); o.State != api.OutcomeDone {
+		t.Fatalf("outcome = %+v, want done", o)
+	}
+	want := []string{"render", "warm:briard-home-assistant-ha-image.service"}
+	if strings.Join(f.steps, ",") != strings.Join(want, ",") {
+		t.Fatalf("steps = %v\nwant   %v", f.steps, want)
+	}
+	if len(f.chains) != 0 {
+		t.Errorf("prewarm rewrote the promoter chain: %v", f.chains)
+	}
+	if len(f.manifests) != 0 {
+		t.Errorf("prewarm wrote a manifest to the volume: %v", f.manifests)
+	}
+}
+
+// Role-independent, which is the whole reason it is a separate kind. A secondary already did this
+// as a side effect of being handed an install it could not finish; the Primary could not, and the
+// Primary is precisely the node that must warm in parallel with the rest.
+func TestPrewarmIsIdenticalOnAPrimaryAndASecondary(t *testing.T) {
+	var steps [2]string
+	for i, primary := range []bool{true, false} {
+		f := &fakeInstaller{primary: primary, active: true, healthy: true}
+		if o := prewarm(catalogFor(t, testManifest()), f); o.State != api.OutcomeDone {
+			t.Fatalf("primary=%v: outcome = %+v, want done", primary, o)
+		}
+		steps[i] = strings.Join(f.steps, ",")
+	}
+	if steps[0] != steps[1] {
+		t.Errorf("prewarm differs by role:\n primary   %s\n secondary %s", steps[0], steps[1])
+	}
+}
+
+// A prewarm that cannot pull must FAIL, not report done. The cloud gates the install on these
+// outcomes, so a peer that quietly reported success while holding no image would let the whole
+// two-phase sequence certify a home that cannot fail over — the exact thing it exists to prevent.
+func TestPrewarmFailsWhenTheImageCannotBeWarmed(t *testing.T) {
+	f := &fakeInstaller{primary: false, active: true, warmEr: errors.New("no route to host")}
+	o := prewarm(catalogFor(t, testManifest()), f)
+	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "warm image") {
+		t.Fatalf("outcome = %+v, want failed naming the warm", o)
+	}
+}

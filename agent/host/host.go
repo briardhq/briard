@@ -645,11 +645,14 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 // that decision is made — the local door (V3.16b) and the cloud's down-channel both come
 // through here, so "what does this node do with a directive" cannot drift between them.
 func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, up upgrader, img string, n notify.Notifier, cr *certRequester, su selfUpdater, logf func(string, ...any)) api.DirectiveOutcome {
-	if d.Kind == api.DirectiveServiceInstall {
+	if d.Kind == api.DirectiveServiceInstall || d.Kind == api.DirectiveServicePrewarm {
 		// V3.16d needs the render/provision/bracket verbs, none of which the narrow upgrader has.
 		i, ok := r.(serviceInstaller)
 		if !ok {
 			return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot install a service"}
+		}
+		if d.Kind == api.DirectiveServicePrewarm {
+			return cfg.applyServicePrewarm(ctx, i, d, logf)
 		}
 		return cfg.applyServiceInstall(ctx, i, d, logf)
 	}
