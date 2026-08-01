@@ -246,6 +246,36 @@ pkgs.testers.runNixOSTest {
     primary.wait_until_succeeds(f"test -s {dataroot}/app/state.json", timeout=60)
     print(primary.succeed(f"cat {dataroot}/app/state.json"))
     print("service state is on the DRBD subvolume — install -> promote -> serve, on the shipped node")
+
+    ${pkgs.lib.optionalString (!broken) ''
+    # --- THE RENDERED UNITS ARE VOLATILE, AND SOMETHING MUST PUT THEM BACK (B.55).
+    #
+    #     Happy-path run only: this reboots the node, so it cannot precede the broken-upgrade half,
+    #     which carries on from here against a live service.
+    #
+    #     /run/containers/systemd is tmpfs, chosen deliberately: the volume holds the MANIFEST and
+    #     each node renders its own units from it, so there is one identity and no second durable
+    #     copy to drift from it. The consequence is that a reboot erases every rendered unit, and
+    #     this asserts it plainly instead of leaving it a property people assume.
+    #
+    #     Nothing in THIS harness can put them back: the node here IS the guest, with no host on
+    #     the other end of the channel (see the header). Restoring them at bring-up is the HOST
+    #     agent's job, from its node-local manifest cache. So the honest claim here is the
+    #     premise, not the cure — after a reboot the service is gone and stays gone until
+    #     something re-renders, which is why the host must.
+    #     Asserted as a PAIR on the same command, so the "after" cannot pass against a node that
+    #     never had the unit in the first place — the non-vacuity discipline this suite applies to
+    #     every before/after claim.
+    primary.succeed("systemctl cat briard-fixture-app.service")
+    primary.shutdown()
+    primary.start()
+    primary.wait_for_unit("multi-user.target")
+    left = primary.succeed("ls -A /run/containers/systemd 2>/dev/null || true").strip()
+    assert left == "", f"expected the rendered units to be gone after a reboot, found: {left!r}"
+    # ...and systemd has no unit left to start, which is exactly what a promoter would hit.
+    primary.fail("systemctl cat briard-fixture-app.service")
+    print("after a reboot the rendered units are gone — the host must re-render them at bring-up")
+    ''}
     ${pkgs.lib.optionalString broken ''
 
     # ============================================================================================
