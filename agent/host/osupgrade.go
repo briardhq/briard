@@ -226,6 +226,10 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, spec model.ServiceSpec, t
 	if e := mgr.Switch(ctx, target); e != nil {
 		return u.restore(ctx, qspec, spec, prev, fmt.Errorf("commit %s: %w", target, e))
 	}
+	// Collect the displaced generation, then end the upgrade window -- (c2) phase C's order,
+	// and it matters: while the snapshot stands, the blocks a GC frees are still owned by it,
+	// so collecting first and dropping second is what actually returns them.
+	mgr.CollectStore(ctx)
 	// End the upgrade window. The guest is up and staying up, so this goes through QEMU.
 	if e := u.vm.SnapshotDropLive(ctx); e != nil {
 		// Not worth undoing a healthy upgrade over: the node is running the target and gated.

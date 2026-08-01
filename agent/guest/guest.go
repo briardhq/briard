@@ -104,7 +104,6 @@ type control interface {
 	Components(ctx context.Context, closure string) (guestagent.SystemComponents, error)
 	Switch(ctx context.Context, closure string) error
 	StageBoot(ctx context.Context, closure string) error
-	Hold(ctx context.Context, closure string) error
 	CollectGarbage(ctx context.Context) error
 	PayloadPin(ctx context.Context, ref string) error
 	WriteCert(ctx context.Context, cert, key string) error
@@ -254,15 +253,14 @@ func (m *Manager) StageBoot(ctx context.Context, closure string) error {
 	return m.ctl.StageBoot(ctx, closure)
 }
 
-// Hold keeps closure out of the garbage collector's reach; "" releases the hold (V3.17d).
-// Upgrade takes it over the window in which the rollback target would otherwise be held by
-// nothing but an old profile generation, which is what a GC deletes.
-func (m *Manager) Hold(ctx context.Context, closure string) error {
-	return m.ctl.Hold(ctx, closure)
-}
-
 // CollectGarbage drops old profile generations and collects the guest store (V3.17d).
-// Host-scheduled, never inside a maintenance bracket.
+//
+// Its trigger is COMMIT -- the end of a health-green upgrade -- and that placement is the
+// whole safety argument, not a scheduling preference (V3.17c2 phase C). An upgrade is the
+// only thing that adds a closure, so collecting where one was just committed is exactly
+// proportional; and because commit IS the bracket closing, "never inside a maintenance
+// bracket" holds by construction. It also means a GC can never run while a rollback is
+// possible: by the time it fires, the gate has passed and the way back is spent.
 func (m *Manager) CollectGarbage(ctx context.Context) error {
 	return m.ctl.CollectGarbage(ctx)
 }
@@ -430,32 +428,6 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 	if e != nil {
 		return SnapshotRef{}, fmt.Errorf("snapshot: %w", e)
 	}
-	// Hold the rollback target against the collector for the length of the bracket, and
-	// release it however we leave (success, rollback, or a bare error): on the way out the
-	// node is either gated on target -- so ref.System is a spent generation and SHOULD become
-	// collectable -- or switched back onto it, which makes it the profile's current
-	// generation and rooted again. Either way the hold has done its job.
-	//
-	// This is the ONE gcroot briard adds, and only the switch-only path needs it. Trace what
-	// holds ref.System without it: on a REBOOT upgrade the system profile still points at it
-	// until the post-gate commit, and on the FIRST switch-only upgrade after a boot it is
-	// booted-system. Neither covers a SECOND switch-only upgrade with no reboot between --
-	// then it is neither booted nor current, held only by an old profile generation, which is
-	// exactly what a GC drops. That case is the steady state, not a corner: (c1) classifies
-	// userland-only changes switch-only, and those are most releases.
-	//
-	// A failure to hold stops the upgrade before anything moves. Proceeding would mean
-	// switching with no guarantee the way back still exists, and the node is currently
-	// healthy -- refusing costs a resume, guessing costs the rollback.
-	if e := m.Hold(ctx, ref.System); e != nil {
-		return ref, fmt.Errorf("hold rollback target %s: %w", ref.System, e)
-	}
-	defer func() {
-		if e := m.Hold(context.WithoutCancel(ctx), ""); e != nil {
-			err = errors.Join(err, fmt.Errorf("release rollback hold: %w", e))
-		}
-	}()
-
 	// Switch this node, and only this node. There is no whole-OS pin on the replicated
 	// volume any more (B.53): a system closure is a property of the NODE, not of the data,
 	// so a peer that promotes mid-window is not wrong to serve on the generation it has.
@@ -479,7 +451,20 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 	}
 	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
 	m.gcSnapshots(ctx, spec) // V1.2b: bound accumulated snapshots (best-effort)
+	m.CollectStore(ctx)      // V3.17d: the OS closure this upgrade displaced (best-effort)
 	return ref, nil
+}
+
+// CollectStore drops the generation this upgrade displaced, at commit (V3.17c2 phase C).
+// Best-effort and deliberately last: the node is healthy on the new code either way, and a
+// store that is one generation fuller is not worth failing a good upgrade over.
+//
+// Only the OS path calls it. A payload upgrade re-pins an OCI image and adds nothing to the
+// nix store, so there is nothing there for it to collect.
+func (m *Manager) CollectStore(ctx context.Context) {
+	if err := m.ctl.CollectGarbage(ctx); err != nil {
+		m.cfg.Logf("store gc after commit failed (harmless, retried next upgrade): %v", err)
+	}
 }
 
 // UpgradePayload runs the single-node *payload* upgrade (§7.7): the payload writes the
