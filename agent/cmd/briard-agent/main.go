@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"briard.io/agent/cli"
 	"briard.io/agent/guestagent"
@@ -48,8 +49,14 @@ func main() {
 		return
 	}
 
-	// SIGTERM/SIGINT cancels the context: the guest agent's serve loop returns and
-	// the host agent stops its guest -- so `systemctl stop` is a clean shutdown.
+	// SIGTERM/SIGINT cancels the context so a `systemctl stop` is a clean shutdown rather than a
+	// kill: the host agent stops its guest, and the guest agent leaves its serve loop.
+	//
+	// Note what installing this handler COSTS, because it is easy to miss: it removes Go's
+	// default "SIGTERM terminates the process". From here on, every path under this context is
+	// responsible for noticing cancellation itself, and a path parked in a blocking syscall
+	// notices nothing at all. That is precisely how B.54's 90-second shutdown stall happened --
+	// see runGuest, which now closes its port and holds a deadline for exactly this reason.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
@@ -92,7 +99,43 @@ func runGuest(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
+
+	// Make SIGTERM actually stop this process (B.54). Cancelling the context is not enough on
+	// its own: the serve loop can only observe cancellation BETWEEN frames, and between them it
+	// is parked in a blocking read on the virtio-serial port, which no context can interrupt.
+	// The cost was concrete and load-bearing -- the guest did all its real shutdown work in ~25s
+	// and then systemd sat on this unit for the full 90s TimeoutStopSec before SIGKILLing it,
+	// which was 90 of the 94 seconds an OS reboot upgrade took. Worse, that SIGKILL is exactly
+	// the power cut V3.17(c2-ii) exists to avoid, arriving on the one machine whose job is not
+	// losing data.
+	//
+	// Two mechanisms, because one is fast and the other is certain:
+	//
+	//   Close unblocks a read already in flight -- measured, it returns "file already closed"
+	//   immediately -- but ONLY while the port is registered with Go's runtime poller. Whether a
+	//   character device is depends on the runtime's judgement about the fd, which is not ours to
+	//   promise, so it cannot be the whole answer.
+	//
+	//   The deadline covers the case where it is not. A process that was asked to stop and has
+	//   not is a process to end: the agent is a stateless request server (every verb synchronous,
+	//   nothing buffered across requests), so exiting costs at most one in-flight reply -- and
+	//   the alternative it replaces is that same loss 90 seconds later, with a SIGKILL on top.
+	//   Exit 0 because a deliberate stop is not a failure; systemd does not restart a unit it is
+	//   stopping, and Restart=always already treats the ordinary EOF exit this way.
+	go func() {
+		<-ctx.Done()
+		conn.Close()
+		time.AfterFunc(guestStopGrace, func() { os.Exit(0) })
+	}()
+
 	// ServeStamped bumps the deadman's contact stamp on each request; the deadman itself runs in
 	// its own process (briard-deadman → RunDeadman), decoupled from this connection lifecycle.
 	return guestagent.ServeStamped(ctx, conn, guestagent.NewOSExecutor())
 }
+
+// guestStopGrace is how long a cancelled guest agent may take to unwind before it is ended
+// outright. Long enough for an in-flight verb to finish and answer, short enough that a stop is
+// still a stop -- and deliberately far below systemd's 90s TimeoutStopSec, so the agent decides
+// its own exit instead of being killed. Not a timeout tuned around a race: the close above is the
+// mechanism, and this only runs when the port turns out not to be interruptible.
+const guestStopGrace = 5 * time.Second
