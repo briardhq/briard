@@ -104,7 +104,6 @@ type control interface {
 	Components(ctx context.Context, closure string) (guestagent.SystemComponents, error)
 	Switch(ctx context.Context, closure string) error
 	StageBoot(ctx context.Context, closure string) error
-	SystemPin(ctx context.Context, closure string) error
 	PayloadPin(ctx context.Context, ref string) error
 	WriteCert(ctx context.Context, cert, key string) error
 	ReactorPause(ctx context.Context, snippet string) error
@@ -251,14 +250,6 @@ func (m *Manager) Stage(ctx context.Context, closure string, src guestagent.Stag
 // pass a flag, and nothing armed on disk can survive into a snapshot restore.
 func (m *Manager) StageBoot(ctx context.Context, closure string) error {
 	return m.ctl.StageBoot(ctx, closure)
-}
-
-// SystemPin records the closure the data expects, on the replicated volume (§7.7), so a
-// peer that promotes mid-window converges to the same code instead of serving the data with
-// whatever it happens to be running. Exposed because the reboot path (V3.17c2) runs its
-// bracket host-side and needs the same pin at the same point as Upgrade does.
-func (m *Manager) SystemPin(ctx context.Context, closure string) error {
-	return m.ctl.SystemPin(ctx, closure)
 }
 
 // Activation is how a staged generation must be brought into service (V3.17c1).
@@ -424,15 +415,11 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 	if e != nil {
 		return SnapshotRef{}, fmt.Errorf("snapshot: %w", e)
 	}
-	// Pin the target system on the replicated volume first, so a failover mid-window
-	// converges the survivor to the *new* code (§7.7 -- the cluster-safety the single-node
-	// M3.2/M3.3 path lacked). Then switch this node locally. The pin verifies the closure
-	// is staged (never build/fetch on the failover path); a survivor switches to it or,
-	// if absent, refuses to promote (converge-at-promotion).
-	m.cfg.Logf("upgrade %s: pin system %s (from %s)", spec.Name, target, ref.System)
-	if e := m.ctl.SystemPin(ctx, target); e != nil {
-		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("pin system %s: %w", target, e))
-	}
+	// Switch this node, and only this node. There is no whole-OS pin on the replicated
+	// volume any more (B.53): a system closure is a property of the NODE, not of the data,
+	// so a peer that promotes mid-window is not wrong to serve on the generation it has.
+	// What the data does pin -- the payload image and the service manifest -- is unchanged
+	// by an OS upgrade, so there is nothing here for a survivor to converge to.
 	m.cfg.Logf("upgrade %s: switch to target (from %s)", spec.Name, ref.System)
 	if e := m.Switch(ctx, target); e != nil {
 		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("switch to %s: %w", target, e))
@@ -501,45 +488,6 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
 	m.gcSnapshots(ctx, spec) // V1.2b: bound accumulated snapshots (best-effort)
 	return ref, nil
-}
-
-// Converge brings a *promoted* node's running code up to the identity its data demands
-// (§7.7) when they differ -- the host-driven half of V2.0c. The guest's briard-converge
-// only *gates* (it refuses to serve when current-system != the data's pin); the host
-// reads that pin (Client.RequiredSystem) and drives the OS-generation switch here, so no
-// autonomous in-guest switch can race the orchestrator on the nix profile lock (Principle
-// 8, the V2.0b class). Bracketed by maintenance like Upgrade, so the paused promoter
-// doesn't fight the switch. target is the data's pinned closure, already staged (a
-// converge is select-not-build on the failover path, §7.7).
-//
-// Forward-only: NO snapshot / rollback. The data is already new-format, so old code can't
-// serve it -- reverting is not a recovery. On any failure the node keeps deferring (the
-// gate still refuses) and the caller retries next cycle; a peer with matching code serves
-// meanwhile. That deferral IS the safety, exactly as the gate's refuse branch.
-func (m *Manager) Converge(ctx context.Context, spec model.ServiceSpec, target string) (err error) {
-	m.cfg.Logf("converge %s: enter maintenance (code -> %s)", spec.Name, target)
-	if e := m.EnterMaintenance(ctx); e != nil {
-		return fmt.Errorf("enter maintenance: %w", e)
-	}
-	defer func() {
-		if e := m.ExitMaintenance(ctx); e != nil {
-			err = errors.Join(err, fmt.Errorf("exit maintenance: %w", e))
-		}
-	}()
-
-	m.cfg.Logf("converge %s: switch to data pin %s", spec.Name, target)
-	if e := m.Switch(ctx, target); e != nil {
-		return fmt.Errorf("switch to %s: %w", target, e)
-	}
-	// Start the payload: systemd pulls in briard-converge (requires=), whose gate now
-	// passes (current-system == target) and lets the payload serve. One start re-runs the
-	// gate that had refused -- no separate restart verb needed.
-	m.cfg.Logf("converge %s: start payload", spec.Name)
-	if e := m.Start(ctx, spec); e != nil {
-		return fmt.Errorf("start payload: %w", e)
-	}
-	m.cfg.Logf("converge %s: converged to %s", spec.Name, target)
-	return nil
 }
 
 // rollbackPayload reverts {image + data} together to ref (§7.4), detached-context like
@@ -665,9 +613,8 @@ func (m *Manager) rollback(ctx context.Context, spec model.ServiceSpec, ref Snap
 	defer cancel()
 	m.cfg.Logf("rollback %s: switch back to %s + restore %s", spec.Name, ref.System, ref.Subvolume)
 	errs := []error{cause}
-	if err := m.ctl.SystemPin(rb, ref.System); err != nil { // re-pin old code (so a failover converges back)
-		errs = append(errs, fmt.Errorf("rollback pin: %w", err))
-	}
+	// ref.System is read from /run/current-system at snapshot time, never from a pin, so the
+	// rollback target survived B.53's removal of the code pin untouched.
 	if err := m.Switch(rb, ref.System); err != nil { // revert code (whole-VM)
 		errs = append(errs, fmt.Errorf("rollback switch: %w", err))
 	}

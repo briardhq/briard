@@ -30,7 +30,6 @@ func TestPayloadConstantsMatchGuestImage(t *testing.T) {
 	}{
 		{"payloadServeTag", payloadServeTag, "serveImage", false},
 		{"payloadPinPath", payloadPinPath, "imagePinFile", true},
-		{"codePinPath", codePinPath, "codeIdFile", true},
 	} {
 		nv := nixLet(t, nix, c.nixName)
 		if c.interpolated {

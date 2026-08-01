@@ -10,9 +10,9 @@
 # WHAT MAKES IT A REAL PROOF. The target is the booted guest plus one marker file, and it
 # is baked into no disk — note it is deliberately NOT the disk's own `.v1System`, which IS
 # baked and would be satisfied from the local store. The driver then proves the absence
-# rather than assuming it, using a guard that already exists: `os.pin` refuses a closure
-# that is not in the store. Pin BEFORE staging must fail; pin AFTER must succeed. Drop the
-# fetch and the test fails at the second pin — it cannot pass vacuously against a disk that
+# rather than assuming it, using a read that cannot answer for an absent closure: `os.components`
+# resolves paths INSIDE it. Reading BEFORE staging must fail; reading AFTER must succeed. Drop
+# the fetch and the test fails at the second read — it cannot pass vacuously against a disk that
 # had the closure all along ([[verification-assertions-must-fail]]).
 #
 # THE CACHE IS REAL, AND SIGNED. nix-serve on the L1 host serves the target from the L1
@@ -120,7 +120,7 @@ pkgs.testers.runNixOSTest {
 
     # CONVERGED = booted + brought up; then the staging sequence.
     host.wait_until_succeeds("journalctl -u briard-driver | grep -q CONVERGED", timeout=600)
-    # STAGED = os.pin refused the closure, the fetch ran, and os.pin then accepted it — so
+    # STAGED = os.components could not read the closure, the fetch ran, and then it could — so
     # bytes crossed the wire into a store that did not have them. Anchored at end-of-line
     # only: journalctl prefixes every line with a timestamp/unit, so '^STAGED$' would never
     # match, and an unanchored 'STAGED' would be satisfied by STAGED_SYSTEM.

@@ -12,20 +12,23 @@ let
   btrfsRoot = "/var/lib/briard"; # the DRBD btrfs volume mount
   snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume (§7.4)
   tlsDir = "${btrfsRoot}/tls"; # cert/key on the DRBD volume (replicated, survive failover — V1.6a)
-  # The code identity the data was written by, stored on the replicated volume so it
-  # travels with the data (§7.7). Two forms, both read by a promoting node before it
-  # serves (converge-at-promotion):
-  #   codeIdFile — the *system* closure store path (whole-VM OS; the rare, heavy case).
-  #   imagePinFile — the *payload* OCI image ref (the PRIMARY case: the payload is what
-  #     writes the service data, so its image is the data-format identity — §7.7's
-  #     "per-service OCI digest". Converging it is re-creating the container from the
-  #     pinned image, no OS switch; content-addressed, so it's node-independent).
+  # The code identity the data was written by, stored on the replicated volume so it travels
+  # with the data (§7.7), and read by a promoting node before it serves: imagePinFile, the
+  # *payload* OCI image ref. The payload is what writes the service data, so its image is the
+  # data-format identity — §7.7's "per-service OCI digest". Converging it is re-creating the
+  # container from the pinned image, no OS switch; content-addressed, so node-independent.
   # Empty/absent => no pin (the pre-V1.2 path is unchanged).
-  # These three (codeIdFile/imagePinFile/serveImage) PAIR with the host agent's Go consts
-  # codePinPath/payloadPinPath/payloadServeTag (agent/guestagent/guestagent.go). Different
-  # languages, so no shared import; TestPayloadConstantsMatchGuestImage fails the build if either
-  # side is renamed (V3.16j).
-  codeIdFile = "${btrfsRoot}/.code-system";
+  #
+  # There used to be a second form here, codeIdFile (.code-system), naming a whole *system*
+  # closure. B.53 removed it: a system closure is a property of the NODE, and this file is
+  # per service volume — so the multi-service shape (N volumes, one running OS) would have
+  # meant N assertions about a single system. What the data actually demands is per-service
+  # and lives beside this: the payload image, and the service manifest.
+  #
+  # imagePinFile/serveImage PAIR with the host agent's Go consts payloadPinPath/
+  # payloadServeTag (agent/guestagent/guestagent.go). Different languages, so no shared
+  # import; TestPayloadConstantsMatchGuestImage fails the build if either side is renamed
+  # (V3.16j).
   imagePinFile = "${btrfsRoot}/.payload-image";
   # The local tag the payload container actually runs. Warm-load points it at the baked
   # default; converge re-points it at the data's pinned image (or refuses). So "which
@@ -309,23 +312,23 @@ in
       };
     };
 
-    # Converge-at-promotion (§7.7): before the payload serves, reconcile this node's
-    # running code to the code identity the data carries (codeIdFile, replicated). The
-    # data is ground truth for "what code should run here" — same reconcile-from-DRBD
-    # pattern as the reactor reading role. Ordered after the volume mount (must read
-    # the file) and required by the payload, so on a mismatch the payload can't serve.
+    # Converge-at-promotion (§7.7): before the payload serves, reconcile this node's running
+    # code to the code identity the data carries (imagePinFile, replicated). The data is
+    # ground truth for "what code should run here" — same reconcile-from-DRBD pattern as the
+    # reactor reading role. Ordered after the volume mount (must read the file) and required
+    # by the payload, so on a mismatch the payload can't serve.
     #
-    # V2.0c (DESIGN Principle 8): this is a *gate*, not a switcher. For the payload it
-    # still selects (a local `podman tag`, same-version-safe, off the nix lock). For the
-    # whole-OS closure it only ever REFUSES on a mismatch — the host agent owns every
-    # OS-generation switch (os.switch, serialized against upgrades) and converges this
-    # node over the control channel, so an autonomous in-guest switch can't race it on
-    # the nix profile lock or tear down the data mount (the V2.0b class). Either way, a
-    # node that can't satisfy the pin defers instead of serving old code against new-
-    # format data. Empty/absent codeIdFile or an already-matching system => proceed
-    # (no-op) — the single-node/pre-V1.2 path is unchanged.
+    # It selects rather than switches: a local `podman tag`, same-version-safe and off the nix
+    # lock. A node that cannot satisfy the pin — the image is not staged here — defers instead
+    # of serving old code against new-format data. Empty/absent pin => proceed (no-op).
+    #
+    # B.53 removed the second half of this gate, which compared /run/current-system against a
+    # whole-OS pin and refused on a mismatch. It went with the pin: the OS closure was never a
+    # property of the data, so refusing service over it deferred a node for no data-safety
+    # reason — and did so at promotion, i.e. during a failover, which is the worst moment to
+    # withhold service or to start a heavy activation.
     systemd.services.briard-converge = {
-      description = "Gate the payload on code↔data identity; refuse on OS mismatch (DESIGN §7.7, Principle 8)";
+      description = "Gate the payload on code↔data identity (DESIGN §7.7)";
       wantedBy = [ ];
       after = [ "briard-data.service" "briard-payload-warm.service" ];
       requires = [ "briard-data.service" ];
@@ -336,17 +339,22 @@ in
         ExecStart = pkgs.writeShellScript "briard-converge" ''
           set -eu
 
-          # This gate never switches the OS generation (V2.0c): the host agent is the
-          # single owner of os.switch, so there is no autonomous nix-profile action here
-          # to race a host-managed op on the profile lock (the V2.0b class, now impossible
-          # by construction). The V2.0b /run/briard-maintenance defer marker is therefore
-          # gone — with nothing autonomous to coordinate, there is nothing to hold off.
+          # This gate never switches the OS generation: the host agent is the single owner
+          # of os.switch, so there is no autonomous nix-profile action here to race a
+          # host-managed op on the profile lock (the V2.0b class, impossible by
+          # construction). The V2.0b /run/briard-maintenance defer marker is therefore gone
+          # — with nothing autonomous to coordinate, there is nothing to hold off.
 
-          # 1. Payload image (§7.7 per-service OCI digest) — the PRIMARY data-format
-          #    identity: the payload writes the service data, so a promoting node must
-          #    run the image the data was written by. Content-addressed, pre-staged on
-          #    every node by the warm-load, so this is a select (a local retag), never a
-          #    build/pull on the failover path. Re-point the serve tag, or refuse.
+          # Payload image (§7.7 per-service OCI digest) — the data-format identity: the
+          # payload writes the service data, so a promoting node must run the image the data
+          # was written by. Content-addressed, pre-staged on every node by the warm-load, so
+          # this is a select (a local retag), never a build/pull on the failover path.
+          # Re-point the serve tag, or refuse.
+          #
+          # This is the whole gate now. The whole-OS check that used to follow it went with
+          # the .code-system pin (B.53): a system closure is a property of the node, not of
+          # the data, so refusing to serve over it deferred a node for no data-safety reason
+          # — at promotion, which is the worst possible moment to withhold service.
           pin=$(cat ${imagePinFile} 2>/dev/null || true)
           if [ -n "$pin" ]; then
             if podman image exists "$pin"; then
@@ -356,22 +364,7 @@ in
               exit 1 # fail-safe: defer rather than serve stale code against new-format data
             fi
           fi
-
-          # 2. System closure (§7.7 global subvol) — the rare, heavy OS case. GATE ONLY
-          #    (V2.0c, DESIGN Principle 8): if the running code != the data's pin, REFUSE
-          #    — never nix-env --set / switch-to-configuration here. The host agent owns
-          #    every OS-generation switch (it already does for managed upgrades) and drives
-          #    the convergence over the control channel (os.switch), serialized against
-          #    upgrades, so an autonomous in-guest switch can't race it on the nix profile
-          #    lock or tear down the data mount (the V2.0b class). The host observes this
-          #    refusal (a Primary node not yet serving) and converges; then this re-passes.
-          req=$(cat ${codeIdFile} 2>/dev/null || true)
-          cur=$(readlink -f /run/current-system)
-          if [ -n "$req" ] && [ "$req" != "$cur" ]; then
-            echo "briard-converge: running code $cur != data pin $req; awaiting host converge; refusing to serve" >&2
-            exit 1 # fail-safe gate: defer until the host switches this node's OS generation
-          fi
-          exit 0 # code matches the data (or nothing pinned) -> serve
+          exit 0 # the image matches the data (or nothing pinned) -> serve
         '';
       };
     };

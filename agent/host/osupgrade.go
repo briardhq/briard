@@ -19,15 +19,20 @@ import (
 // what the VM boots, because the boot selector is a launch property (V3.17c2-i) rather than
 // anything written to the disk. host.go already owns launch/adopt/reconnect, so this is where
 // the sequence belongs. What it does NOT do is keep a second copy of the upgrade bracket:
-// baseline, maintenance, quiesce, pin, health-gate and assess are the Manager's own phases,
-// called here in the same order Manager.Upgrade calls them.
+// baseline, maintenance, quiesce, health-gate and assess are the Manager's own phases, called
+// here in the same order Manager.Upgrade calls them.
 //
-// THE SHAPE, and the one constraint that fixes it. Stage (done by the caller) -> arm the boot
-// -> quiesce -> pin -> stop cleanly -> snapshot the OS disk -> relaunch with the selector ->
-// prove the target actually booted -> health-gate -> commit or restore. The pin must land
-// BEFORE the reboot, and that is not a stylistic echo of the switch path: the fresh boot runs
-// briard-converge, which refuses to let the payload serve while the running closure disagrees
-// with the data's pin. Pinning after the boot would deadlock the guest against its own gate.
+// THE SHAPE. Stage (done by the caller) -> arm the boot -> quiesce -> stop cleanly -> snapshot
+// the OS disk -> relaunch with the selector -> prove the target actually booted -> health-gate
+// -> commit or restore.
+//
+// This used to carry a hard ordering constraint -- the whole-OS pin had to be written before
+// the reboot, because the fresh boot's briard-converge refused to let the payload serve while
+// the running closure disagreed with it, so pinning afterwards deadlocked the guest against
+// its own gate. B.53 removed that pin: a system closure is a property of the node, not of the
+// data. The constraint went with it, and so did the rollback leg's matching re-pin. Recorded
+// because the disappearance is the interesting part -- the sequence below is shorter than the
+// one that was designed, and shorter for a reason worth keeping in view.
 //
 // WHAT THE ROLLBACK POINT COVERS. The qcow2 snapshot, and deliberately no btrfs data snapshot
 // (V3.17c2-iii, decided): an OS upgrade cannot change payload code -- the payload's identity
@@ -87,10 +92,10 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, spec model.ServiceSpec, t
 	mgr := u.Manager
 	qspec := u.cfg.guestSpec()
 
-	// Read the rollback target before anything moves. It is the closure running right now, and
-	// it has to be captured by NAME rather than inferred later: the snapshot restores the OS
-	// disk, but the pin lives on the replicated data volume, which the snapshot deliberately
-	// does not cover, so putting the pin back is a separate act needing a separate memory.
+	// Read the rollback target before anything moves: the closure running right now. Kept as a
+	// name rather than re-derived later because between here and the verdict this node is
+	// stopped, restored and rebooted, and the host is the only thing that stays continuous
+	// across all three.
 	prev, err := mgr.SystemPath(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read current system: %w", err)
@@ -114,23 +119,18 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, spec model.ServiceSpec, t
 	// before) and it is the step most likely to fail, so failing it while the payload is still
 	// serving costs nothing but a resume.
 	if e := mgr.StageBoot(ctx, target); e != nil {
-		return false, errors.Join(fmt.Errorf("stage boot %s: %w", target, e), u.resume(ctx, mgr, spec, ""))
+		return false, errors.Join(fmt.Errorf("stage boot %s: %w", target, e), u.resume(ctx, mgr, spec))
 	}
 	if e := mgr.Stop(ctx, spec); e != nil { // quiesce (the promoter is held, so this is safe)
-		return false, errors.Join(fmt.Errorf("quiesce: %w", e), u.resume(ctx, mgr, spec, ""))
-	}
-	if e := mgr.SystemPin(ctx, target); e != nil {
-		return false, errors.Join(fmt.Errorf("pin system %s: %w", target, e), u.resume(ctx, mgr, spec, ""))
+		return false, errors.Join(fmt.Errorf("quiesce: %w", e), u.resume(ctx, mgr, spec))
 	}
 
 	// From here the node is committed to going down. A failure to stop cleanly is NOT resolved
 	// by stopping dirtily: the guest has just rewritten its bootloader, and power-cutting it at
 	// that moment is what hung the next boot half the time (V3.17c2-i). So a guest that ignores
-	// both routes is left running, on its old generation, with the pin put back -- degraded but
-	// serving, and loud.
+	// both routes is left running, on its old generation -- degraded but serving, and loud.
 	if e := stopCleanly(ctx, u.vm, u.client, u.logf); e != nil {
-		// Undo the pin: nothing is going to boot the target now.
-		if re := u.resume(ctx, mgr, spec, prev); re != nil {
+		if re := u.resume(ctx, mgr, spec); re != nil {
 			return false, fmt.Errorf("clean shutdown refused AND could not restore the node: %w",
 				errors.Join(e, re))
 		}
@@ -194,20 +194,14 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, spec model.ServiceSpec, t
 }
 
 // resume puts the node back the way it was found, for a failure BEFORE the guest went down:
-// the payload comes back up and the promoter comes off hold. A non-empty repin restores the
-// system pin, which only matters once the pin has been written -- and then it matters a great
-// deal, since a pin naming a closure this node never booted would make a later converge switch
-// to it IN BAND, the one thing a reboot-only target must never have done to it.
+// the payload comes back up and the promoter comes off hold. Nothing else needs undoing --
+// os.stageboot is inert (the disk still boots what it booted before) and there is no longer a
+// whole-OS pin to restore (B.53).
 //
 // Every step is attempted and the failures are joined: a partial resume is worth reporting in
 // full, because which part failed decides what a human has to do about it.
-func (u *osUpgrade) resume(ctx context.Context, mgr *guest.Manager, spec model.ServiceSpec, repin string) error {
+func (u *osUpgrade) resume(ctx context.Context, mgr *guest.Manager, spec model.ServiceSpec) error {
 	var errs []error
-	if repin != "" {
-		if e := mgr.SystemPin(ctx, repin); e != nil {
-			errs = append(errs, fmt.Errorf("restore pin %s: %w", repin, e))
-		}
-	}
 	if e := mgr.Start(ctx, spec); e != nil {
 		errs = append(errs, fmt.Errorf("restart payload: %w", e))
 	}
@@ -268,13 +262,11 @@ func (u *osUpgrade) restore(ctx context.Context, qspec platform.QEMUSpec, spec m
 	u.rebind(client)
 	mgr := u.Manager
 
-	// Reconcile the pin last. It still names the target -- it is on the replicated volume, which
-	// the snapshot does not cover -- so the restored guest booted prev and its converge gate is
-	// refusing to let the payload serve. Putting the pin back and starting the payload is what
-	// clears that; the refusal is the gate working, not a fault.
-	if e := mgr.SystemPin(rb, prev); e != nil {
-		errs = append(errs, fmt.Errorf("rollback pin: %w", e))
-	}
+	// Raise the payload again. Nothing else to reconcile: the restored guest boots prev, and
+	// what the data pins -- the payload image, the service manifest -- an OS upgrade never
+	// touched. (Before B.53 this leg also had to put a whole-OS pin back, because the pin lives
+	// on the replicated volume the snapshot does not cover, so a restored guest would refuse to
+	// serve against its own gate until told otherwise.)
 	if e := mgr.Start(rb, spec); e != nil {
 		errs = append(errs, fmt.Errorf("rollback start: %w", e))
 	}

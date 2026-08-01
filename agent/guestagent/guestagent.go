@@ -81,11 +81,18 @@ const (
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
 	verbOSStageBoot   = "os.stageboot"   // make a closure BOOTABLE without making it the default (V3.17c2)
 	verbOSPowerOff    = "os.poweroff"    // ask the guest OS to shut itself down cleanly (V3.17c2)
-	verbOSPin         = "os.pin"         // pin the system closure the data expects (§7.7, whole-OS)
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
 	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
-	verbOSReqSystem   = "os.reqsystem"   // read the system closure the data pins (os.pin's write), or ""
 )
+
+// B.53 removed `os.pin` / `os.reqsystem` and the `.code-system` file they wrote and read: the
+// whole-OS closure was never a property of the data. The data's identity is per-service — the
+// payload image and the service manifest, both here on the replicated volume — while a system
+// closure is a property of the NODE. Storing one per service volume did not survive the
+// multi-service shape (N volumes, one running OS => N assertions about one system), and the
+// compatibility case for keeping it does not hold either: a newer kernel makes btrfs features
+// available rather than enabled, and DRBD metadata version is fixed at create-md. Format
+// migrations, if one ever lands, are a manual procedure with their own gating.
 
 // Runtime service install (V3.16d). Two verbs, not one, because the halves live in DIFFERENT
 // DURABILITY DOMAINS and folding them together would hide that:
@@ -121,16 +128,13 @@ const quadletDir = "/run/containers/systemd"
 // payload writes the service data, so its image is the data-format identity. payload.pin
 // records the image on the replicated volume (so a failover converges to it) AND points
 // the serve tag at it (so this node runs it). Content-addressed => node-independent; the
-// image must be pre-staged (select, never pull on the hot path). These three consts PAIR with
-// the guest image's `serveImage`/`imagePinFile`/`codeIdFile` (guest-image/configuration.nix) —
+// image must be pre-staged (select, never pull on the hot path). These two consts PAIR with
+// the guest image's `serveImage`/`imagePinFile` (guest-image/configuration.nix) —
 // different languages, so no shared import; TestPayloadConstantsMatchGuestImage fails the build
 // if either side drifts (V3.16j).
 const (
 	payloadServeTag = "briard-payload:serve"
 	payloadPinPath  = "/var/lib/briard/.payload-image"
-	// codePinPath is the whole-OS analog (§7.7): the system closure a promoting peer must
-	// converge to, on the replicated volume. Pairs with the guest image's codeIdFile.
-	codePinPath = "/var/lib/briard/.code-system"
 	// TLS cert/key on the DRBD volume (V1.6): replicated, so a failover serves the same
 	// cert; the terminator hot-reloads them. Pairs with the guest image's tlsDir.
 	tlsDir      = "/var/lib/briard/tls"
@@ -164,7 +168,7 @@ var guestCapabilities = []string{
 	verbPayloadStart, verbPayloadStop, verbPayloadActive, verbPayloadHealth, verbPayloadSince, verbPayloadPin, verbPayloadImage,
 	verbDataSnapshot, verbDataRestore, verbDataGC,
 	verbServiceRender, verbServiceProvision, verbServiceManifest, verbReactorActive,
-	verbOSSystem, verbOSStage, verbOSComponents, verbOSSwitch, verbOSStageBoot, verbOSPowerOff, verbOSPin, verbOSReqSystem,
+	verbOSSystem, verbOSStage, verbOSComponents, verbOSSwitch, verbOSStageBoot, verbOSPowerOff,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
 	verbResources,
@@ -536,17 +540,6 @@ func dispatch(x Executor) dispatchFunc {
 				return "", nil
 			}
 			return strings.TrimSpace(string(out)), nil
-		case verbOSReqSystem:
-			// The whole-OS closure the data pins (§7.7, os.pin's replicated write) -- the
-			// read counterpart of os.pin, symmetric to payload.image reading payload.pin.
-			// The host compares it to os.system (current-system) and, on a mismatch after
-			// promotion, drives os.switch itself (V2.0c, Principle 8): the host owns every
-			// generation switch; briard-converge only gates. Absent pin / no file => "".
-			out, err := x.Run(ctx, "cat", codePinPath)
-			if err != nil {
-				return "", nil
-			}
-			return strings.TrimSpace(string(out)), nil
 		case verbCertWrite:
 			var req certWriteRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -721,7 +714,7 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			// The delivery half of §8.5, and the only verb that pulls bytes: realise the
 			// closure into the local store, substituting whatever is missing. Everything
-			// downstream (os.pin's staged check, os.switch, a promoting peer's converge)
+			// downstream (os.switch and os.stageboot's staged checks, a promoting peer's converge)
 			// assumes the closure is ALREADY local -- the failover path must never fetch
 			// (§7.7) -- so this is what makes that assumption true ahead of time.
 			//
@@ -778,10 +771,19 @@ func dispatch(x Executor) dispatchFunc {
 			if err != nil {
 				return nil, err
 			}
+			// The closure must ALREADY be staged, and this guard is load-bearing rather
+			// than defensive: with substituters configured (V3.17a) `nix-env --set` will
+			// happily substitute a missing closure, so without it a switch could silently
+			// fetch -- breaking §7.7's "converge is select, never build" in the one place
+			// that cannot afford to wait on a network. os.stage is what puts it there, and
+			// os.stageboot carries the same guard for the same reason. (It lived on os.pin
+			// until B.53 removed the code pin, and belonged here all along: the rule is
+			// about switching, not about recording.)
+			if err := run("test", "-e", req.Path); err != nil {
+				return nil, fmt.Errorf("os.switch: system %s not staged: %w", req.Path, err)
+			}
 			// Point the profile at the closure (a new generation -- a roll-forward even
-			// when reverting, §7.4) then activate it. Closure must already be in the
-			// store -- os.stage put it there (V3.17b); before that verb existed the only
-			// way in was baking it at image-build time (§8.5).
+			// when reverting, §7.4) then activate it.
 			if err := run("nix-env", "-p", systemProfile, "--set", req.Path); err != nil {
 				return nil, err
 			}
@@ -794,7 +796,7 @@ func dispatch(x Executor) dispatchFunc {
 			if req.Path == "" {
 				return nil, fmt.Errorf("os.stageboot: empty system closure")
 			}
-			// Same warm-standby rule as os.pin: the closure must ALREADY be local. This verb
+			// Same warm-standby rule as os.switch: the closure must ALREADY be local. This verb
 			// arms a boot; it never fetches (§7.7). os.stage is what puts it there.
 			if err := run("test", "-e", req.Path); err != nil {
 				return nil, fmt.Errorf("os.stageboot: system %s not staged: %w", req.Path, err)
@@ -834,26 +836,6 @@ func dispatch(x Executor) dispatchFunc {
 			// confirms the outcome by watching the VM disappear, not by this return value
 			// (platform.Guest.WaitStopped).
 			return nil, run("systemctl", "poweroff", "--no-block")
-		case verbOSPin:
-			req, err := systemReq(payload)
-			if err != nil {
-				return nil, err
-			}
-			if req.Path == "" {
-				return nil, fmt.Errorf("os.pin: empty system closure")
-			}
-			// The closure must already be staged (warm-standby); a promoting peer switches
-			// to it or refuses -- never build/substitute on the failover path (§7.7). Verify
-			// it's present before recording it as the target.
-			if err := run("test", "-e", req.Path); err != nil {
-				return nil, fmt.Errorf("os.pin: system %s not staged: %w", req.Path, err)
-			}
-			if err := x.WriteFile(codePinPath, []byte(req.Path+"\n")); err != nil {
-				return nil, err
-			}
-			// Flush so the pin replicates before a failover relies on it (as payload.pin).
-			_, err = x.Run(ctx, "sync", "-f", codePinPath)
-			return nil, err
 		case verbResources:
 			var req resourcesRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -1628,7 +1610,7 @@ func (g *Client) SystemPath(ctx context.Context) (string, error) {
 
 // Stage realises closure into the guest's nix store, substituting whatever is missing --
 // the delivery half of §8.5 (V3.17b), and the ONLY call that pulls bytes. Everything after
-// it (SystemPin's staged check, Switch, a promoting peer's converge) requires the closure
+// it (Switch's and StageBoot's staged checks, a promoting peer's converge) requires the closure
 // to be local already, because the failover path must never fetch (§7.7).
 //
 // src is the zero StageSource in production, where the guest uses the caches baked into
@@ -1683,25 +1665,6 @@ func (g *Client) StageBoot(ctx context.Context, closure string) error {
 // ACPI one is what remains when the agent is the thing that died.
 func (g *Client) PowerOff(ctx context.Context) error {
 	return g.c.call(ctx, verbOSPowerOff, nil, nil)
-}
-
-// SystemPin records the system closure a promoting peer must converge to -- the whole-OS
-// analog of PayloadPin (§7.7). It writes the closure to the replicated volume (synced,
-// after checking it's staged); the converge-at-promotion service reads it and switches to
-// it, or refuses if absent. This is what makes an OS upgrade cluster-safe, not single-node.
-func (g *Client) SystemPin(ctx context.Context, closure string) error {
-	return g.c.call(ctx, verbOSPin, systemRequest{Path: closure}, nil)
-}
-
-// RequiredSystem reads the system closure the data pins (§7.7) -- the read counterpart of
-// SystemPin's write, and the whole-OS analog of PayloadImage. Empty when nothing is
-// pinned. The host compares it against SystemPath and, on a mismatch after promotion,
-// drives os.switch itself (V2.0c, Principle 8): the host owns every generation switch;
-// the guest's briard-converge only gates (refuses) on the mismatch.
-func (g *Client) RequiredSystem(ctx context.Context) (string, error) {
-	var path string
-	err := g.c.call(ctx, verbOSReqSystem, nil, &path)
-	return path, err
 }
 
 // ReactorPause suspends drbd-reactor's promoter for a snippet (maintenance mode):

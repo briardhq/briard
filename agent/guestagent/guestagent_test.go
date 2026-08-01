@@ -290,31 +290,6 @@ func TestPayloadHealth(t *testing.T) {
 	}
 }
 
-// RequiredSystem reads the whole-OS pin file (os.pin's write); the host compares it to
-// current-system and drives os.switch on a mismatch (V2.0c). No pin -> "" (nothing to
-// converge to), the pre-V1.2 / single-node path.
-func TestRequiredSystem(t *testing.T) {
-	f := &fakeExec{runFn: func(name string, args []string) ([]byte, error) {
-		if name == "cat" && len(args) == 1 && args[0] == "/var/lib/briard/.code-system" {
-			return []byte("/nix/store/abc-nixos-system\n"), nil
-		}
-		return nil, nil
-	}}
-	got, err := dial(t, f).RequiredSystem(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "/nix/store/abc-nixos-system" {
-		t.Errorf("RequiredSystem = %q, want /nix/store/abc-nixos-system (trimmed pin)", got)
-	}
-
-	// No pin: cat errors -> "".
-	f2 := &fakeExec{runFn: func(string, []string) ([]byte, error) { return nil, errors.New("No such file") }}
-	if got, err := dial(t, f2).RequiredSystem(context.Background()); err != nil || got != "" {
-		t.Errorf("absent pin: got (%q,%v), want (\"\",nil)", got, err)
-	}
-}
-
 // Handshake negotiates the protocol: version + the advertised capability set, which the
 // host checks with Supports (B.8).
 func TestHandshake(t *testing.T) {
@@ -329,8 +304,8 @@ func TestHandshake(t *testing.T) {
 	if g.ProtocolVersion() != api.GuestProtocol {
 		t.Errorf("ProtocolVersion = %d, want %d", g.ProtocolVersion(), api.GuestProtocol)
 	}
-	if !g.Supports(verbOSPin) {
-		t.Error("guest should advertise os.pin after the handshake")
+	if !g.Supports(verbOSSwitch) {
+		t.Error("guest should advertise os.switch after the handshake")
 	}
 	if g.Supports("bogus.verb") {
 		t.Error("guest must not advertise a bogus verb")
@@ -409,43 +384,6 @@ func TestPayloadPinAcceptsDigest(t *testing.T) {
 	}
 	if got := f.files["/var/lib/briard/.payload-image"]; got != digest+"\n" {
 		t.Errorf("pin file = %q, want the digest %q", got, digest)
-	}
-}
-
-// SystemPin verifies the closure is staged, records it on the replicated volume, and
-// flushes -- so a promoting peer converges to the pinned OS (§7.7, whole-OS).
-func TestSystemPin(t *testing.T) {
-	f := &fakeExec{}
-	g := dial(t, f)
-	if err := g.SystemPin(context.Background(), "/nix/store/abc-nixos-system"); err != nil {
-		t.Fatal(err)
-	}
-	want := [][]string{
-		{"test", "-e", "/nix/store/abc-nixos-system"},
-		{"sync", "-f", "/var/lib/briard/.code-system"},
-	}
-	if !reflect.DeepEqual(f.runs, want) {
-		t.Errorf("runs = %v, want %v", f.runs, want)
-	}
-	if got := f.files["/var/lib/briard/.code-system"]; got != "/nix/store/abc-nixos-system\n" {
-		t.Errorf("pin file = %q, want the closure path", got)
-	}
-}
-
-// An unstaged closure is refused (fail-safe): no pin is written, so a peer can't be told
-// to converge to a system it can't switch to on the failover path.
-func TestSystemPinRefusesUnstaged(t *testing.T) {
-	f := &fakeExec{runFn: func(name string, _ []string) ([]byte, error) {
-		if name == "test" {
-			return nil, errors.New("not found")
-		}
-		return nil, nil
-	}}
-	if err := dial(t, f).SystemPin(context.Background(), "/nix/store/missing"); err == nil {
-		t.Fatal("expected a refusal for an unstaged closure")
-	}
-	if _, ok := f.files["/var/lib/briard/.code-system"]; ok {
-		t.Error("must not write the pin when the closure is unstaged")
 	}
 }
 
@@ -924,6 +862,7 @@ func TestSwitchSetsProfileAndActivates(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := [][]string{
+		{"test", "-e", closure},
 		{"nix-env", "-p", "/nix/var/nix/profiles/system", "--set", closure},
 		{closure + "/bin/switch-to-configuration", "switch"},
 	}
@@ -934,13 +873,41 @@ func TestSwitchSetsProfileAndActivates(t *testing.T) {
 
 // A failed profile --set aborts before activation.
 func TestSwitchStopsOnProfileError(t *testing.T) {
-	f := &fakeExec{err: errors.New("nix-env boom")}
+	f := &fakeExec{runFn: func(name string, _ []string) ([]byte, error) {
+		if name == "nix-env" {
+			return nil, errors.New("nix-env boom")
+		}
+		return nil, nil // the staged check passes; the profile set is what fails
+	}}
 	g := dial(t, f)
 	if err := g.Switch(context.Background(), "/nix/store/x"); err == nil {
 		t.Fatal("expected error")
 	}
-	if len(f.runs) != 1 {
+	if len(f.runs) != 2 { // the staged check, then the failed --set, then stop
 		t.Errorf("switch should stop after a failed --set, ran %v", f.runs)
+	}
+}
+
+// An unstaged closure is refused before anything is touched, and this guard is load-bearing
+// rather than defensive: with substituters configured (V3.17a) `nix-env --set` would happily
+// SUBSTITUTE a missing closure, so a switch on the failover path could go to the network --
+// breaking §7.7's "converge is select, never build" exactly where it cannot afford to wait.
+// (It moved here from os.pin when B.53 removed the code pin; the rule always belonged to
+// switching rather than to recording.)
+func TestSwitchRefusesUnstagedClosure(t *testing.T) {
+	f := &fakeExec{runFn: func(name string, _ []string) ([]byte, error) {
+		if name == "test" {
+			return nil, errors.New("not found")
+		}
+		return nil, nil
+	}}
+	if err := dial(t, f).Switch(context.Background(), "/nix/store/missing"); err == nil {
+		t.Fatal("expected a refusal for an unstaged closure")
+	}
+	for _, r := range f.runs {
+		if len(r) > 0 && r[0] == "nix-env" {
+			t.Errorf("must not touch the system profile for an unstaged closure, ran %v", f.runs)
+		}
 	}
 }
 

@@ -168,13 +168,6 @@ func main() {
 		runBrokenUpgrade(ctx, g, broken)
 	}
 
-	// V2.0c: if handed a target generation, stage the code identity a peer's upgrade would
-	// have replicated, then drive the host-side converge (os.switch to the pin) and prove
-	// the node ends up running it and serving -- the converge-and-serve half of §7.7.
-	if target := os.Getenv("CONVERGE_SYSTEM"); target != "" {
-		runConverge(ctx, g, target)
-	}
-
 	// V3.17b: if handed a target the guest does NOT hold, pull it in over a binary cache
 	// and switch to it -- the delivery half §8.5 always assumed and never had.
 	if target := os.Getenv("STAGE_SYSTEM"); target != "" {
@@ -229,9 +222,10 @@ func runBootSelect(ctx context.Context, g *guestagent.Client, stage string) {
 // disk is fetched from a binary cache and switched to.
 //
 // The precondition is the whole point, so it is PROVEN rather than assumed, using a guard
-// that already exists: os.pin refuses a closure that is not in the store. So pin-before =
-// must fail (the guest really lacks it -> the fetch is real), pin-after = must succeed (the
-// bytes really landed). Without that first failing pin this test would pass just as well
+// that already exists: os.components resolves paths INSIDE a closure, so it cannot answer at
+// all for one that is absent -- and unlike os.switch it changes nothing while asking. Read-before
+// = must fail (the guest really lacks it -> the fetch is real), read-after = must succeed (the
+// bytes really landed). Without that first failing read this test would pass just as well
 // against a disk that had the closure baked all along -- which is exactly the state V3.17
 // exists to end.
 func runStage(ctx context.Context, g *guestagent.Client, target string, src guestagent.StageSource) {
@@ -247,18 +241,21 @@ func runStage(ctx context.Context, g *guestagent.Client, target string, src gues
 	if cur == target {
 		log.Fatalf("already running %s -- staging it would prove nothing", target)
 	}
-	// Precondition: the guest does not have it. os.pin is the existing "is it staged?"
-	// oracle, so a SUCCESS here means the closure was already present and the test is void.
-	if err := call(30*time.Second, func(c context.Context) error { return g.SystemPin(c, target) }); err == nil {
-		log.Fatalf("os.pin accepted %s BEFORE staging -- the closure was already on the disk, so this test proves nothing", target)
+	// Precondition: the guest does not have it. os.components is the "is it staged?" oracle --
+	// it resolves paths INSIDE the closure, so it cannot answer at all for one that is absent,
+	// and unlike os.switch or os.stageboot it changes nothing while asking. A SUCCESS here means
+	// the closure was already on the disk and this test proves nothing. (It was os.pin until
+	// B.53 removed that verb; the property being leaned on is the same one.)
+	if err := call(30*time.Second, func(c context.Context) error { _, e := g.Components(c, target); return e }); err == nil {
+		log.Fatalf("os.components read %s BEFORE staging -- the closure was already on the disk, so this test proves nothing", target)
 	}
 	// The fetch. Generous bound: this is the one call that goes to the network.
 	if err := call(10*time.Minute, func(c context.Context) error { return g.Stage(c, target, src) }); err != nil {
 		log.Fatalf("stage %s from %q: %v", target, src.URL, err)
 	}
-	// It landed: the same guard that refused now accepts.
-	if err := call(30*time.Second, func(c context.Context) error { return g.SystemPin(c, target) }); err != nil {
-		log.Fatalf("os.pin still refuses %s after staging -- the closure did not land: %v", target, err)
+	// It landed: the same read that could not answer now can.
+	if err := call(30*time.Second, func(c context.Context) error { _, e := g.Components(c, target); return e }); err != nil {
+		log.Fatalf("os.components still cannot read %s after staging -- the closure did not land: %v", target, err)
 	}
 	fmt.Println("STAGED")
 
@@ -295,56 +292,6 @@ func runStage(ctx context.Context, g *guestagent.Client, target string, src gues
 		log.Fatalf("post-switch SystemPath = %q, err=%v; want %s", sys, err, target)
 	}
 	fmt.Printf("STAGED_SYSTEM system=%s\n", sys)
-}
-
-// runConverge exercises the V2.0c host-driven converge-and-serve path against a real
-// guest. It stages the code identity an upgraded peer would have replicated (SystemPin),
-// reads it back through the exact verb the host's observe loop uses (os.reqsystem), then
-// drives Manager.Converge -- the whole-OS switch the host owns (Principle 8). Success =
-// the guest now runs the pinned closure (proven by a post-switch os.system read, so a
-// no-op can't satisfy it) AND still serves at the VIP; printed CONVERGED_SYSTEM.
-func runConverge(ctx context.Context, g *guestagent.Client, target string) {
-	call := func(d time.Duration, f func(context.Context) error) error {
-		c, cancel := context.WithTimeout(ctx, d)
-		defer cancel()
-		return f(c)
-	}
-	// Stage the pin as an upgraded peer would (replicated .code-system); SystemPin verifies
-	// the closure is present, so the converge is a select, not a build on a failover path.
-	if err := call(30*time.Second, func(c context.Context) error { return g.SystemPin(c, target) }); err != nil {
-		log.Fatalf("stage data pin %s: %v", target, err)
-	}
-	// Read it back through the host's os.reqsystem verb -- ground truth for "what code the
-	// data demands".
-	var req, cur string
-	if err := call(30*time.Second, func(c context.Context) (err error) { req, err = g.RequiredSystem(c); return }); err != nil || req != target {
-		log.Fatalf("RequiredSystem = %q, err=%v; want %s", req, err, target)
-	}
-	// Confirm the node is genuinely cross-version first, so a passing test can't be a no-op.
-	if err := call(30*time.Second, func(c context.Context) (err error) { cur, err = g.SystemPath(c); return }); err != nil {
-		log.Fatalf("SystemPath: %v", err)
-	}
-	if cur == req {
-		log.Fatalf("already on the pinned system %s -- converge would be a no-op", req)
-	}
-
-	mgr := guest.NewManager(g, guest.Config{
-		HealthURL:      vipHealth,
-		ReactorSnippet: "briard", // pause/resume the promoter around the switch (M3.4)
-		Logf:           log.Printf,
-	})
-	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/var/lib/briard/dummy"}
-	cctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	if err := mgr.Converge(cctx, spec, req); err != nil {
-		log.Fatalf("converge to %s: %v", req, err)
-	}
-	// Prove the switch actually happened (not a no-op): the guest now runs the pin.
-	var sys string
-	if err := call(30*time.Second, func(c context.Context) (err error) { sys, err = g.SystemPath(c); return }); err != nil || sys != target {
-		log.Fatalf("post-converge SystemPath = %q, err=%v; want %s", sys, err, target)
-	}
-	fmt.Printf("CONVERGED_SYSTEM system=%s\n", sys)
 }
 
 // runBrokenUpgrade exercises guest.Manager.Upgrade against a deliberately-broken

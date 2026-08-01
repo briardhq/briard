@@ -31,7 +31,6 @@ type fakeControl struct {
 	pinErr                  error
 	startErr                error                                  // PayloadStart returns this (to trigger a rollback)
 	restoreHangs            bool                                   // Restore blocks until ctx expires (a wedged guest, B.9)
-	syspins                 []string                               // closures passed to SystemPin, in order
 	components              map[string]guestagent.SystemComponents // keyed by closure ("" = booted), V3.17c1
 	componentsFor           []string                               // closures Components was asked about, in order
 	componentsErr           error
@@ -95,11 +94,6 @@ func (f *fakeControl) PayloadPin(_ context.Context, ref string) error {
 	f.pins = append(f.pins, ref)
 	f.ops = append(f.ops, "pin")
 	return f.pinErr
-}
-func (f *fakeControl) SystemPin(_ context.Context, closure string) error {
-	f.syspins = append(f.syspins, closure)
-	f.ops = append(f.ops, "syspin")
-	return nil
 }
 func (f *fakeControl) WriteCert(_ context.Context, cert, key string) error {
 	f.certs = append(f.certs, cert+"|"+key)
@@ -515,12 +509,13 @@ func TestUpgradePromoterSuccessSequence(t *testing.T) {
 	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
 		t.Fatalf("Upgrade: %v", err)
 	}
-	want := []string{"pause", "stop", "snapshot", "syspin", "switch", "start", "resume"}
+	// No `syspin` step: B.53 removed the whole-OS pin, so an upgrade touches this node's
+	// generation and nothing on the replicated volume. The exact-sequence comparison is what
+	// enforces that -- an extra op fails it. (Not asserted separately as an absence: the
+	// control interface no longer declares SystemPin, so re-introducing one would not compile.)
+	want := []string{"pause", "stop", "snapshot", "switch", "start", "resume"}
 	if !reflect.DeepEqual(f.ops, want) {
 		t.Errorf("ops = %v, want %v", f.ops, want)
-	}
-	if !reflect.DeepEqual(f.syspins, []string{"/nix/store/new"}) {
-		t.Errorf("syspins = %v, want [/nix/store/new] (the target pinned so a failover converges)", f.syspins)
 	}
 	if f.paused != 1 || f.resumed != 1 {
 		t.Errorf("pause/resume = %d/%d, want 1/1", f.paused, f.resumed)
@@ -538,60 +533,17 @@ func TestUpgradePromoterRollbackAlwaysResumes(t *testing.T) {
 	if _, err := m.Upgrade(ctx, haSpec, "/nix/store/new"); err == nil {
 		t.Fatal("expected a rollback error")
 	}
-	want := []string{"pause", "stop", "snapshot", "syspin", "switch", "start", "syspin", "switch", "stop", "restore", "start", "resume"}
+	want := []string{"pause", "stop", "snapshot", "switch", "start", "switch", "stop", "restore", "start", "resume"}
 	if !reflect.DeepEqual(f.ops, want) {
 		t.Errorf("ops = %v, want %v", f.ops, want)
 	}
 	if f.resumed != 1 {
 		t.Errorf("promoter must resume exactly once even on rollback, got %d", f.resumed)
 	}
+	// The rollback target is ref.System, read from /run/current-system when the snapshot was
+	// taken -- never from a pin. That is why B.53's removal left this leg intact.
 	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new", "/nix/store/old"}) {
 		t.Errorf("switches = %v, want [new, old]", f.switches)
-	}
-	if !reflect.DeepEqual(f.syspins, []string{"/nix/store/new", "/nix/store/old"}) {
-		t.Errorf("syspins = %v, want [new, old] (rollback re-pins old so a failover converges back)", f.syspins)
-	}
-}
-
-// Converge (V2.0c) is the host-driven failover switch: pause the promoter, switch code
-// to the data's pin, start the payload (the gate then passes), resume. Forward-only —
-// no snapshot / syspin / rollback, unlike Upgrade.
-func TestConvergePromoterSequence(t *testing.T) {
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	m := newPromoterManager(f, "")
-	if err := m.Converge(context.Background(), haSpec, "/nix/store/new"); err != nil {
-		t.Fatalf("Converge: %v", err)
-	}
-	want := []string{"pause", "switch", "start", "resume"}
-	if !reflect.DeepEqual(f.ops, want) {
-		t.Errorf("ops = %v, want %v (no snapshot/syspin/rollback — forward-only)", f.ops, want)
-	}
-	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new"}) {
-		t.Errorf("switches = %v, want [/nix/store/new] (converge to the data pin)", f.switches)
-	}
-	if len(f.syspins) != 0 || f.snapDataDir != "" {
-		t.Errorf("converge must not pin or snapshot: syspins=%v snap=%q", f.syspins, f.snapDataDir)
-	}
-}
-
-// A converge that can't switch (e.g. the closure isn't staged) still resumes the promoter
-// — recovery must never leave the resource unmanaged — and does not start the payload, so
-// the node keeps deferring behind the still-refusing gate.
-func TestConvergeAlwaysResumesAndDefersOnSwitchError(t *testing.T) {
-	f := &fakeControl{active: true, system: "/nix/store/old", switchErr: errors.New("closure not staged")}
-	m := newPromoterManager(f, "")
-	if err := m.Converge(context.Background(), haSpec, "/nix/store/new"); err == nil {
-		t.Fatal("expected a switch error")
-	}
-	want := []string{"pause", "switch", "resume"}
-	if !reflect.DeepEqual(f.ops, want) {
-		t.Errorf("ops = %v, want %v (no start — the node defers)", f.ops, want)
-	}
-	if f.resumed != 1 {
-		t.Errorf("promoter must resume exactly once even on failure, got %d", f.resumed)
-	}
-	if len(f.started) != 0 {
-		t.Errorf("must not start the payload after a failed switch, started = %v", f.started)
 	}
 }
 

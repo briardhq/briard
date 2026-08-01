@@ -66,8 +66,6 @@ type fakeStatus struct {
 	imgErr  error
 	system  string // SystemPath return (running system closure)
 	sysErr  error
-	req     string // RequiredSystem return (the data's pinned closure; "" = none)
-	reqErr  error
 	res     telemetry.NodeResources // Resources return (appliance telemetry)
 	resErr  error
 	health  bool  // PayloadHealth return (the in-guest probe result)
@@ -88,10 +86,6 @@ func (f fakeStatus) PayloadImage(context.Context) (string, error) {
 
 func (f fakeStatus) SystemPath(context.Context) (string, error) {
 	return f.system, f.sysErr
-}
-
-func (f fakeStatus) RequiredSystem(context.Context) (string, error) {
-	return f.req, f.reqErr
 }
 
 func (f fakeStatus) Resources(context.Context, string, string) (telemetry.NodeResources, error) {
@@ -357,45 +351,6 @@ func TestCurrentSystem(t *testing.T) {
 	witness := Config{Service: model.ServiceSpec{}}
 	if got := witness.currentSystem(context.Background(), fakeStatus{system: "/nix/store/v1"}); got != "" {
 		t.Errorf("witness currentSystem = %q, want empty", got)
-	}
-}
-
-// converge (V2.0c) drives the host-side OS switch exactly when a *promoted* node's
-// running code differs from the data's pin -- and stays out of the way otherwise, so a
-// same-version failover never puts the host in the path.
-func TestConverge(t *testing.T) {
-	spec := model.ServiceSpec{Name: "dummy"}
-	primary := api.NodeStatus{Quorum: model.QuorumState{Primary: true}}
-	secondary := api.NodeStatus{Quorum: model.QuorumState{Primary: false}}
-
-	cases := []struct {
-		name     string
-		cfg      Config
-		r        fakeStatus
-		st       api.NodeStatus
-		sys      string
-		wantConv bool
-		wantTgt  string
-	}{
-		{"primary, code != pin -> converge", Config{Service: spec}, fakeStatus{req: "/nix/store/new"}, primary, "/nix/store/old", true, "/nix/store/new"},
-		{"primary, already converged", Config{Service: spec}, fakeStatus{req: "/nix/store/same"}, primary, "/nix/store/same", false, ""},
-		{"primary, no pin", Config{Service: spec}, fakeStatus{req: ""}, primary, "/nix/store/old", false, ""},
-		{"secondary never converges (host stays out of same-version failover)", Config{Service: spec}, fakeStatus{req: "/nix/store/new"}, secondary, "/nix/store/old", false, ""},
-		{"payload-less / witness", Config{Service: model.ServiceSpec{}}, fakeStatus{req: "/nix/store/new"}, primary, "/nix/store/old", false, ""},
-		{"pin read error -> defer, no switch", Config{Service: spec}, fakeStatus{reqErr: errors.New("channel down")}, primary, "/nix/store/old", false, ""},
-		{"current-system unread this cycle", Config{Service: spec}, fakeStatus{req: "/nix/store/new"}, primary, "", false, ""},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			up := &fakeUpgrader{}
-			c.cfg.converge(context.Background(), c.r, up, c.st, c.sys, func(string, ...any) {})
-			if up.convCalled != c.wantConv {
-				t.Fatalf("Converge called = %v, want %v", up.convCalled, c.wantConv)
-			}
-			if c.wantConv && up.target != c.wantTgt {
-				t.Errorf("Converge target = %q, want %q (the data pin)", up.target, c.wantTgt)
-			}
-		})
 	}
 }
 

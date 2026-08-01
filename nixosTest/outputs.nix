@@ -112,7 +112,6 @@ let
     inherit pkgs;
     stub = selfupdateStub;
   };
-  convergeSystem = import ./converge-system.nix { inherit pkgs netWrap; guestDisk = dummyGuestDisk; driver = driverPkg; };
 
   # V3.17b: the closure a guest must FETCH. It is the SAME guest the test boots
   # (dummyGuestDisk — the nested harness needs the fixture, since the driver's promoter
@@ -265,7 +264,6 @@ in
       agent-readopt = agentReadopt; # V3.4a: an agent restart re-adopts the running guest (DESIGN §8.8)
       agent-deadman = agentDeadman; # V3.4d: a lone node holds (never self-outages) when its agent dies
       managed-upgrade = managedUpgrade;
-      converge-system = convergeSystem;
       os-stage = osStage; # V3.17b: a closure the guest does NOT have, fetched over a cache
       maintenance-contract = maintenanceContract;
     };

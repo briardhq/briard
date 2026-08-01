@@ -73,7 +73,6 @@ type upgrader interface {
 	Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error)
 	Stage(ctx context.Context, closure string, src guestagent.StageSource) error             // V3.17b: pull the closure in BEFORE anything switches to it
 	ActivationMethod(ctx context.Context, target string) (guest.Activation, []string, error) // V3.17c1: switch-only or reboot-only, decided before activating
-	Converge(ctx context.Context, spec model.ServiceSpec, target string) error               // V2.0c: host-driven failover code↔data converge
 	WriteCert(ctx context.Context, cert, key string) error                                   // V1.6b: apply a renewed cert to the vol
 	// RebootUpgrade is Upgrade's counterpart for a target that changes the kernel (V3.17c2).
 	// Everything else here is guest.Manager's; this one cannot be, because only the host can

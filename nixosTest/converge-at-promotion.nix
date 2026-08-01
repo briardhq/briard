@@ -3,16 +3,21 @@
 # The cluster hazard: code is per-node but the DRBD volume replicates. A single-node
 # upgrade leaves peers code-stale with the new data, so a failover onto an old-code
 # peer meets new-format data and forward-only migrations break. The fix: the data
-# carries the *code identity* it was written by (a store path on the replicated
-# volume), and a promoting node reconciles to it before serving.
+# carries the *code identity* it was written by, and a promoting node reconciles to it
+# before serving.
 #
-# This proves the fail-safe half — "the real prize" (§7.7): a node whose running code
-# differs from the identity its data demands REFUSES to serve rather than serve stale
-# code against new-format data — turning a silent skew-break into a safe deferral. Since
-# V2.0c the gate only *refuses* (the host agent owns the os.switch that would converge it);
-# with no host in this hermetic test, the refusal is terminal — exactly the safe deferral.
-# (The converge-and-serve half — the host driving the switch — is the nested `converge-system`
-# integration test, which needs a second baked generation + the driver.)
+# This proves the fail-safe half — "the real prize" (§7.7): a node that cannot satisfy the
+# identity its data demands REFUSES to serve rather than serve stale code against new-format
+# data, turning a silent skew-break into a safe deferral. The refusal is terminal here: there
+# is no host agent in this hermetic test to resolve it, which is exactly the safe deferral.
+# (The converge-and-serve half is `converge-payload`.)
+#
+# The identity it exercises is the PAYLOAD IMAGE. It used to be the whole-OS closure, and
+# B.53 removed that: a system closure is a property of the NODE, not of the data, so refusing
+# to serve over one deferred a node for no data-safety reason — and did it at promotion, i.e.
+# during a failover. What the data genuinely pins is per-service, and the payload image is it:
+# the payload is what writes the data, so a promoting node that does not hold the pinned image
+# cannot serve that data safely. Same gate, same fail-safe, aimed at a real property.
 #
 # Baseline first: with no identity pinned, promotion is unchanged (converge is a
 # no-op) — the pre-V1.2 path still works.
@@ -70,23 +75,22 @@ pkgs.testers.runNixOSTest {
     print(f"primary={primary.name} survivor={survivor.name}")
     primary.succeed("systemctl is-active briard-converge.service") # ran, succeeded (no-op)
 
-    # Arm the hazard: pin the data to a code identity the survivor isn't running (a
-    # store path that isn't this generation), simulating an upgrade whose code the
-    # survivor hasn't converged to. It's a file on the DRBD volume, so it replicates
-    # (sync flushes it under protocol C) to the survivor.
-    primary.succeed("echo /nix/store/00000000000000000000000000000000-nixos-system-unstaged > /var/lib/briard/.code-system")
+    # Arm the hazard: pin the data to a payload image no node has staged, simulating an
+    # upgrade whose image the survivor never warm-loaded. It's a file on the DRBD volume, so
+    # it replicates (sync flushes it under protocol C) to the survivor.
+    primary.succeed("echo briard-dummy:never-staged > /var/lib/briard/.payload-image")
     primary.succeed("sync")
 
     # Kill the primary. Survivor + diskless witness = 2 of 3 = quorum, so the survivor
     # *tries* to promote and serve.
     primary.crash()
 
-    # REFUSE: the gate reads a code identity != its running system and refuses (V2.0c: it
-    # never switches — the host would, but none is here). The survivor defers instead of
-    # serving old code against new-format data.
-    survivor.wait_until_succeeds("journalctl -u briard-converge.service | grep -q 'refusing to serve'")
+    # REFUSE: the gate reads an image the node does not hold and refuses. It never fetches —
+    # the failover path must not wait on a registry (§7.7) — so the survivor defers instead
+    # of serving old code against data written by code it cannot run.
+    survivor.wait_until_succeeds("journalctl -u briard-converge.service | grep -q 'refusing to promote'")
     survivor.fail("systemctl is-active podman-briard-payload.service") # payload never came up
     survivor.fail("curl -fsS --max-time 3 http://192.168.1.100:8080/healthz") # VIP never served
-    print("survivor refused to serve against mismatched code — safe deferral")
+    print("survivor refused to serve against an unstaged payload image — safe deferral")
   '';
 }
