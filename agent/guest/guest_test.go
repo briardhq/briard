@@ -34,6 +34,10 @@ type fakeControl struct {
 	components              map[string]guestagent.SystemComponents // keyed by closure ("" = booted), V3.17c1
 	componentsFor           []string                               // closures Components was asked about, in order
 	componentsErr           error
+	holds                   []string // closures passed to Hold, in order ("" = release), V3.17d
+	holdErr, releaseErr     error
+	collected               int // CollectGarbage calls
+	collectErr              error
 	staged                  []string // closures passed to Stage, in order (V3.17b)
 	stagedFrom              []guestagent.StageSource
 	stageErr                error
@@ -89,6 +93,32 @@ func (f *fakeControl) StageBoot(_ context.Context, closure string) error {
 	f.stagedBoot = append(f.stagedBoot, closure)
 	f.ops = append(f.ops, "stageboot")
 	return f.stageBootErr
+}
+
+// Hold honours the context, unlike most of this fake. That is deliberate and load-bearing:
+// the release is a deferred call made after the upgrade's own deadline may already have
+// tripped, so a fake that ignored ctx would record a release the real channel could never
+// have delivered -- and the detached-context test would pass whether or not the code
+// detaches. See TestUpgradeReleasesTheHoldEvenWhenTheDeadlineTripped.
+func (f *fakeControl) Hold(ctx context.Context, closure string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.holds = append(f.holds, closure)
+	if closure == "" {
+		f.ops = append(f.ops, "release")
+		return f.releaseErr
+	}
+	f.ops = append(f.ops, "hold")
+	return f.holdErr
+}
+
+// "storegc", not "gc" -- GCSnapshots already owns "gc" in this log, and the two are
+// different operations on different things (btrfs snapshots vs the nix store).
+func (f *fakeControl) CollectGarbage(context.Context) error {
+	f.collected++
+	f.ops = append(f.ops, "storegc")
+	return f.collectErr
 }
 func (f *fakeControl) PayloadPin(_ context.Context, ref string) error {
 	f.pins = append(f.pins, ref)
@@ -513,12 +543,20 @@ func TestUpgradePromoterSuccessSequence(t *testing.T) {
 	// generation and nothing on the replicated volume. The exact-sequence comparison is what
 	// enforces that -- an extra op fails it. (Not asserted separately as an absence: the
 	// control interface no longer declares SystemPin, so re-introducing one would not compile.)
-	want := []string{"pause", "stop", "snapshot", "switch", "start", "resume"}
+	// hold sits between the snapshot and the switch, and release between the payload work and
+	// the promoter resume (V3.17d): the rollback target must be safe from the collector before
+	// the switch makes it a merely-old generation, and stays so until the outcome is settled.
+	want := []string{"pause", "stop", "snapshot", "hold", "switch", "start", "release", "resume"}
 	if !reflect.DeepEqual(f.ops, want) {
 		t.Errorf("ops = %v, want %v", f.ops, want)
 	}
 	if f.paused != 1 || f.resumed != 1 {
 		t.Errorf("pause/resume = %d/%d, want 1/1", f.paused, f.resumed)
+	}
+	// It holds the PRE-upgrade closure, then releases. Holding the target instead would pin
+	// the thing that needs no pinning and leave the way back collectable.
+	if !reflect.DeepEqual(f.holds, []string{"/nix/store/old", ""}) {
+		t.Errorf("holds = %v, want [/nix/store/old, \"\"]", f.holds)
 	}
 }
 
@@ -533,7 +571,9 @@ func TestUpgradePromoterRollbackAlwaysResumes(t *testing.T) {
 	if _, err := m.Upgrade(ctx, haSpec, "/nix/store/new"); err == nil {
 		t.Fatal("expected a rollback error")
 	}
-	want := []string{"pause", "stop", "snapshot", "switch", "start", "switch", "stop", "restore", "start", "resume"}
+	// The hold spans the rollback too -- it is released only after the switch BACK, so the
+	// closure the recovery switches to cannot have been collected out from under it.
+	want := []string{"pause", "stop", "snapshot", "hold", "switch", "start", "switch", "stop", "restore", "start", "release", "resume"}
 	if !reflect.DeepEqual(f.ops, want) {
 		t.Errorf("ops = %v, want %v", f.ops, want)
 	}
@@ -761,5 +801,45 @@ func TestActivationMethodDiffsAgainstBooted(t *testing.T) {
 	}
 	if !reflect.DeepEqual(f.componentsFor, []string{"", "/nix/store/t"}) {
 		t.Errorf("asked about %v, want [\"\" target] — \"\" is the booted generation", f.componentsFor)
+	}
+}
+
+// V3.17d: a failed hold ABORTS the upgrade before the switch. Proceeding would mean
+// switching with no guarantee the way back still exists, on a node that is healthy right
+// now -- refusing costs a resume, guessing costs the rollback. The proof is the absence of
+// a switch, not merely the error.
+func TestUpgradeRefusesWhenTheRollbackTargetCannotBeHeld(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: true, system: "/nix/store/old", holdErr: errors.New("no such path")}
+	m := newPromoterManager(f, srv.URL)
+	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err == nil {
+		t.Fatal("Upgrade proceeded though the rollback target could not be held")
+	}
+	for _, op := range f.ops {
+		if op == "switch" {
+			t.Fatalf("switched anyway: ops = %v", f.ops)
+		}
+	}
+	// The promoter still comes off hold -- an aborted upgrade must not leave the resource
+	// unmanaged, the same rule the rollback leg obeys.
+	if f.resumed != 1 {
+		t.Errorf("resumed %d times, want 1 even on an aborted upgrade", f.resumed)
+	}
+}
+
+// The release runs on a context detached from the upgrade's deadline. Without that, an
+// upgrade that tripped on time would leave the gcroot behind forever, quietly pinning a
+// dead generation on every timed-out upgrade the node ever has.
+func TestUpgradeReleasesTheHoldEvenWhenTheDeadlineTripped(t *testing.T) {
+	srv := codeServer(t, http.StatusServiceUnavailable) // never ready -> gate trips
+	f := &fakeControl{active: true, system: "/nix/store/old"}
+	m := newPromoterManager(f, srv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := m.Upgrade(ctx, haSpec, "/nix/store/new"); err == nil {
+		t.Fatal("expected a rollback error")
+	}
+	if len(f.holds) != 2 || f.holds[1] != "" {
+		t.Errorf("holds = %v, want the hold released (trailing \"\") after a tripped deadline", f.holds)
 	}
 }

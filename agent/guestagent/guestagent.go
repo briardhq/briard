@@ -81,6 +81,8 @@ const (
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
 	verbOSStageBoot   = "os.stageboot"   // make a closure BOOTABLE without making it the default (V3.17c2)
 	verbOSPowerOff    = "os.poweroff"    // ask the guest OS to shut itself down cleanly (V3.17c2)
+	verbOSHold        = "os.hold"        // hold ONE closure against GC for the length of a bracket (V3.17d)
+	verbOSGC          = "os.gc"          // drop old profile generations, then collect the store (V3.17d)
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
 	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
 )
@@ -169,6 +171,7 @@ var guestCapabilities = []string{
 	verbDataSnapshot, verbDataRestore, verbDataGC,
 	verbServiceRender, verbServiceProvision, verbServiceManifest, verbReactorActive,
 	verbOSSystem, verbOSStage, verbOSComponents, verbOSSwitch, verbOSStageBoot, verbOSPowerOff,
+	verbOSHold, verbOSGC,
 	verbReactorPause, verbReactorResume,
 	verbCertWrite,
 	verbResources,
@@ -194,6 +197,13 @@ const (
 	// what that filter exists to reject).
 	stagingProfileDir = "/nix/var/nix/profiles/system-profiles"
 	stagingProfile    = stagingProfileDir + "/staging"
+	// rollbackRoot is the ONE gcroot briard adds to a guest (V3.17d). NixOS already roots
+	// current-system and booted-system for us (nix-daemon.nix's tmpfiles rules), and every
+	// system-profile generation is a root in its own right, so this exists for the single
+	// case none of those cover: a SWITCH-ONLY upgrade whose predecessor is neither booted
+	// nor the profile's current generation. It is a plain symlink straight to the store
+	// path -- not an indirect root -- so it survives the /run it does not depend on.
+	rollbackRoot = "/nix/var/nix/gcroots/briard-rollback"
 	// journalDir + containerStore are the appliance growth surfaces the resource telemetry
 	// measures (V1.7b): the systemd journal and the podman code/layer store. Both are the
 	// unmanaged-growth suspects the soak's disk trend names.
@@ -825,6 +835,40 @@ func dispatch(x Executor) dispatchFunc {
 			// Flush it. The next thing that happens to this guest is a shutdown, and the
 			// staging entry is worthless if it is still in page cache when the VM stops.
 			return nil, run("sync")
+		case verbOSHold:
+			req, err := systemReq(payload)
+			if err != nil {
+				return nil, err
+			}
+			// A SETTER, not a pair of operations: this root names at most one closure, so
+			// "hold X" and "hold nothing" are the same call with different arguments. An
+			// empty path releases. Idempotent both ways -- re-holding the same closure and
+			// releasing an unheld root are both no-ops, which is what lets the host release
+			// unconditionally on every exit path without tracking whether it ever held.
+			if req.Path == "" {
+				return nil, run("rm", "-f", rollbackRoot)
+			}
+			// The closure must be present. A root pointing at nothing is not a root, and
+			// discovering that at rollback time -- the one moment it is load-bearing -- is
+			// exactly the failure this exists to prevent, so fail here where it is cheap.
+			if err := run("test", "-e", req.Path); err != nil {
+				return nil, fmt.Errorf("os.hold: system %s not in the store: %w", req.Path, err)
+			}
+			// -f so a re-hold replaces rather than erroring on the existing link; -n so it
+			// replaces the SYMLINK and does not write inside the directory it points at.
+			return nil, run("ln", "-sfn", req.Path, rollbackRoot)
+		case verbOSGC:
+			// Delete old generations of every profile, then collect. Both halves matter and
+			// the first is the one that does the work: each /nix/var/nix/profiles/system-N-link
+			// is itself a gcroot pinning a whole closure, so a bare `nix-collect-garbage`
+			// frees nothing however many have piled up. -d does the generation sweep first,
+			// recursing into system-profiles/ so the reboot path's `staging` profile is
+			// included (nix-collect-garbage.cc's removeOldGenerations walks subdirectories).
+			//
+			// It never deletes what the node might need: nix keeps each profile's CURRENT
+			// generation (profiles.cc deleteOldGenerations skips curGen), and NixOS roots
+			// current-system + booted-system. os.hold covers the one case those miss.
+			return nil, run("nix-collect-garbage", "-d")
 		case verbOSPowerOff:
 			// The FIRST-CHOICE clean shutdown: ask the guest OS directly, over the channel
 			// the host already has, instead of rattling its virtual power button and hoping
@@ -1676,6 +1720,29 @@ func (g *Client) StageBoot(ctx context.Context, closure string) error {
 // ACPI one is what remains when the agent is the thing that died.
 func (g *Client) PowerOff(ctx context.Context) error {
 	return g.c.call(ctx, verbOSPowerOff, nil, nil)
+}
+
+// Hold points the guest's one briard gcroot at closure, keeping it out of the collector's
+// reach; an empty closure releases it (V3.17d). It is a setter over a single root, so
+// holding is idempotent and releasing an unheld root is a no-op.
+//
+// It exists for exactly one gap. NixOS roots current-system and booted-system, and every
+// system-profile generation is a root, so the pre-upgrade closure is normally held by
+// something already: during a REBOOT upgrade the system profile still points at it (the
+// commit switch is the last step), and during the FIRST switch-only upgrade after a boot
+// it is booted-system. The uncovered case is a SECOND switch-only upgrade with no reboot
+// in between -- then the predecessor is neither booted nor current, and only its old
+// profile generation holds it, which is precisely what a GC deletes.
+func (g *Client) Hold(ctx context.Context, closure string) error {
+	return g.c.call(ctx, verbOSHold, systemRequest{Path: closure}, nil)
+}
+
+// CollectGarbage drops old generations of the guest's profiles and collects the store
+// (V3.17d) -- the counterweight to incremental updates, which add a closure per release and
+// never removed one. Host-scheduled and never inside a maintenance bracket; see the observe
+// loop, where being on the same goroutine as the upgrade dispatch makes that structural.
+func (g *Client) CollectGarbage(ctx context.Context) error {
+	return g.c.call(ctx, verbOSGC, nil, nil)
 }
 
 // ReactorPause suspends drbd-reactor's promoter for a snippet (maintenance mode):

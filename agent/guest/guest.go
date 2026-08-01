@@ -104,6 +104,8 @@ type control interface {
 	Components(ctx context.Context, closure string) (guestagent.SystemComponents, error)
 	Switch(ctx context.Context, closure string) error
 	StageBoot(ctx context.Context, closure string) error
+	Hold(ctx context.Context, closure string) error
+	CollectGarbage(ctx context.Context) error
 	PayloadPin(ctx context.Context, ref string) error
 	WriteCert(ctx context.Context, cert, key string) error
 	ReactorPause(ctx context.Context, snippet string) error
@@ -250,6 +252,19 @@ func (m *Manager) Stage(ctx context.Context, closure string, src guestagent.Stag
 // pass a flag, and nothing armed on disk can survive into a snapshot restore.
 func (m *Manager) StageBoot(ctx context.Context, closure string) error {
 	return m.ctl.StageBoot(ctx, closure)
+}
+
+// Hold keeps closure out of the garbage collector's reach; "" releases the hold (V3.17d).
+// Upgrade takes it over the window in which the rollback target would otherwise be held by
+// nothing but an old profile generation, which is what a GC deletes.
+func (m *Manager) Hold(ctx context.Context, closure string) error {
+	return m.ctl.Hold(ctx, closure)
+}
+
+// CollectGarbage drops old profile generations and collects the guest store (V3.17d).
+// Host-scheduled, never inside a maintenance bracket.
+func (m *Manager) CollectGarbage(ctx context.Context) error {
+	return m.ctl.CollectGarbage(ctx)
 }
 
 // Activation is how a staged generation must be brought into service (V3.17c1).
@@ -415,6 +430,32 @@ func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target st
 	if e != nil {
 		return SnapshotRef{}, fmt.Errorf("snapshot: %w", e)
 	}
+	// Hold the rollback target against the collector for the length of the bracket, and
+	// release it however we leave (success, rollback, or a bare error): on the way out the
+	// node is either gated on target -- so ref.System is a spent generation and SHOULD become
+	// collectable -- or switched back onto it, which makes it the profile's current
+	// generation and rooted again. Either way the hold has done its job.
+	//
+	// This is the ONE gcroot briard adds, and only the switch-only path needs it. Trace what
+	// holds ref.System without it: on a REBOOT upgrade the system profile still points at it
+	// until the post-gate commit, and on the FIRST switch-only upgrade after a boot it is
+	// booted-system. Neither covers a SECOND switch-only upgrade with no reboot between --
+	// then it is neither booted nor current, held only by an old profile generation, which is
+	// exactly what a GC drops. That case is the steady state, not a corner: (c1) classifies
+	// userland-only changes switch-only, and those are most releases.
+	//
+	// A failure to hold stops the upgrade before anything moves. Proceeding would mean
+	// switching with no guarantee the way back still exists, and the node is currently
+	// healthy -- refusing costs a resume, guessing costs the rollback.
+	if e := m.Hold(ctx, ref.System); e != nil {
+		return ref, fmt.Errorf("hold rollback target %s: %w", ref.System, e)
+	}
+	defer func() {
+		if e := m.Hold(context.WithoutCancel(ctx), ""); e != nil {
+			err = errors.Join(err, fmt.Errorf("release rollback hold: %w", e))
+		}
+	}()
+
 	// Switch this node, and only this node. There is no whole-OS pin on the replicated
 	// volume any more (B.53): a system closure is a property of the NODE, not of the data,
 	// so a peer that promotes mid-window is not wrong to serve on the generation it has.

@@ -191,6 +191,51 @@ type guestReader interface {
 	Resources(ctx context.Context, unit, dataDir string) (telemetry.NodeResources, error)
 }
 
+// storeCollector is the one guest verb the observe loop drives that WRITES -- kept out of
+// guestReader (which is read-only by name and by contract) and reached by assertion, the
+// same way serviceInstaller is in dispatch. An old guest that lacks the verb simply never
+// collects, which is the pre-V3.17d behaviour rather than a failure.
+type storeCollector interface {
+	CollectGarbage(ctx context.Context) error
+}
+
+// storeGCEvery is how often the host asks the guest to collect its nix store (V3.17d).
+// A constant, not a knob: nothing in the field has a reason to want a different number,
+// and the cost of being wrong in either direction is disk, not correctness.
+const storeGCEvery = 24 * time.Hour
+
+// maybeCollectGarbage collects the guest store if storeGCEvery has elapsed since last,
+// returning when it last ran. Called from the observe loop, which is what makes DESIGN
+// §7's "never inside a maintenance bracket" STRUCTURAL rather than a scheduling hope: the
+// loop applies upgrade directives inline on this same goroutine, so a bracket being open
+// means this function is not running.
+//
+// Best-effort throughout. A failed collection is logged and retried a cycle later; nothing
+// downstream depends on it having succeeded, and a store that is one day fuller is not a
+// reason to disturb a healthy node.
+func (cfg Config) maybeCollectGarbage(ctx context.Context, r guestReader, last, now time.Time, logf func(string, ...any)) time.Time {
+	if now.Sub(last) < storeGCEvery {
+		return last
+	}
+	c, ok := r.(storeCollector)
+	if !ok {
+		return now // no verb on this guest: don't retry every cycle
+	}
+	gctx, cancel := context.WithTimeout(ctx, gcBudget)
+	defer cancel()
+	if err := c.CollectGarbage(gctx); err != nil {
+		logf("store gc failed (retrying next cycle): %v", err)
+		return last
+	}
+	logf("store gc: old generations dropped, store collected")
+	return now
+}
+
+// gcBudget bounds one collection. Generous because deleting a large store's dead paths is
+// genuinely slow, but bounded because the observe loop is behind it -- an unbounded call to
+// a wedged guest would stop the node reporting.
+const gcBudget = 10 * time.Minute
+
 // Run boots the guest, drives bring-up to quorate primary (a witness just comes
 // up, it never promotes), then observes the node's status until ctx is cancelled.
 // The guest is always stopped on return.
@@ -544,6 +589,10 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	cr := &certRequester{}                     // V2.2b: node-side CSR handshake state, lives for the observe loop
 	su := cfg.newSelfUpdater(logf)             // V3.4c: signed host-agent self-update; nil when no keyring provisioned
 	var pendingOutcomes []api.DirectiveOutcome // V2.3: terminal outcomes to report on the next cycle
+	// V3.17d: start the store-GC clock at the loop rather than the epoch, so the first
+	// collection is an interval away instead of landing during bring-up -- the moment the
+	// node is busiest and someone is waiting on it.
+	lastGC := time.Now()
 	for {
 		// The served image + running system are read from the guest each cycle (the
 		// replicated pin / current-system), so they're correct even on a survivor that
@@ -591,6 +640,9 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			})
 		}
 		alerter.observe(ctx, st) // V1.3: edge-triggered redundancy warning (nil-safe on witness/single-node)
+		// V3.17d: bound the store's growth. Placed BEFORE the directive dispatch below and on
+		// the same goroutine, so it can never overlap an upgrade's maintenance bracket.
+		lastGC = cfg.maybeCollectGarbage(ctx, r, lastGC, time.Now(), logf)
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			csr := cr.pendingCSR // V2.2b: ride a queued CSR up (nil on every ordinary report)

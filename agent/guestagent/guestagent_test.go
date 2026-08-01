@@ -1119,3 +1119,73 @@ func TestBringUpRendersNothingWithNoInstalledService(t *testing.T) {
 		}
 	}
 }
+
+// V3.17d: os.hold is a SETTER over one gcroot. Holding writes a symlink straight to the
+// store path (-f so a re-hold replaces, -n so it replaces the link rather than writing
+// inside the directory it points at), and it checks presence first -- a root aimed at
+// nothing is not a root, and finding that out at rollback time is the failure it exists
+// to prevent.
+func TestHoldPinsTheClosureAgainstGC(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	closure := "/nix/store/abc123-nixos-system-guest-26.05"
+	if err := g.Hold(context.Background(), closure); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"test", "-e", closure},
+		{"ln", "-sfn", closure, "/nix/var/nix/gcroots/briard-rollback"},
+	}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v,\nwant %v", f.runs, want)
+	}
+}
+
+// The empty closure RELEASES rather than erroring or holding "". That is what lets the
+// upgrade release unconditionally on every exit path without tracking whether it held.
+func TestHoldEmptyClosureReleases(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.Hold(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"rm", "-f", "/nix/var/nix/gcroots/briard-rollback"}}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v", f.runs, want)
+	}
+}
+
+// A hold on an absent closure fails BEFORE writing the root. A dangling gcroot would read
+// as protection while providing none -- worse than no hold, because the upgrade would
+// proceed believing the way back was safe.
+func TestHoldRefusesAnAbsentClosure(t *testing.T) {
+	f := &fakeExec{runFn: func(name string, _ []string) ([]byte, error) {
+		if name == "test" {
+			return nil, errors.New("no such path")
+		}
+		return nil, nil
+	}}
+	g := dial(t, f)
+	if err := g.Hold(context.Background(), "/nix/store/missing"); err == nil {
+		t.Fatal("hold on an absent closure must fail")
+	}
+	if len(f.runs) != 1 {
+		t.Errorf("ran %v after the presence check failed; want nothing further", f.runs[1:])
+	}
+}
+
+// V3.17d: os.gc must delete old profile GENERATIONS, not merely collect. Each
+// system-N-link is itself a gcroot pinning a whole closure, so a bare nix-collect-garbage
+// frees nothing however many have accumulated -- -d is what does the work, and asserting
+// the exact argv is what keeps that from being silently dropped.
+func TestCollectGarbageDeletesOldGenerations(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.CollectGarbage(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"nix-collect-garbage", "-d"}}
+	if !reflect.DeepEqual(f.runs, want) {
+		t.Errorf("runs = %v, want %v -- without -d this collects nothing", f.runs, want)
+	}
+}
