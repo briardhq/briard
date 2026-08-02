@@ -198,15 +198,40 @@ func unitOf(spec model.ServiceSpec) string {
 	return "podman-" + spec.Name + ".service"
 }
 
+// hasService reports whether this node runs a workload at all. ZERO SERVICES IS THE SHIPPED
+// STATE (V3.15) -- a fresh node serves the front door's own landing page and nothing else --
+// so every payload-shaped step in an upgrade has to be a no-op there rather than an error.
+//
+// It exists because the opposite assumption was left behind (B.57): unitOf on an empty spec
+// yields the nonexistent `podman-.service`, and asking systemd about it answered "inactive",
+// which the health gate read as "not ready" forever. The node was simultaneously reporting
+// Healthy: true to the cloud (cfg.snapshot probes the front door and takes its answer, with
+// no such conjunct) and refusing every OS upgrade to itself.
+func hasService(spec model.ServiceSpec) bool { return spec.Name != "" || spec.Unit != "" }
+
 func (m *Manager) Start(ctx context.Context, spec model.ServiceSpec) error {
+	if !hasService(spec) {
+		return nil // nothing to raise; the front door rides briard-vip, not this call
+	}
 	return m.ctl.PayloadStart(ctx, unitOf(spec))
 }
 
 func (m *Manager) Stop(ctx context.Context, spec model.ServiceSpec) error {
+	if !hasService(spec) {
+		return nil // nothing to quiesce
+	}
 	return m.ctl.PayloadStop(ctx, unitOf(spec))
 }
 
+// Health is the upgrade gate's floor. With a service it means what it always did: the payload
+// unit is active AND the probe passes. With NO service the probe alone decides, because the
+// front door answers /healthz itself in that state -- 200, "no service installed" -- which is
+// exactly what reverse-proxy was widened to do (V3.15) so that "a node with nothing installed
+// is ready, not sick". Running is vacuously true there: there is no payload that could be down.
 func (m *Manager) Health(ctx context.Context, spec model.ServiceSpec) (Health, error) {
+	if !hasService(spec) {
+		return Health{Running: true, Ready: m.cfg.HealthURL != "" && m.probeReady(ctx)}, nil
+	}
 	running, err := m.ctl.PayloadActive(ctx, unitOf(spec))
 	if err != nil {
 		return Health{}, err
@@ -366,6 +391,12 @@ func (m *Manager) Snapshot(ctx context.Context, spec model.ServiceSpec) (Snapsho
 	if err != nil {
 		return SnapshotRef{}, err
 	}
+	// With no service there is no data to snapshot, and the rollback point is the code
+	// identity alone -- which is the whole of an OS upgrade on a zero-service node (B.57).
+	// Returning it rather than erroring is what makes ref.System a usable rollback target.
+	if !hasService(spec) {
+		return SnapshotRef{System: system}, nil
+	}
 	// Snapshots are siblings of the data subvolume under the btrfs root (path.Dir),
 	// never inside it — DataDir is itself the subvolume that restore deletes (§5/§7.4).
 	dest := path.Join(path.Dir(spec.DataDir), ".snapshots", spec.Name+"-"+m.cfg.idFn())
@@ -376,6 +407,9 @@ func (m *Manager) Snapshot(ctx context.Context, spec model.ServiceSpec) (Snapsho
 }
 
 func (m *Manager) Restore(ctx context.Context, ref SnapshotRef) error {
+	if ref.Subvolume == "" {
+		return nil // a code-only rollback point (no service): nothing to put back
+	}
 	return m.ctl.Restore(ctx, ref.DataDir, ref.Subvolume)
 }
 
@@ -383,8 +417,8 @@ func (m *Manager) Restore(ctx context.Context, ref SnapshotRef) error {
 // SnapshotRetention (V1.2b). No-op when retention is 0. Best-effort: a GC failure is
 // logged, not fatal -- the upgrade already succeeded, snapshots are only disk hygiene.
 func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
-	if m.cfg.SnapshotRetention <= 0 {
-		return
+	if m.cfg.SnapshotRetention <= 0 || !hasService(spec) {
+		return // no retention configured, or no service ever wrote a snapshot to prune
 	}
 	dir := path.Join(path.Dir(spec.DataDir), ".snapshots")
 	if err := m.ctl.GCSnapshots(ctx, dir, spec.Name+"-", m.cfg.SnapshotRetention); err != nil {

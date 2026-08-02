@@ -419,3 +419,38 @@ func TestApplyDirectiveUpgradeIgnoredWithoutTarget(t *testing.T) {
 		t.Error("must not upgrade when the node has no payload spec")
 	}
 }
+
+// B.57: the SHIPPED node -- a fresh install with nothing on it -- must accept an OS upgrade.
+// The old guard also required spec.Name, so a zero ServiceSpec made the directive come back
+// "failed" without the node ever staging or switching anything. That is the state install.sh
+// leaves every free-tier island in, which makes it the population the guard broke for.
+func TestApplyDirectiveUpgradeSystemOnAZeroServiceNode(t *testing.T) {
+	up := &fakeUpgrader{}
+	const target = "/nix/store/abc-nixos-system"
+	o := applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: target},
+		up, model.ServiceSpec{}, "", nil, nil, nil, func(string, ...any) {})
+
+	if o.State != api.OutcomeDone {
+		t.Errorf("outcome = %q (%s), want done -- a node with no service is still a node", o.State, o.Detail)
+	}
+	if !up.sysCalled || up.target != target {
+		t.Errorf("Upgrade call = %+v, want the OS switch to %s", up, target)
+	}
+	if up.staged != target {
+		t.Errorf("staged %q, want %s -- delivery does not depend on a service", up.staged, target)
+	}
+}
+
+// The guard that remains: no TARGET is still refused. Without this, "loosen the guard" could
+// have been satisfied by removing it entirely.
+func TestApplyDirectiveUpgradeSystemStillRefusesAnEmptyTarget(t *testing.T) {
+	up := &fakeUpgrader{}
+	o := applyDirective(context.Background(), api.Directive{Kind: api.DirectiveUpgradeSystem, Payload: ""},
+		up, model.ServiceSpec{}, "", nil, nil, nil, func(string, ...any) {})
+	if o.State == api.OutcomeDone {
+		t.Error("an upgrade-system with no target must not report done")
+	}
+	if up.sysCalled {
+		t.Error("nothing should have been upgraded")
+	}
+}

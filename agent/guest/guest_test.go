@@ -794,3 +794,112 @@ func TestActivationMethodDiffsAgainstBooted(t *testing.T) {
 		t.Errorf("asked about %v, want [\"\" target] — \"\" is the booted generation", f.componentsFor)
 	}
 }
+
+// B.57: a ZERO-SERVICE node -- the shipped state (V3.15) -- must health-gate on the front
+// door alone. Before the fix, unitOf on an empty spec named the nonexistent
+// `podman-.service`, systemd said "inactive", and Ready was false forever: every OS upgrade a
+// fresh install was offered rolled back, while the same node reported Healthy: true to the
+// cloud (cfg.snapshot takes the probe's answer with no such conjunct).
+func TestHealthZeroServiceGatesOnTheFrontDoorAlone(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{active: false} // no payload unit exists, so it cannot be active
+	m := newManager(f, srv.URL)
+
+	h, err := m.Health(context.Background(), model.ServiceSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h.Ready {
+		t.Error("a zero-service node whose front door answers 200 must be Ready")
+	}
+	if !h.Running {
+		t.Error("Running should be vacuously true with no service -- there is no payload to be down")
+	}
+}
+
+// The converse, so the above is not "always ready": a zero-service node whose FRONT DOOR is
+// down is NOT ready. This is exactly the failure V3.17(f) breaks deliberately, so if this
+// went vacuous the broken-generation test would too.
+func TestHealthZeroServiceUnreadyWhenTheFrontDoorIsDown(t *testing.T) {
+	srv := codeServer(t, http.StatusServiceUnavailable)
+	m := newManager(&fakeControl{}, srv.URL)
+	h, err := m.Health(context.Background(), model.ServiceSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Ready {
+		t.Error("front door 503 on a zero-service node must NOT be Ready")
+	}
+}
+
+// A service-bearing node keeps the old meaning: the unit must be active AND the probe pass.
+// Without this, the B.57 fix could have been "drop the conjunct entirely".
+func TestHealthWithAServiceStillRequiresTheUnitActive(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	m := newManager(&fakeControl{active: false}, srv.URL) // probe green, unit down
+	h, err := m.Health(context.Background(), haSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Ready {
+		t.Error("a service node with its unit down must not be Ready however green the probe is")
+	}
+}
+
+// The whole OS upgrade, end to end, on a zero-service node: it must COMMIT, not roll back.
+// Every payload-shaped step (quiesce, data snapshot, restart) is a no-op, and the rollback
+// point is the code identity alone -- which is the entirety of an OS upgrade with no service.
+func TestUpgradeZeroServiceCommits(t *testing.T) {
+	srv := codeServer(t, http.StatusOK)
+	f := &fakeControl{system: "/nix/store/old"}
+	m := newPromoterManager(f, srv.URL)
+
+	// BOUNDED deliberately. With the B.57 bug present the gate never passes, and AwaitReady
+	// polls until its context ends -- so an unbounded one turns a regression into a HANG rather
+	// than a failure. Found by mutation: reinstating the bug made this test run forever, which
+	// is the least useful way for a test to be right.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ref, err := m.Upgrade(ctx, model.ServiceSpec{}, "/nix/store/new")
+	if err != nil {
+		t.Fatalf("a zero-service OS upgrade must commit, got: %v", err)
+	}
+	if ref.System != "/nix/store/old" {
+		t.Errorf("rollback point = %q, want the pre-upgrade closure", ref.System)
+	}
+	if ref.Subvolume != "" {
+		t.Errorf("Subvolume = %q, want empty -- there is no service data to snapshot", ref.Subvolume)
+	}
+	// It switched once, forward, and never back.
+	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new"}) {
+		t.Errorf("switches = %v, want just the forward switch", f.switches)
+	}
+	// No payload verbs at all: naming a unit that does not exist is what broke this.
+	for _, op := range f.ops {
+		switch op {
+		case "start", "stop", "snapshot", "restore":
+			t.Errorf("zero-service upgrade ran payload op %q; ops = %v", op, f.ops)
+		}
+	}
+	// The bracket still applies -- an OS switch restarts units, so the promoter is held.
+	if f.paused != 1 || f.resumed != 1 {
+		t.Errorf("pause/resume = %d/%d, want 1/1 even with no service", f.paused, f.resumed)
+	}
+}
+
+// And it still ROLLS BACK when the gate trips, code-only. Without this the commit test above
+// would be satisfied by an upgrade path that had simply stopped gating.
+func TestUpgradeZeroServiceRollsBackOnAFailedGate(t *testing.T) {
+	srv := codeServer(t, http.StatusServiceUnavailable) // front door never healthy
+	f := &fakeControl{system: "/nix/store/old"}
+	m := newPromoterManager(f, srv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+
+	if _, err := m.Upgrade(ctx, model.ServiceSpec{}, "/nix/store/new"); err == nil {
+		t.Fatal("a zero-service upgrade whose front door never comes up must roll back")
+	}
+	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new", "/nix/store/old"}) {
+		t.Errorf("switches = %v, want [new, old] -- forward then back", f.switches)
+	}
+}

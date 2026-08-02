@@ -142,7 +142,14 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		logf("directive upgrade applied: now serving %s", d.Payload)
 		return done
 	case api.DirectiveUpgradeSystem:
-		if up == nil || spec.Name == "" || d.Payload == "" {
+		// An OS upgrade needs a TARGET and an UPGRADER -- not a service. The old guard also
+		// required spec.Name, which silently made the SHIPPED node un-upgradable: a fresh
+		// install has the zero ServiceSpec, so every OS update it was ever offered came back
+		// "failed" (B.57). That condition dates from when every anchor carried a payload and
+		// "no service" meant "nothing to upgrade"; V3.15 made zero services the shipped state
+		// and the two stopped being the same statement. The system closure is a property of
+		// the NODE, so what happens to run on top of it cannot be a precondition for updating it.
+		if up == nil || d.Payload == "" {
 			logf("directive kind=upgrade-system ignored (no target/upgrader on this node)")
 			return failed("no target/upgrader on this node")
 		}
