@@ -113,28 +113,32 @@ let
     stub = selfupdateStub;
   };
 
-  # V3.17b: the closure a guest must FETCH. It is the SAME guest the test boots
-  # (dummyGuestDisk — the nested harness needs the fixture, since the driver's promoter
-  # unit list names the payload) plus one marker file, so the delta is a handful of paths:
-  # the shape of a real incremental release rather than a whole second system.
+  # V3.17b: the closure a guest must FETCH. It is the SAME guest the test boots plus one
+  # marker file, so the delta is a handful of paths: the shape of a real incremental release
+  # rather than a whole second system.
   #
-  # Its marker deliberately differs from dummyGuestDisk's own `.v1System` ("v1"), because
-  # THAT one is baked into the disk — staging it would be satisfied from the local store
-  # and prove nothing. This one is baked nowhere, which is the entire point.
+  # ⚠️ That guest is now the SHIPPED disk, not the fixture (V3.17e). The old note here said
+  # "the nested harness needs the fixture, since the driver's promoter unit list names the
+  # payload" — true of the driver, not of the guest, and it was the driver that changed:
+  # NO_PAYLOAD gives it the zero-service promoter chain V3.15 made the shipped shape. So this
+  # test now proves closure delivery against **the artifact a stranger installs**, which is
+  # worth more than the disk it stops building, and it needs no fixture at all — delivery has
+  # nothing to do with what the node happens to be serving.
+  #
+  # It is baked nowhere, which is the entire point: staging something already on the disk
+  # would be satisfied from the local store and prove nothing.
   #
   # Taking `.v1System` off a disk-image import builds only that toplevel, never the qcow2:
   # the variant's `image` attr is simply not forced, so this costs no second disk build.
   stagedSystem =
     (import ../guest-image/disk-image.nix {
       inherit nixpkgs pkgs overlay;
-      payloadModule = ./dummy-payload.nix;
       stageSystemModule = {
         environment.etc."briard-staged".text = "V3.17b";
       };
     }).v1System;
   osStage = import ./os-stage.nix {
-    inherit pkgs netWrap stagedSystem;
-    guestDisk = dummyGuestDisk;
+    inherit pkgs netWrap stagedSystem guestDisk;
     driver = driverPkg;
   };
 

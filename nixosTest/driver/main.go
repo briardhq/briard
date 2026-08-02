@@ -89,8 +89,13 @@ func main() {
 			Peers: []drbd.Peer{{Name: env("NODE", "guest"), NodeID: 0, Address: "127.0.0.1:7789", Disk: "/dev/vdb"}},
 		},
 		FreshInit: true, // the test always starts from a blank data disk
-		// The full ordered unit: data mount -> payload container -> VIP claim.
-		Promoter: []string{"briard-data.service", "podman-briard-payload.service", "briard-vip.service"},
+		// The ordered unit: data mount -> payload container -> VIP claim. NO_PAYLOAD drops the
+		// middle member, which is the SHIPPED shape (V3.15: the payload slot is optional, and
+		// naming a unit that does not exist fails the whole chain and takes the VIP with it).
+		// It mirrors what the host agent derives from whether a service is installed, and it is
+		// what lets a test that has no interest in a workload boot the artifact a stranger
+		// installs rather than a fixture variant of it (V3.17e).
+		Promoter: promoterUnits(os.Getenv("NO_PAYLOAD") == ""),
 	}
 
 	// One persistent control connection for the whole guest session -- bring-up AND the
@@ -367,6 +372,18 @@ func runBrokenUpgrade(ctx context.Context, g *guestagent.Client, target string, 
 // payloadUnit is the payload's promoter-managed systemd unit inside the guest (the
 // oci-container service). Matches the Promoter target in the bring-up spec.
 const payloadUnit = "podman-briard-payload.service"
+
+// promoterUnits is the ordered promoter chain, with or without a payload. It mirrors
+// nixosTest/lib.nix's promoterSnippet and the host agent's promoterUnits: the front door is
+// not a member either way -- it rides briard-vip (wantedBy + partOf), so it tracks the
+// primary regardless.
+func promoterUnits(payload bool) []string {
+	units := []string{"briard-data.service"}
+	if payload {
+		units = append(units, payloadUnit)
+	}
+	return append(units, "briard-vip.service")
+}
 
 // vipState is the payload's persisted tick counter, read over the VIP -- the same
 // durable state the failover tests use. Continuity across a payload restart proves the

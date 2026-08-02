@@ -25,7 +25,7 @@
 # Launch 3 is what a `grub-reboot`-style arming could not satisfy without also having
 # written into the guest's own grubenv — i.e. into any snapshot taken around the upgrade.
 #
-# The guest here is the fixture disk only because it is the one that already bakes a second
+# (boot-select) The guest here is the fixture disk only because it is the one that already bakes a second
 # bootable generation (`.v1System`); the delta between them is a single /etc file, so both
 # entries boot the identical kernel and the ONLY thing that can distinguish them is which
 # menu entry grub chose. No binary cache is involved — delivery is V3.17(b)'s proof, not
