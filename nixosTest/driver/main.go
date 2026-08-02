@@ -167,18 +167,13 @@ func main() {
 		return
 	}
 
-	// M3.3: if handed a broken target generation, drive a managed upgrade and expect the
-	// health-gate to trip and auto-roll-back {code + data} (DESIGN §7.4) -- same connection.
-	if broken := os.Getenv("BROKEN_SYSTEM"); broken != "" {
-		// STAGE_FROM is shared with the staging path below: set it and the broken generation
-		// is FETCHED rather than expected on the disk (V3.17e). Unset, the old baked-target
-		// behaviour stands, so a caller that has not migrated is not silently broken.
-		runBrokenUpgrade(ctx, g, broken, guestagent.StageSource{
-			URL: os.Getenv("STAGE_FROM"),
-			Key: os.Getenv("STAGE_FROM_KEY"),
-		})
-	}
-
+	// BROKEN_SYSTEM used to drive a managed upgrade here and expect the health-gate to trip
+	// (M3.3, managed-upgrade.nix). It was retired with V3.17(c2-v): the OS upgrade sequence it
+	// called -- guest.Manager.Upgrade -- no longer exists, because an OS upgrade rolls back to
+	// a snapshot of the OS disk and only the HOST can take or restore one. This driver launches
+	// its guest but is not the host agent, so the sequence is no longer its to drive, and the
+	// broken-generation proof is rebuilt on the new shape by V3.17(f).
+	//
 	// V3.17b: if handed a target the guest does NOT hold, pull it in over a binary cache
 	// and switch to it -- the delivery half §8.5 always assumed and never had.
 	if target := os.Getenv("STAGE_SYSTEM"); target != "" {
@@ -312,61 +307,6 @@ func bounded(ctx context.Context) func(time.Duration, func(context.Context) erro
 		defer cancel()
 		return f(c)
 	}
-}
-
-// runBrokenUpgrade exercises guest.Manager.Upgrade against a deliberately-broken
-// target generation, with promoter-coordinated quiesce (M3.4). A correct run trips
-// the health-gate and rolls back, surfacing as an error here — that is success,
-// printed as ROLLED_BACK for the testScript.
-//
-// V3.17(e): the broken generation is no longer BAKED onto the disk — it is fetched, from the
-// same in-test cache os-stage uses. That is the whole point of the change (a baked target
-// meant every nested test carried a second full OS closure in its image), but it also puts
-// the test one silent regression away from being vacuous: if the closure were still baked,
-// the fetch would be a no-op and nothing would notice. So the absence is PROVEN first, with
-// the same read os-stage uses — os.components resolves paths inside a closure, so it cannot
-// answer for one that is not there, and unlike os.switch it changes nothing while asking.
-func runBrokenUpgrade(ctx context.Context, g *guestagent.Client, target string, src guestagent.StageSource) {
-	call := bounded(ctx)
-	if src.URL != "" {
-		if err := call(30*time.Second, func(c context.Context) error {
-			_, e := g.Components(c, target)
-			return e
-		}); err == nil {
-			log.Fatalf("guest ALREADY holds %s before staging — the broken generation is still "+
-				"baked into the disk, so this run would prove nothing", target)
-		}
-		log.Printf("guest does not hold %s (as required); staging it from %s", target, src.URL)
-		if err := call(10*time.Minute, func(c context.Context) error { return g.Stage(c, target, src) }); err != nil {
-			log.Fatalf("stage %s: %v", target, err)
-		}
-		fmt.Printf("STAGED_BROKEN system=%s\n", target)
-	}
-
-	mgr := guest.NewManager(g, guest.Config{
-		HealthURL:      vipHealth,
-		ReactorSnippet: "briard", // pause/resume the promoter around the swap (M3.4)
-		Logf:           log.Printf,
-	})
-	spec := model.ServiceSpec{Name: "briard-payload", DataDir: "/var/lib/briard/dummy"}
-
-	up, cancel := context.WithTimeout(ctx, 120*time.Second) // bound the whole upgrade + health-gate wait
-	defer cancel()
-	ref, err := mgr.Upgrade(up, spec, target)
-	if err != nil {
-		if ref.System == "" {
-			// Failed before the snapshot (e.g. enter-maintenance) -- NOT a real rollback;
-			// nothing was switched/restored, so this must not read as success.
-			log.Printf("UPGRADE FAILED before the rollback point: %v", err)
-			fmt.Println("UPGRADE_FAILED_EARLY")
-			return
-		}
-		// Expected: the broken payload never becomes ready, the gate trips, rollback runs.
-		log.Printf("upgrade rolled back (expected): %v", err)
-		fmt.Printf("ROLLED_BACK system=%s\n", ref.System)
-		return
-	}
-	fmt.Println("UPGRADE_UNEXPECTED_SUCCESS") // a broken upgrade should never pass the gate
 }
 
 // payloadUnit is the payload's promoter-managed systemd unit inside the guest (the

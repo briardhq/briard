@@ -36,6 +36,7 @@ type fakeUpgrader struct {
 	rebootTarget      string                 // RebootUpgrade's closure (V3.17c2)
 	rebootErr         error                  // when set, the reboot upgrade fails
 	rebootRolledBack  bool                   // ...and whether it got the node back
+	sysRolledBack     bool                   // ...and the same answer for the switch method (V3.17c2-v)
 }
 
 func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error) {
@@ -43,9 +44,11 @@ func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec,
 	return guest.SnapshotRef{}, f.err
 }
 
-func (f *fakeUpgrader) Upgrade(_ context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error) {
-	f.sysCalled, f.spec, f.target = true, spec, target
-	return guest.SnapshotRef{}, f.err
+// Neither OS-upgrade method takes a ServiceSpec (V3.17c2-v): there is nothing an OS upgrade
+// has to say to a workload, so there is nothing here for the fake to record.
+func (f *fakeUpgrader) Upgrade(_ context.Context, target string) (bool, error) {
+	f.sysCalled, f.target = true, target
+	return f.sysRolledBack, f.err
 }
 
 func (f *fakeUpgrader) Stage(_ context.Context, closure string, src guestagent.StageSource) error {
@@ -68,8 +71,8 @@ func (f *fakeUpgrader) Converge(_ context.Context, spec model.ServiceSpec, targe
 	return f.err
 }
 
-func (f *fakeUpgrader) RebootUpgrade(_ context.Context, spec model.ServiceSpec, target string) (bool, error) {
-	f.spec, f.rebootTarget = spec, target
+func (f *fakeUpgrader) RebootUpgrade(_ context.Context, target string) (bool, error) {
+	f.rebootTarget = target
 	return f.rebootRolledBack, f.rebootErr
 }
 

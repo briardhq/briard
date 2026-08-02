@@ -9,7 +9,8 @@
 # What this proves that nothing else can (it needs REAL HA): (1) a real HA entry
 # regression produces a real `migration_error`, and (2) the real gate returns Rollback on
 # HA's real config-entry states. The live swap-and-reserve under the maintenance bracket
-# is Manager orchestration, proven on the dummy in managed-upgrade.nix (B.28/B.30) — see
+# is Manager orchestration, unit-tested in agent/guest (managed-upgrade.nix, which proved it end
+# to end on the dummy, was retired with V3.17(c2-v); V3.17(f) rebuilds that proof) — see
 # the rollback section for why it can't run in a lib.nix rig.
 #
 # The break is a REAL regressed migration, authored deterministically: the briard_canary
@@ -144,7 +145,8 @@ pkgs.testers.runNixOSTest {
     # bracket (drbd-reactor pause, B.28-defused) lives in the guest agent's reactor.pause verb,
     # which is virtio-serial-only — so a bare `systemctl stop <payload>` here makes the running
     # promoter demote + unmount the volume (exactly the §7.4 hazard the bracket exists to avoid).
-    # The real Manager doing the full swap + re-serve is proven on the dummy in managed-upgrade.nix
+    # The real Manager doing the full swap + re-serve is unit-tested in agent/guest; the nested
+    # end-to-end proof (managed-upgrade.nix) was retired with V3.17(c2-v) and is V3.17(f)'s to rebuild
     # (broken upgrade → gate trips → {code+data} rollback → healthy re-serve; B.28/B.30). What THIS
     # test uniquely proves — needing REAL HA — is the two halves that rig can't: the gate trips on a
     # REAL entry regression (above), and the rollback point holds the pre-migration DB with its

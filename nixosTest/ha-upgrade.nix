@@ -23,7 +23,8 @@
 # drbd-services@r0.target and unmounts the data volume, whereas the product pauses the
 # guest agent's live promoter. That bracket + the health-gated auto-rollback are Manager
 # orchestration — unit-tested (agent/guest/guest_test.go) and proven end-to-end on the
-# dummy under nested KVM (managed-upgrade.nix, B.28/B.30 maintenance contract); the guest
+# dummy under nested KVM until V3.17(c2-v) retired that test (B.28/B.30 maintenance contract
+# still covers the bracket; V3.17(f) rebuilds the upgrade proof); the guest
 # agent is virtio-serial-only, so running the Manager in-node here isn't possible without
 # a product change. What is NEW and untested until now — a real recorder schema migration
 # surviving the upgrade with its data intact — is exactly what this proves. The
@@ -108,7 +109,7 @@ pkgs.testers.runNixOSTest {
     # We do NOT touch drbd-reactor here. In this single-node lib.nix rig, stopping the daemon
     # tears down drbd-services@r0.target and unmounts the data volume; the product's
     # reactor.pause avoids that by pausing the guest agent's live promoter (proven
-    # non-destructive by the B.28/B.30 maintenance contract + managed-upgrade.nix). That
+    # non-destructive by the B.28/B.30 maintenance contract). That
     # maintenance bracket is Manager orchestration, tested there — this test's job is the
     # migration. A payload restart is not a DRBD event, so the running promoter doesn't react;
     # the volume stays mounted throughout (the rolling-update.nix in-place idiom).

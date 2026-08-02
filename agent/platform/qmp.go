@@ -182,6 +182,31 @@ func (g *Guest) WaitStopped(ctx context.Context, grace time.Duration) error {
 	}
 }
 
+// SnapshotCreateLive takes the OS-upgrade rollback point on a RUNNING guest's root disk --
+// the switch path's half of what QEMUSpec.SnapshotCreate does for the reboot path (V3.17c2-v).
+//
+// Going through QEMU is not a preference here: an in-band activation keeps the VM up, that
+// being the whole definition of switch-only, and qemu-img refuses an image QEMU holds open.
+//
+// The snapshot it takes is therefore CRASH-CONSISTENT, and there is no alternative on this
+// path. That is an accepted residual rather than an oversight: (c1) only routes a target here
+// when it touches no kernel, initrd, module or boot parameter, so what can go wrong is
+// userland, and a restore is the fallback for the rarer case where it goes wrong in a way that
+// also disturbed state outside the closure.
+//
+// Unlike its siblings below, a guest that is not there is an ERROR, not a no-op. The two read
+// alike and are opposites: "nothing to stop" and "nothing to drop" are true statements about a
+// missing VM, while returning nil here would tell the caller it holds a rollback point it does
+// not have -- and the caller's next act is to replace the running system.
+func (g *Guest) SnapshotCreateLive(ctx context.Context) error {
+	if g == nil || g.unit == "" {
+		return fmt.Errorf("platform: no running guest to snapshot")
+	}
+	_, err := qmpExecute(ctx, g.QMPSock, "blockdev-snapshot-internal-sync",
+		map[string]any{"device": RootDriveID, "name": UpgradeSnapshot})
+	return err
+}
+
 // SnapshotDropLive deletes the OS-upgrade rollback point from a RUNNING guest's root disk.
 //
 // It exists because of where the reboot path ends up: the upgrade is committed only once the

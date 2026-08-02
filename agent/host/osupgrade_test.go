@@ -2,17 +2,22 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"briard.io/agent/drbd"
 	"briard.io/agent/guest"
 	"briard.io/agent/guestagent"
-	"briard.io/shared/model"
+	"briard.io/agent/platform"
 )
 
 // statusExec is a guest that answers one question honestly -- `drbdsetup status --json` -- from
@@ -72,7 +77,7 @@ func newTestUpgrade(t *testing.T, fixture string) *osUpgrade {
 func TestRebootUpgradeDeclinesWhenAPeerCanTakeOver(t *testing.T) {
 	u := newTestUpgrade(t, "status-primary.json") // node2 is connected, diskful, UpToDate
 
-	back, err := u.RebootUpgrade(context.Background(), model.ServiceSpec{Name: "dummy"}, "/nix/store/target")
+	back, err := u.RebootUpgrade(context.Background(), "/nix/store/target")
 	if !errors.Is(err, ErrHandoverRequired) {
 		t.Fatalf("want ErrHandoverRequired, got %v", err)
 	}
@@ -108,7 +113,7 @@ func TestRebootUpgradeProceedsWithNoSuccessor(t *testing.T) {
 		t.Run(fixture, func(t *testing.T) {
 			u := newTestUpgrade(t, fixture)
 
-			_, err := u.RebootUpgrade(context.Background(), model.ServiceSpec{Name: "dummy"}, "/nix/store/target")
+			_, err := u.RebootUpgrade(context.Background(), "/nix/store/target")
 			if errors.Is(err, ErrHandoverRequired) {
 				t.Fatalf("a node with no possible successor must not be declined: %v", err)
 			}
@@ -133,7 +138,7 @@ func TestRebootUpgradeDeclinesWhenTheClusterIsUnreadable(t *testing.T) {
 	cfg.Resource.Name = "r0"
 	u := newOSUpgrade(cfg, nil, c, guest.Config{}, func(string, ...any) {})
 
-	back, err := u.RebootUpgrade(context.Background(), model.ServiceSpec{Name: "dummy"}, "/nix/store/target")
+	back, err := u.RebootUpgrade(context.Background(), "/nix/store/target")
 	if err == nil {
 		t.Fatal("want a refusal when the cluster cannot be read")
 	}
@@ -142,5 +147,250 @@ func TestRebootUpgradeDeclinesWhenTheClusterIsUnreadable(t *testing.T) {
 	}
 	if !back {
 		t.Error("nothing moved, so the node is still on its previous generation")
+	}
+}
+
+// THE SWITCH METHOD (V3.17c2-v). What these two tests are for is less the sequence than the
+// shape [B.59] gave it: an OS upgrade that does not touch the workload, and one rollback for
+// both methods. Both are things the code can lose silently, so both are asserted directly --
+// no payload verb, no data snapshot, and exactly one activation on the failing run.
+//
+// What they cannot do is prove the rollback LEG. Restoring the point means stopping a real VM
+// and reverting a real qcow2, neither of which exists in a unit test; that is V3.17(f)'s, on
+// the shipped disk. What is proven here is the decision to go there, and that nothing was put
+// back in band on the way.
+
+// recExec is a guest that answers every command benignly and records what it was asked. The
+// opposite of statusExec above, and for the opposite purpose: that one refuses everything so
+// the gate has to decide first, this one permits everything so the whole sequence runs and the
+// test can read back what it did -- and, more to the point, what it did not.
+type recExec struct {
+	mu      sync.Mutex
+	cmds    []string
+	current string // what /run/current-system resolves to
+}
+
+func (e *recExec) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	e.mu.Lock()
+	e.cmds = append(e.cmds, strings.TrimSpace(name+" "+strings.Join(args, " ")))
+	e.mu.Unlock()
+	switch {
+	case name == "readlink":
+		return []byte(e.current + "\n"), nil
+	case name == "systemctl" && len(args) > 0 && args[0] == "is-active":
+		// Any unit asked about is reported DOWN, deliberately. The OS gate must ask the front
+		// door alone (B.57, and [B.59] deletion 5), so a gate that consults a unit cannot pass
+		// here -- which is what stops this from being a test that would survive the regression.
+		return []byte("inactive\n"), nil
+	}
+	return nil, nil
+}
+
+func (e *recExec) WriteFile(path string, _ []byte) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cmds = append(e.cmds, "write "+path)
+	return nil
+}
+
+func (e *recExec) ReadFile(string) ([]byte, error) { return nil, nil }
+func (e *recExec) Sethostname(string) error        { return nil }
+
+func (e *recExec) all() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.cmds...)
+}
+
+func (e *recExec) count(substr string) int {
+	n := 0
+	for _, c := range e.all() {
+		if strings.Contains(c, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *recExec) ran(substr string) bool { return e.count(substr) > 0 }
+
+// fakeQMP is QEMU's monitor, reduced to what the protocol requires: an unprompted greeting, a
+// reply per command, and a record of what was asked. Serving it over a real unix socket keeps
+// the whole of qmp.go in the path -- dial, greeting, capabilities handshake, framing -- rather
+// than stubbing the one call under test.
+type fakeQMP struct {
+	mu   sync.Mutex
+	cmds []string
+}
+
+func startQMP(t *testing.T) (*fakeQMP, string) {
+	t.Helper()
+	q := &fakeQMP{}
+	path := filepath.Join(t.TempDir(), "qmp.sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go q.serve(c)
+		}
+	}()
+	return q, path
+}
+
+func (q *fakeQMP) serve(c net.Conn) {
+	defer c.Close()
+	if _, err := c.Write([]byte("{\"QMP\":{\"version\":{}}}\n")); err != nil {
+		return
+	}
+	dec := json.NewDecoder(c)
+	for {
+		var req struct {
+			Execute string `json:"execute"`
+		}
+		if err := dec.Decode(&req); err != nil {
+			return
+		}
+		if req.Execute != "qmp_capabilities" { // handshake, not an operation
+			q.mu.Lock()
+			q.cmds = append(q.cmds, req.Execute)
+			q.mu.Unlock()
+		}
+		if _, err := c.Write([]byte("{\"return\":{}}\n")); err != nil {
+			return
+		}
+	}
+}
+
+func (q *fakeQMP) got() []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]string(nil), q.cmds...)
+}
+
+// newSwitchUpgrade wires a whole node: a permissive guest over a real control channel, a real
+// QMP endpoint, and a front door that answers healthy or does not.
+func newSwitchUpgrade(t *testing.T, healthy bool) (*osUpgrade, *recExec, *fakeQMP) {
+	t.Helper()
+	x := &recExec{current: "/nix/store/prev"}
+	cconn, sconn := net.Pipe()
+	go guestagent.Serve(context.Background(), sconn, x)
+	c := guestagent.NewClient(cconn)
+	t.Cleanup(func() { c.Close() })
+
+	code := http.StatusOK
+	if !healthy {
+		code = http.StatusServiceUnavailable
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(code)
+	}))
+	t.Cleanup(srv.Close)
+
+	q, sock := startQMP(t)
+	cfg := Config{QMPSock: sock}
+	cfg.Resource.Name = "r0"
+	u := newOSUpgrade(cfg, platform.Adopt(cfg.guestSpec()), c, guest.Config{
+		HealthURL:      srv.URL,
+		ReactorSnippet: "briard", // the promoter hold IS the quiesce now
+		Logf:           t.Logf,
+	}, t.Logf)
+	return u, x, q
+}
+
+// The commit leg, and the principle it has to hold to: the new OS runs the same containers on
+// the same data, so the sequence takes a rollback point, activates, gates on the front door,
+// collects and drops the point -- and says nothing to the workload at any step.
+func TestSwitchUpgradeCommitsWithoutTouchingTheWorkload(t *testing.T) {
+	u, x, q := newSwitchUpgrade(t, true)
+
+	back, err := u.Upgrade(context.Background(), "/nix/store/target")
+	if err != nil {
+		t.Fatalf("a healthy switch upgrade must commit: %v", err)
+	}
+	if back {
+		t.Error("nothing rolled back, so rolledBack must be false")
+	}
+
+	if !x.ran("/nix/store/target/bin/switch-to-configuration switch") {
+		t.Errorf("the target was never activated: %q", x.all())
+	}
+	// Phases A and C: the point is taken live before the switch and dropped at commit, and it
+	// is the ONLY thing this path asks of QEMU.
+	if got := q.got(); len(got) != 2 ||
+		got[0] != "blockdev-snapshot-internal-sync" || got[1] != "blockdev-snapshot-delete-internal-sync" {
+		t.Errorf("want the rollback point taken then dropped, got %q", got)
+	}
+	if !x.ran("nix-collect-garbage") {
+		t.Error("the displaced generation was never collected (V3.17d: commit is GC's trigger)")
+	}
+	// The quiesce is the promoter hold, and nothing else.
+	if !x.ran("systemctl stop drbd-reactor.service") || !x.ran("systemctl start drbd-reactor.service") {
+		t.Errorf("the promoter must be held across the switch and released after: %q", x.all())
+	}
+	assertLeftTheWorkloadAlone(t, x)
+	// The gate asked the front door and nothing else. A unit-shaped conjunct would have found
+	// "inactive" above and never passed -- so this run reaching commit is itself the proof, and
+	// the explicit check names what would have caused it.
+	if x.ran("is-active") {
+		t.Errorf("the OS gate asked a unit whether it was running; it must ask the front door alone: %q", x.all())
+	}
+}
+
+// The failing leg. Two claims: the gate still trips (the sequence did not simply stop gating),
+// and the rollback goes through the DISK -- one path for both methods -- rather than switching
+// back in band the way the retired guest-side sequence did.
+func TestSwitchUpgradeRollsBackThroughTheDiskNotAnInBandSwitchBack(t *testing.T) {
+	u, x, q := newSwitchUpgrade(t, false) // the front door never comes back green
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := u.Upgrade(ctx, "/nix/store/target")
+	if err == nil {
+		t.Fatal("a gate that never passes must not commit")
+	}
+	// It went to the rollback leg. That leg then fails here, because a unit test has no disk to
+	// restore -- proving it was ATTEMPTED is the assertion this rig can carry; V3.17(f) proves
+	// it works, on the shipped artifact.
+	if !strings.Contains(err.Error(), "rollback") {
+		t.Errorf("a tripped gate must go to the rollback leg; got %v", err)
+	}
+	// Exactly one activation, and it is the target. The retired shape activated twice -- target,
+	// then back to prev -- so a second one here would mean the in-band ladder had come back.
+	if n := x.count("switch-to-configuration"); n != 1 {
+		t.Errorf("want exactly one activation (the target), got %d: %q", n, x.all())
+	}
+	if x.ran("/nix/store/prev/bin/switch-to-configuration") {
+		t.Error("the switch path rolled back in band; the rollback point is the OS disk, for both methods")
+	}
+	// The rollback point was taken and NOT dropped: the upgrade did not commit, and the tag's
+	// presence is what tells a restarting agent an upgrade was in flight (snapshot.go).
+	if got := q.got(); len(got) != 1 || got[0] != "blockdev-snapshot-internal-sync" {
+		t.Errorf("want the rollback point taken and left standing, got %q", got)
+	}
+	if x.ran("nix-collect-garbage") {
+		t.Error("a rolled-back upgrade must not collect: the generation it would be free to drop is the one the node is going back to")
+	}
+	assertLeftTheWorkloadAlone(t, x)
+}
+
+// assertLeftTheWorkloadAlone is [B.59] as a check: no payload lifecycle, no service data. It
+// reads the recorded commands rather than the code because that is where a regression would
+// show up -- a re-added quiesce or data snapshot is a command, whoever calls it.
+func assertLeftTheWorkloadAlone(t *testing.T, x *recExec) {
+	t.Helper()
+	for _, c := range x.all() {
+		switch {
+		case strings.Contains(c, "podman-"):
+			t.Errorf("the OS path drove the payload unit: %q", c)
+		case strings.Contains(c, "btrfs subvolume"):
+			t.Errorf("the OS path touched service data: %q", c)
+		}
 	}
 }

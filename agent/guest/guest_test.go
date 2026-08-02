@@ -325,52 +325,16 @@ func TestRestoreUsesRefFields(t *testing.T) {
 	}
 }
 
-// A healthy upgrade: quiesce → snapshot → switch to target → start → ready. The new
-// system stays (no revert), no data is restored, and the ref pins the old closure.
-func TestUpgradeSuccessKeepsNewSystem(t *testing.T) {
-	srv := codeServer(t, http.StatusOK)
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	m := newManager(f, srv.URL)
-	ref, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new")
-	if err != nil {
-		t.Fatalf("Upgrade: %v", err)
-	}
-	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new"}) {
-		t.Errorf("switches = %v, want [/nix/store/new] (no rollback)", f.switches)
-	}
-	if f.restored {
-		t.Error("success must not restore data")
-	}
-	if ref.System != "/nix/store/old" {
-		t.Errorf("ref.System = %q, want the pre-upgrade closure", ref.System)
-	}
-	if len(f.stopped) != 1 || len(f.started) != 1 {
-		t.Errorf("lifecycle = stop%d/start%d, want quiesce+restart (1/1)", len(f.stopped), len(f.started))
-	}
-}
-
-// A broken upgrade trips the health-gate: switch to target, never ready, then restore
-// {code + data} together — switch back to the old closure AND restore the snapshot.
-func TestUpgradeRollsBackOnHealthGate(t *testing.T) {
-	srv := codeServer(t, http.StatusServiceUnavailable) // never ready
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	m := newManager(f, srv.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	ref, err := m.Upgrade(ctx, haSpec, "/nix/store/new")
-	if err == nil {
-		t.Fatal("expected a rollback error")
-	}
-	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new", "/nix/store/old"}) {
-		t.Errorf("switches = %v, want [new, old] (forward then revert)", f.switches)
-	}
-	if !f.restored || f.restoreFrom != ref.Subvolume {
-		t.Errorf("data not restored to ref subvolume (restored=%v from=%q)", f.restored, f.restoreFrom)
-	}
-	if len(f.stopped) != 2 || len(f.started) != 2 {
-		t.Errorf("lifecycle = stop%d/start%d, want quiesce+rollback (2/2)", len(f.stopped), len(f.started))
-	}
-}
+// THE OS-UPGRADE SEQUENCE TESTS MOVED OUT (V3.17c2-v), with the sequence itself: it is
+// agent/host's now, because an OS upgrade rolls back to a snapshot of the OS disk and only the
+// host can take or restore one. Their replacements are TestSwitchUpgrade* in
+// agent/host/osupgrade_test.go, and they assert the shape [B.59] gave the path -- no payload
+// stop/start, no data snapshot/restore, one activation on a failing run.
+//
+// What stays here is what the guest still owns and this file can still fail on: the health
+// floor (including the zero-service case), the S1 gate's verdicts, the primitives, and the
+// PAYLOAD upgrade -- which is unchanged, because {image + data} rolling back together is the
+// whole point of that one.
 
 // fakeAssessor drives the differential S1 gate: a canned verdict + a record of when it
 // was consulted, to assert the baseline is taken before quiesce and Assess after the
@@ -404,92 +368,45 @@ func managerWithAssessor(ctl control, healthURL string, a ReadinessAssessor) *Ma
 	})
 }
 
-// A Rollback verdict from the assessor trips the {code+data} rollback even though the
-// HTTP-200 floor is satisfied — the differential gate catches what liveness cannot.
-func TestUpgradeReadinessRollback(t *testing.T) {
-	srv := codeServer(t, http.StatusOK) // floor passes
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	a := &fakeAssessor{verdict: VerdictRollback}
-	m := managerWithAssessor(f, srv.URL, a)
-	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err == nil {
-		t.Fatal("expected a rollback error from the readiness gate")
-	}
-	if a.baseCalls != 1 || a.assessCalls != 1 {
-		t.Errorf("assessor calls: baseline=%d assess=%d, want 1/1", a.baseCalls, a.assessCalls)
-	}
-	if a.baseline != "pre-sample" {
-		t.Errorf("Assess got baseline %v, want the token Baseline returned", a.baseline)
-	}
-	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new", "/nix/store/old"}) {
-		t.Errorf("switches = %v, want [new, old] (floor passed, gate reverted)", f.switches)
-	}
-	if !f.restored {
-		t.Error("readiness rollback must restore data too ({code+data})")
-	}
-}
-
-// A Hold verdict keeps the upgrade (delivery is V3.5) — no rollback, new code stays.
-func TestUpgradeReadinessHoldKeeps(t *testing.T) {
-	srv := codeServer(t, http.StatusOK)
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	a := &fakeAssessor{verdict: VerdictHold}
-	m := managerWithAssessor(f, srv.URL, a)
-	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
-		t.Fatalf("Hold must keep the upgrade, got error: %v", err)
-	}
-	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new"}) {
-		t.Errorf("switches = %v, want [new] (Hold keeps, no revert)", f.switches)
-	}
-	if f.restored {
-		t.Error("Hold must not restore data")
-	}
-}
-
-// A Pass verdict keeps the upgrade silently.
-func TestUpgradeReadinessPass(t *testing.T) {
-	srv := codeServer(t, http.StatusOK)
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	a := &fakeAssessor{verdict: VerdictPass}
-	m := managerWithAssessor(f, srv.URL, a)
-	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
-		t.Fatalf("Upgrade: %v", err)
-	}
-	if f.restored || !reflect.DeepEqual(f.switches, []string{"/nix/store/new"}) {
-		t.Errorf("Pass must keep the upgrade (switches=%v restored=%v)", f.switches, f.restored)
-	}
-}
-
-// The gate degrades safely: a baseline-capture failure falls through to the floor-only
-// gate (Assess is never consulted) and the upgrade is kept — S1 never blocks an upgrade
-// because its own telemetry failed.
-func TestUpgradeReadinessBaselineFailureDegrades(t *testing.T) {
-	srv := codeServer(t, http.StatusOK)
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	a := &fakeAssessor{verdict: VerdictRollback, baselineErr: errors.New("HA API down")}
-	m := managerWithAssessor(f, srv.URL, a)
-	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
-		t.Fatalf("baseline failure must degrade to floor-only, got error: %v", err)
-	}
-	if a.assessCalls != 0 {
-		t.Errorf("Assess consulted %d times after a baseline failure, want 0", a.assessCalls)
-	}
-	if f.restored {
-		t.Error("degraded gate must not roll back (the floor stood)")
-	}
-}
-
-// An assess failure also degrades to keep (never auto-rollback on our own signal
-// breaking), even when the canned verdict would have been Rollback.
-func TestUpgradeReadinessAssessFailureDegrades(t *testing.T) {
-	srv := codeServer(t, http.StatusOK)
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	a := &fakeAssessor{verdict: VerdictRollback, assessErr: errors.New("settle timed out")}
-	m := managerWithAssessor(f, srv.URL, a)
-	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
-		t.Fatalf("assess failure must degrade to keep, got error: %v", err)
-	}
-	if f.restored {
-		t.Error("assess failure must not roll back")
+// The S1 gate's verdicts, driven on the pair the upgrade paths actually call. Both OS methods
+// and the payload upgrade consult it identically -- capture a baseline while the old code still
+// serves, then assess once the floor has passed -- so the semantics are asserted once, here,
+// and each sequence is left to prove only that it consults them (agent/host/osupgrade_test.go,
+// TestUpgradePayloadReadinessRollback below).
+//
+// A non-nil error means "roll back"; everything else keeps the upgrade. The degrade cases are
+// the load-bearing ones: S1 must never revert a node because its own telemetry broke.
+func TestAssessVerdicts(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		a           *fakeAssessor
+		wantErr     bool
+		wantAssesse int
+	}{
+		{"rollback trips the gate", &fakeAssessor{verdict: VerdictRollback}, true, 1},
+		{"hold keeps (surfaced, not reverted -- V3.5)", &fakeAssessor{verdict: VerdictHold}, false, 1},
+		{"pass keeps silently", &fakeAssessor{verdict: VerdictPass}, false, 1},
+		{"a baseline that never captured is never assessed",
+			&fakeAssessor{verdict: VerdictRollback, baselineErr: errors.New("HA API down")}, false, 0},
+		{"an assess failure degrades to keep",
+			&fakeAssessor{verdict: VerdictRollback, assessErr: errors.New("settle timed out")}, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := managerWithAssessor(&fakeControl{}, "", tc.a)
+			err := m.Assess(context.Background(), m.CaptureBaseline(context.Background()))
+			if (err != nil) != tc.wantErr {
+				t.Errorf("Assess error = %v, want error: %v", err, tc.wantErr)
+			}
+			if tc.a.baseCalls != 1 {
+				t.Errorf("baseline captured %d times, want 1", tc.a.baseCalls)
+			}
+			if tc.a.assessCalls != tc.wantAssesse {
+				t.Errorf("assess calls = %d, want %d", tc.a.assessCalls, tc.wantAssesse)
+			}
+			if tc.wantAssesse > 0 && tc.a.baseline != "pre-sample" {
+				t.Errorf("Assess got baseline %v, want the token Baseline returned", tc.a.baseline)
+			}
+		})
 	}
 }
 
@@ -510,93 +427,15 @@ func TestUpgradePayloadReadinessRollback(t *testing.T) {
 	}
 }
 
-// Under promoter coordination, a healthy upgrade brackets the swap with pause→resume
-// and re-raises the promoter target (payload + VIP) instead of a bare payload start.
-func TestUpgradePromoterSuccessSequence(t *testing.T) {
-	srv := codeServer(t, http.StatusOK)
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	m := newPromoterManager(f, srv.URL)
-	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
-		t.Fatalf("Upgrade: %v", err)
-	}
-	// No `syspin` step: B.53 removed the whole-OS pin, so an upgrade touches this node's
-	// generation and nothing on the replicated volume. The exact-sequence comparison is what
-	// enforces that -- an extra op fails it. (Not asserted separately as an absence: the
-	// control interface no longer declares SystemPin, so re-introducing one would not compile.)
-	// storegc sits at the END, after the gate: commit is the only trigger (V3.17c2 phase C),
-	// which is what keeps a collection out of every window where a rollback is still possible.
-	// ("gc", the btrfs snapshot prune, is absent only because this fixture sets no retention.)
-	want := []string{"pause", "stop", "snapshot", "switch", "start", "storegc", "resume"}
-	if !reflect.DeepEqual(f.ops, want) {
-		t.Errorf("ops = %v, want %v", f.ops, want)
-	}
-	if f.paused != 1 || f.resumed != 1 {
-		t.Errorf("pause/resume = %d/%d, want 1/1", f.paused, f.resumed)
-	}
-}
-
-// The negative that gives the one above its meaning: a ROLLED-BACK upgrade must NOT collect.
-// The node is back on its old generation, and that generation is exactly what a collection
-// would be free to drop -- the single place this mechanism could do real harm.
-func TestUpgradeDoesNotCollectTheStoreOnRollback(t *testing.T) {
-	srv := codeServer(t, http.StatusServiceUnavailable) // never ready -> rollback
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	m := newPromoterManager(f, srv.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	if _, err := m.Upgrade(ctx, haSpec, "/nix/store/new"); err == nil {
-		t.Fatal("expected a rollback error")
-	}
-	if f.collected != 0 {
-		t.Errorf("collected %d times on a rolled-back upgrade, want 0", f.collected)
-	}
-}
-
-// A broken upgrade under promoter coordination rolls back {code + data} AND still
-// resumes the promoter — recovery must never leave the resource unmanaged.
-func TestUpgradePromoterRollbackAlwaysResumes(t *testing.T) {
-	srv := codeServer(t, http.StatusServiceUnavailable) // never ready
-	f := &fakeControl{active: true, system: "/nix/store/old"}
-	m := newPromoterManager(f, srv.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	if _, err := m.Upgrade(ctx, haSpec, "/nix/store/new"); err == nil {
-		t.Fatal("expected a rollback error")
-	}
-	// No storegc anywhere: a rolled-back upgrade never reaches commit, so it never collects.
-	want := []string{"pause", "stop", "snapshot", "switch", "start", "switch", "stop", "restore", "start", "resume"}
-	if !reflect.DeepEqual(f.ops, want) {
-		t.Errorf("ops = %v, want %v", f.ops, want)
-	}
-	if f.resumed != 1 {
-		t.Errorf("promoter must resume exactly once even on rollback, got %d", f.resumed)
-	}
-	// The rollback target is ref.System, read from /run/current-system when the snapshot was
-	// taken -- never from a pin. That is why B.53's removal left this leg intact.
-	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new", "/nix/store/old"}) {
-		t.Errorf("switches = %v, want [new, old]", f.switches)
-	}
-}
-
-// A snapshot failure aborts before any switch — nothing to roll back.
-func TestUpgradeAbortsIfSnapshotFails(t *testing.T) {
-	f := &fakeControl{active: true, system: "/nix/store/old", snapErr: errors.New("btrfs boom")}
-	m := newManager(f, "")
-	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err == nil {
-		t.Fatal("expected error")
-	}
-	if len(f.switches) != 0 {
-		t.Errorf("must not switch when snapshot failed, switches = %v", f.switches)
-	}
-}
-
-// A successful upgrade prunes old snapshots to the retention bound (V1.2b), passing the
-// service's snapshot dir/prefix and keep count.
-func TestUpgradeGCsSnapshotsWhenRetentionSet(t *testing.T) {
+// A successful payload upgrade prunes old snapshots to the retention bound (V1.2b), passing
+// the service's snapshot dir/prefix and keep count. It is asserted on UpgradePayload because
+// that is now the only path that takes a data snapshot at all: pruning them was one of the
+// things the OS path stopped doing ([B.59]).
+func TestUpgradePayloadGCsSnapshotsWhenRetentionSet(t *testing.T) {
 	srv := codeServer(t, http.StatusOK)
 	f := &fakeControl{active: true, system: "/nix/store/old"}
 	m := NewManager(f, Config{HealthURL: srv.URL, gateInterval: time.Millisecond, SnapshotRetention: 3, idFn: func() string { return "ID" }})
-	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
+	if _, err := m.UpgradePayload(context.Background(), haSpec, "img:old", "img:new"); err != nil {
 		t.Fatal(err)
 	}
 	if f.gcDir != "/data/.snapshots" || f.gcPrefix != "home-assistant-" || f.gcKeep != 3 {
@@ -605,11 +444,11 @@ func TestUpgradeGCsSnapshotsWhenRetentionSet(t *testing.T) {
 }
 
 // With retention 0 (default), no GC runs — the pre-V1.2b unbounded behaviour.
-func TestUpgradeNoGCWhenRetentionZero(t *testing.T) {
+func TestUpgradePayloadNoGCWhenRetentionZero(t *testing.T) {
 	srv := codeServer(t, http.StatusOK)
 	f := &fakeControl{active: true, system: "/nix/store/old"}
 	m := newManager(f, srv.URL)
-	if _, err := m.Upgrade(context.Background(), haSpec, "/nix/store/new"); err != nil {
+	if _, err := m.UpgradePayload(context.Background(), haSpec, "img:old", "img:new"); err != nil {
 		t.Fatal(err)
 	}
 	for _, op := range f.ops {
@@ -846,60 +685,9 @@ func TestHealthWithAServiceStillRequiresTheUnitActive(t *testing.T) {
 	}
 }
 
-// The whole OS upgrade, end to end, on a zero-service node: it must COMMIT, not roll back.
-// Every payload-shaped step (quiesce, data snapshot, restart) is a no-op, and the rollback
-// point is the code identity alone -- which is the entirety of an OS upgrade with no service.
-func TestUpgradeZeroServiceCommits(t *testing.T) {
-	srv := codeServer(t, http.StatusOK)
-	f := &fakeControl{system: "/nix/store/old"}
-	m := newPromoterManager(f, srv.URL)
-
-	// BOUNDED deliberately. With the B.57 bug present the gate never passes, and AwaitReady
-	// polls until its context ends -- so an unbounded one turns a regression into a HANG rather
-	// than a failure. Found by mutation: reinstating the bug made this test run forever, which
-	// is the least useful way for a test to be right.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	ref, err := m.Upgrade(ctx, model.ServiceSpec{}, "/nix/store/new")
-	if err != nil {
-		t.Fatalf("a zero-service OS upgrade must commit, got: %v", err)
-	}
-	if ref.System != "/nix/store/old" {
-		t.Errorf("rollback point = %q, want the pre-upgrade closure", ref.System)
-	}
-	if ref.Subvolume != "" {
-		t.Errorf("Subvolume = %q, want empty -- there is no service data to snapshot", ref.Subvolume)
-	}
-	// It switched once, forward, and never back.
-	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new"}) {
-		t.Errorf("switches = %v, want just the forward switch", f.switches)
-	}
-	// No payload verbs at all: naming a unit that does not exist is what broke this.
-	for _, op := range f.ops {
-		switch op {
-		case "start", "stop", "snapshot", "restore":
-			t.Errorf("zero-service upgrade ran payload op %q; ops = %v", op, f.ops)
-		}
-	}
-	// The bracket still applies -- an OS switch restarts units, so the promoter is held.
-	if f.paused != 1 || f.resumed != 1 {
-		t.Errorf("pause/resume = %d/%d, want 1/1 even with no service", f.paused, f.resumed)
-	}
-}
-
-// And it still ROLLS BACK when the gate trips, code-only. Without this the commit test above
-// would be satisfied by an upgrade path that had simply stopped gating.
-func TestUpgradeZeroServiceRollsBackOnAFailedGate(t *testing.T) {
-	srv := codeServer(t, http.StatusServiceUnavailable) // front door never healthy
-	f := &fakeControl{system: "/nix/store/old"}
-	m := newPromoterManager(f, srv.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-
-	if _, err := m.Upgrade(ctx, model.ServiceSpec{}, "/nix/store/new"); err == nil {
-		t.Fatal("a zero-service upgrade whose front door never comes up must roll back")
-	}
-	if !reflect.DeepEqual(f.switches, []string{"/nix/store/new", "/nix/store/old"}) {
-		t.Errorf("switches = %v, want [new, old] -- forward then back", f.switches)
-	}
-}
+// B.57's end-to-end half -- a zero-service node must COMMIT an OS upgrade rather than roll it
+// back -- moved to agent/host with the sequence (V3.17c2-v), and got stronger on the way. The
+// OS path no longer takes a spec at all, so "no service" is not a case it can get wrong; what
+// the host test asserts instead is the harder version of the same thing, on a node whose units
+// all report INACTIVE: it commits, and it never asks about a unit at all ([B.59] deletion 5).
+// The Health-level halves above stay here, where the conjunct they guard lives.

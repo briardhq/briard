@@ -22,8 +22,9 @@ import (
 // Scope is asymmetric on purpose (§7.4): payload lifecycle, health and data
 // snapshot/restore are per-service (contain the data blast radius); the code half
 // (SystemPath/Switch) is whole-VM. So Snapshot/Restore move only data, and it is
-// the upgrade *sequence* (Manager.Upgrade) that switches code and data back
-// together on a failed health-gate.
+// the payload upgrade sequence (Manager.UpgradePayload) that moves image and data
+// back together on a failed health-gate. The OS upgrade moves neither: it is a
+// property of the node, and it leaves the workload alone ([B.59], V3.17c2-v).
 type GuestManager interface {
 	Start(ctx context.Context, spec model.ServiceSpec) error
 	Stop(ctx context.Context, spec model.ServiceSpec) error
@@ -426,68 +427,21 @@ func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
 	}
 }
 
-// Upgrade runs the single-node {code+data} upgrade with health-gated auto-rollback
-// (DESIGN §7.4): quiesce → snapshot → switch to target → start → health-gate; on any
-// failure, restore code and data *together* to the pre-upgrade point. target is the
-// new system closure store path (already built/substituted into the store — §8.5).
+// THE OS UPGRADE USED TO LIVE HERE, and where it went is worth a sentence (V3.17c2-v).
 //
-// It returns the pre-upgrade SnapshotRef (the rollback point) in both outcomes: on
-// success it's the new baseline's predecessor; on failure it's what the guest was
-// returned to, and the error explains the trip. Multi-service coordination and the
-// generation-composition path are later orchestration (§7.4 staging); this is the
-// forced-scope single-service mechanism.
-func (m *Manager) Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (ref SnapshotRef, err error) {
-	// Sample the pre-upgrade readiness baseline while the old code still serves (§7.4);
-	// no-op unless an assessor is configured.
-	rd := m.CaptureBaseline(ctx)
-	// Hold drbd-reactor's promoter (maintenance mode) so a planned payload stop isn't
-	// treated as a failure; resume ALWAYS (even on rollback) or the resource is left
-	// unmanaged. Resume runs on a detached context so a tripped deadline can't skip it.
-	m.cfg.Logf("upgrade %s -> %s: enter maintenance", spec.Name, target)
-	if e := m.EnterMaintenance(ctx); e != nil {
-		return SnapshotRef{}, fmt.Errorf("enter maintenance: %w", e)
-	}
-	defer func() {
-		if e := m.ExitMaintenance(ctx); e != nil {
-			err = errors.Join(err, fmt.Errorf("exit maintenance: %w", e))
-		}
-	}()
-
-	m.cfg.Logf("upgrade %s: quiesce", spec.Name)
-	if e := m.Stop(ctx, spec); e != nil { // quiesce (promoter is held, so this is safe)
-		return SnapshotRef{}, fmt.Errorf("quiesce: %w", e)
-	}
-	m.cfg.Logf("upgrade %s: snapshot", spec.Name)
-	ref, e := m.Snapshot(ctx, spec) // ref.System = the pre-upgrade closure
-	if e != nil {
-		return SnapshotRef{}, fmt.Errorf("snapshot: %w", e)
-	}
-	// Switch this node, and only this node. There is no whole-OS pin on the replicated
-	// volume any more (B.53): a system closure is a property of the NODE, not of the data,
-	// so a peer that promotes mid-window is not wrong to serve on the generation it has.
-	// What the data does pin -- the payload image and the service manifest -- is unchanged
-	// by an OS upgrade, so there is nothing here for a survivor to converge to.
-	m.cfg.Logf("upgrade %s: switch to target (from %s)", spec.Name, ref.System)
-	if e := m.Switch(ctx, target); e != nil {
-		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("switch to %s: %w", target, e))
-	}
-	m.cfg.Logf("upgrade %s: start + health-gate", spec.Name)
-	if e := m.Start(ctx, spec); e != nil {
-		return ref, m.rollback(ctx, spec, ref, fmt.Errorf("start: %w", e))
-	}
-	if e := m.AwaitReady(ctx, spec); e != nil {
-		m.cfg.Logf("upgrade %s: health-gate tripped (%v) -> rollback", spec.Name, e)
-		return ref, m.rollback(ctx, spec, ref, e)
-	}
-	if e := m.Assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
-		m.cfg.Logf("upgrade %s: readiness gate tripped (%v) -> rollback", spec.Name, e)
-		return ref, m.rollback(ctx, spec, ref, e)
-	}
-	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
-	m.gcSnapshots(ctx, spec) // V1.2b: bound accumulated snapshots (best-effort)
-	m.CollectStore(ctx)      // V3.17d: the OS closure this upgrade displaced (best-effort)
-	return ref, nil
-}
+// Manager.Upgrade ran the whole switch-only sequence in the guest: quiesce the payload,
+// snapshot its data, switch, restart it, gate, and on failure switch back and restore the
+// data. Two things retired it. [B.59]: an OS upgrade must not touch services, which removes
+// the payload stop/start and the data snapshot/restore -- everything that made the sequence
+// service-shaped. And (c2)'s one-rollback-for-both-methods: the point an OS upgrade rolls
+// back to is the OS DISK, which only the host can snapshot or restore, so the sequence has to
+// be owned by the side that owns the disk (agent/host/osupgrade.go).
+//
+// What is left here is what the guest genuinely owns -- Switch, StageBoot, AwaitReady,
+// CaptureBaseline/Assess, EnterMaintenance/ExitMaintenance -- called by the host in order, on
+// both paths, rather than composed into a second sequence. UpgradePayload below is unmoved and
+// unchanged: that one IS a service operation, and {image + data} rolling back together is the
+// whole point of it (§7.4/§7.7).
 
 // CollectStore drops the generation this upgrade displaced, at commit (V3.17c2 phase C).
 // Best-effort and deliberately last: the node is healthy on the new code either way, and a
@@ -661,33 +615,6 @@ func (m *Manager) Assess(ctx context.Context, r Readiness) error {
 		m.cfg.Logf("readiness: HOLD -- %s (kept; awaiting review)", reason)
 	}
 	return nil
-}
-
-// rollback restores {code + data} together to ref (§7.4). It runs on a detached
-// context so a tripped upgrade deadline doesn't also cancel the recovery. Every step
-// is attempted; errors are joined onto cause so nothing is lost.
-func (m *Manager) rollback(ctx context.Context, spec model.ServiceSpec, ref SnapshotRef, cause error) error {
-	// Detached from the upgrade deadline but bounded by RollbackTimeout (B.9) -- see
-	// rollbackPayload.
-	rb, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.cfg.RollbackTimeout)
-	defer cancel()
-	m.cfg.Logf("rollback %s: switch back to %s + restore %s", spec.Name, ref.System, ref.Subvolume)
-	errs := []error{cause}
-	// ref.System is read from /run/current-system at snapshot time, never from a pin, so the
-	// rollback target survived B.53's removal of the code pin untouched.
-	if err := m.Switch(rb, ref.System); err != nil { // revert code (whole-VM)
-		errs = append(errs, fmt.Errorf("rollback switch: %w", err))
-	}
-	if err := m.Stop(rb, spec); err != nil {
-		errs = append(errs, fmt.Errorf("rollback stop: %w", err))
-	}
-	if err := m.Restore(rb, ref); err != nil { // revert data (per-subvolume)
-		errs = append(errs, fmt.Errorf("rollback restore: %w", err))
-	}
-	if err := m.Start(rb, spec); err != nil { // re-raise the (good) payload
-		errs = append(errs, fmt.Errorf("rollback start: %w", err))
-	}
-	return fmt.Errorf("upgrade rolled back: %w", errors.Join(errs...))
 }
 
 // Stub is a no-op GuestManager for core tests and v0 wiring.

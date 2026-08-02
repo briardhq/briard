@@ -8,7 +8,7 @@
 # `systemctl start drbd-services@r0.target` — which systemd sequences BEHIND the reactor's own
 # stop (the Before= ordering), so neither can proceed → ~90s SIGKILL. Fixed config → a few ms.
 #
-# Unlike managed-upgrade this asserts on the DEADLOCK itself (pause duration), which is
+# Unlike an upgrade test this asserts on the DEADLOCK itself (pause duration), which is
 # deterministic (the 90s hang was 16/16 across earlier runs; only the downstream unmount was
 # the flaky 1-in-8). So this test is a clean red/green gate for the fix. Debug tag; NOT nightly.
 { pkgs, guestDisk, driver, netWrap }:

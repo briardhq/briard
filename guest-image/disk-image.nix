@@ -4,11 +4,11 @@
 # and bake it into a disk with make-disk-image. This is the *bootstrap* artifact;
 # field updates are incremental NixOS generation switches, not re-imaging (§8.5).
 #
-# For M3.3 a second, deliberately-broken system generation is BUILT (the payload runs with
-# BRIARD_BROKEN=1) and exposed as the `.brokenSystem` passthru for managed-upgrade to target.
-# It is no longer BAKED into the disk (V3.17e): the test now fetches it from a binary cache,
-# the way a field node receives any generation, so the image stops carrying a whole second OS
-# closure. Taking the passthru off an import builds only that toplevel, never a second qcow2.
+# The deliberately-broken generation that used to live here (`.brokenSystem`: the payload
+# container run with BRIARD_BROKEN=1) went with managed-upgrade.nix in V3.17(c2-v). It was
+# PAYLOAD-derived, which is what dated it: the OS upgrade it fed no longer touches the payload
+# at all, and V3.17(f)'s broken generation breaks the FRONT DOOR instead — an ordinary delta on
+# the shipped disk, fetched over the cache like any other target, needing no argument here.
 #
 # stageImages (default none) bakes extra payload image tarballs into the disk and warms
 # them into podman at boot (briard.payload.stagedImages) — warm-standby upgrade targets a
@@ -36,8 +36,7 @@
 # the shipped artifact: `install.sh` lays this disk down and the node comes up running no
 # workload at all (V3.15). Tests that need a payload to write checkable data pass the fixture
 # (nixosTest/dummy-payload.nix), which is why there is a second disk build at all; V3.16's
-# runtime service install removes the need for it, and this argument with it. Note the broken
-# generation below exists only when a payload does — it *is* the payload misbehaving.
+# runtime service install removes the need for it, and this argument with it.
 #
 # bakeTargets (default true) decides whether the upgrade-target generations above are also
 # BAKED into the image. False means they are built and exposed as passthrus but the guest must
@@ -197,17 +196,6 @@ let
       ] ++ lib.optional (payloadModule != null) payloadModule ++ commonModules ++ extraModules;
     };
 
-  # The broken generation: identical, except the payload container runs with
-  # BRIARD_BROKEN=1 (poisons its state + never healthy) — the M3.3 bad upgrade. Only exists
-  # where a payload does: with an empty slot there is no container to break.
-  brokenSystem =
-    if payloadModule == null then
-      null
-    else
-      (mkGuest [
-        { virtualisation.oci-containers.containers.briard-payload.environment.BRIARD_BROKEN = "1"; }
-      ]).config.system.build.toplevel;
-
   # An optional distinct upgrade-target generation (the running system + a delta), staged
   # for the whole-OS rolling-update demo. Content-addressed => identical fleet-wide.
   v1System =
@@ -226,9 +214,9 @@ let
   # guest had no substituter, so the only way a closure could ever reach it was at image-build
   # time — the very gap V3.17 was filed for. Each baked target is a WHOLE SECOND OS CLOSURE in
   # the image, so this list is what made the fixture disk expensive, not the ~8 MB payload.
-  # `brokenSystem` is already off it: managed-upgrade now fetches that generation from a real
-  # (in-test) binary cache, which is both cheaper and a truer rehearsal of a field upgrade.
-  # `v1System`/`rebootSystem` are the remaining two, and go the same way.
+  # A test target belongs on a real (in-test) binary cache instead — cheaper, and a truer
+  # rehearsal of how a field node receives every generation. `v1System`/`rebootSystem` are the
+  # last two still baked, and go the same way.
   sys = mkGuest [
     {
       system.extraDependencies = lib.optionals bakeTargets (
@@ -247,9 +235,9 @@ let
     label = "nixos";
   };
 in
-# Surface the broken generation's store path alongside the image (a passthru attr on
-# the derivation, via //, so `${guestDisk}/nixos.qcow2` and `nix build` still work)
-# for the managed-upgrade test to pass as os.switch's target.
+# Surface each upgrade target's store path alongside the image (passthru attrs on the
+# derivation, via //, so `${guestDisk}/nixos.qcow2` and `nix build` still work), for a test to
+# hand to os.stage / os.switch.
 #
 # `system` is the RUNNING generation's toplevel — the closure a field guest actually
 # boots, and therefore the one the binary cache must serve (V3.17a). It is deliberately
@@ -258,6 +246,5 @@ in
 # initrd/etc no guest runs. Building this attr builds only the toplevel, not the qcow2.
 image
 // { system = sys.config.system.build.toplevel; }
-// lib.optionalAttrs (brokenSystem != null) { inherit brokenSystem; }
 // lib.optionalAttrs (v1System != null) { inherit v1System; }
 // lib.optionalAttrs (rebootSystem != null) { inherit rebootSystem; }

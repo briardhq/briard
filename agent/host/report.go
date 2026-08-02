@@ -67,21 +67,25 @@ func (cr *certRequester) keyFor(name string) string {
 
 // upgrader is the slice of the guest binding the upgrade directives drive -- narrow so the
 // dispatch is unit-testable without a live control channel. UpgradePayload is the payload
-// re-pin (§7.7 primary case); Upgrade is the whole-OS system-closure switch (the rarer,
-// heavier case). Both pin so a failover converges.
+// re-pin (§7.7 primary case), and it pins so a failover converges.
+//
+// Upgrade and RebootUpgrade are the two methods of a whole-OS upgrade (V3.17c1 decides which),
+// and neither is guest.Manager's: both roll back to a snapshot of the OS disk, which only the
+// host can take or restore, and the reboot one also outlives the channel a Manager is bound
+// to. They report rolledBack separately from err because a node healthy on its old code and a
+// node the host could not finish with are different news, and the cloud acts on them
+// differently.
+//
+// Neither takes a ServiceSpec, and that is load-bearing rather than tidy: an OS upgrade must
+// not touch services ([B.59]), and a signature with nothing to name a service with is a
+// separation the compiler keeps rather than one a reader has to.
 type upgrader interface {
 	UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error)
-	Upgrade(ctx context.Context, spec model.ServiceSpec, target string) (guest.SnapshotRef, error)
+	Upgrade(ctx context.Context, target string) (rolledBack bool, err error)
+	RebootUpgrade(ctx context.Context, target string) (rolledBack bool, err error)
 	Stage(ctx context.Context, closure string, src guestagent.StageSource) error             // V3.17b: pull the closure in BEFORE anything switches to it
 	ActivationMethod(ctx context.Context, target string) (guest.Activation, []string, error) // V3.17c1: switch-only or reboot-only, decided before activating
 	WriteCert(ctx context.Context, cert, key string) error                                   // V1.6b: apply a renewed cert to the vol
-	// RebootUpgrade is Upgrade's counterpart for a target that changes the kernel (V3.17c2).
-	// Everything else here is guest.Manager's; this one cannot be, because only the host can
-	// perform it -- the reboot destroys the channel a Manager is bound to, and the selector
-	// deciding which generation comes up is a property of the launch, not of the disk. It
-	// reports rolledBack separately: a node healthy on its old code and a node the host could
-	// not finish with are different news, and the cloud acts on them differently.
-	RebootUpgrade(ctx context.Context, spec model.ServiceSpec, target string) (rolledBack bool, err error)
 }
 
 // selfUpdater is the slice of the V3.4c host-agent self-update the agent-update directive drives
@@ -186,7 +190,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			// another -- so it goes the heavy way: stage the boot, stop cleanly, snapshot
 			// the OS disk, come back up on the target, and gate the fresh boot (V3.17c2).
 			logf("directive kind=upgrade-system: reboot into %s (%s changed)", d.Payload, strings.Join(reasons, ", "))
-			back, err := up.RebootUpgrade(uctx, spec, d.Payload)
+			back, err := up.RebootUpgrade(uctx, d.Payload)
 			switch {
 			case errors.Is(err, ErrHandoverRequired):
 				// Not an incident: the node looked, saw a peer that could take the work, and
@@ -217,10 +221,20 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			return done
 		}
 		logf("directive kind=upgrade-system: switch to %s", d.Payload)
-		if _, err := up.Upgrade(uctx, spec, d.Payload); err != nil {
-			logf("directive upgrade-system failed (rolled back): %v", err)
+		// Same three outcomes as the reboot method, for the same reason (V3.17c2-v): since the
+		// switch path's rollback also goes through the OS disk, "it failed and the node is back
+		// on its old code" and "it failed and the node needs a human" are once again different
+		// answers, and this used to report both as a rollback.
+		back, err := up.Upgrade(uctx, d.Payload)
+		switch {
+		case err != nil && back:
+			logf("directive upgrade-system rolled back: %v", err)
 			escalate(ctx, n, spec.Name, "OS upgrade", d.Payload, err)
 			return rolledBack(err.Error())
+		case err != nil:
+			logf("directive upgrade-system FAILED without a clean rollback: %v", err)
+			escalate(ctx, n, spec.Name, "OS upgrade", d.Payload, err)
+			return failed(err.Error())
 		}
 		logf("directive upgrade-system applied: now running %s", d.Payload)
 		return done
