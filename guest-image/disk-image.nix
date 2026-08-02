@@ -38,8 +38,23 @@
 # (nixosTest/dummy-payload.nix), which is why there is a second disk build at all; V3.16's
 # runtime service install removes the need for it, and this argument with it. Note the broken
 # generation below exists only when a payload does — it *is* the payload misbehaving.
+#
+# bakeTargets (default true) decides whether the upgrade-target generations above are also
+# BAKED into the image. False means they are built and exposed as passthrus but the guest must
+# FETCH them — which is what a field node does, and the only way to prove a fetched closure is
+# usable (V3.17e). It is per-import because the two callers want opposite things: the lab
+# demos exercise real delivery, while `boot-select` deliberately gives its guest no network at
+# all so that a boot-selector proof cannot fail for a delivery reason.
+#
+# commonModules (default none) are folded into EVERY generation this file builds — the running
+# system and each upgrade target alike. That is the point: the lab demos use it to point the
+# guest at a reachable substituter, and a setting present in one generation but not another
+# would widen the delta between them, which the reboot demo asserts is exactly one kernel
+# parameter. (Distinct from mkGuest's own `extraModules`, which is per-generation and is what
+# MAKES each target differ.)
 { nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null
-, rebootSystemModule ? null, guestAgentEnv ? { }, payloadModule ? null }:
+, rebootSystemModule ? null, guestAgentEnv ? { }, payloadModule ? null
+, bakeTargets ? true, commonModules ? [ ] }:
 let
   lib = nixpkgs.lib;
   # The guest VM only ever runs `agent --guest`, so build the trimmed guest-only binary
@@ -179,7 +194,7 @@ let
         { nixpkgs.overlays = [ overlay ]; }
         ./configuration.nix
         bootModule
-      ] ++ lib.optional (payloadModule != null) payloadModule ++ extraModules;
+      ] ++ lib.optional (payloadModule != null) payloadModule ++ commonModules ++ extraModules;
     };
 
   # The broken generation: identical, except the payload container runs with
@@ -216,9 +231,9 @@ let
   # `v1System`/`rebootSystem` are the remaining two, and go the same way.
   sys = mkGuest [
     {
-      system.extraDependencies =
+      system.extraDependencies = lib.optionals bakeTargets (
         lib.optional (v1System != null) v1System
-        ++ lib.optional (rebootSystem != null) rebootSystem;
+        ++ lib.optional (rebootSystem != null) rebootSystem);
       briard.payload.stagedImages = stageImages;
     }
   ];
