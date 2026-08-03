@@ -402,7 +402,7 @@ func assertLeftTheWorkloadAlone(t *testing.T, x *recExec) {
 //
 // That matters for the two ordinary update shapes: a single node, and — the common one — rolling
 // an HA pair by upgrading the SECONDARY first. Both are exactly where a reboot is safe: the peer
-// stays up, so the rebooting node comes back to two visible storage nodes and re-quorates ([B.60]).
+// stays up, so the rebooting node comes back to two visible storage nodes and re-quorates ([V3.18]).
 func TestRebootUpgradeProceedsWhenThisNodeIsNotServing(t *testing.T) {
 	// status-witness.json: this node is Secondary (a diskless witness), with a healthy anchor peer
 	// that "can take over" — the condition that used to decline the upgrade.

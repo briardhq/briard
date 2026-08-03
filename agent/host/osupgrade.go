@@ -229,7 +229,7 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 	// anchor "could take over". That refused the two ordinary update shapes outright: a lone node,
 	// and the common HA one of rolling the pair by upgrading the SECONDARY first. Both are exactly
 	// where a reboot is safe, since the peer stays up and the returning node sees two storage
-	// nodes ([B.60]). The doc on ErrHandoverRequired always said "this node is serving"; only the
+	// nodes ([V3.18]). The doc on ErrHandoverRequired always said "this node is serving"; only the
 	// code disagreed.
 	if cl.Primary && cl.PeerCanTakeOver() {
 		return true, fmt.Errorf("%w (peers: %s)", ErrHandoverRequired, describePeers(cl))

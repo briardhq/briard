@@ -1,4 +1,4 @@
-# [B.60] — can a survivor RESTART while its peer is gone? Vanilla DRBD, no briard machinery.
+# [V3.18] — can a survivor RESTART while its peer is gone? Vanilla DRBD, no briard machinery.
 #
 # This exists because a lab finding was doubted, correctly: everything we had was measured through
 # the agent, the fleet's containers and an upgrade path, so "the survivor cannot come back" could
@@ -123,7 +123,7 @@ pkgs.testers.runNixOSTest {
 
     # THE ASSERTION. A node that rebooted while its only diskful peer is absent should be able to
     # come back and serve — the witness is connected, and the absent peer demonstrably cannot have
-    # quorum (it is off, and the witness is here). If this fails, that is [B.60] in vanilla DRBD.
+    # quorum (it is off, and the witness is here). If this fails, that is [V3.18] in vanilla DRBD.
     survivor.wait_until_succeeds("drbdadm role r0 | grep -q Primary", timeout=120)
     survivor.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=60)
     print(f">>> ACT 2b PASS: {survivor.name} regained quorum after a CRASH (quorum={quorum(survivor)})")

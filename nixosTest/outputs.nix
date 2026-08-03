@@ -304,12 +304,12 @@ in
       # that pod work as a promoter chain member? Answers a design question; promoted or deleted
       # once V3.16 decides.
       quadlet-spike = import ./quadlet-spike.nix { inherit pkgs; guestModule = shippedGuestModule; };
-      # [B.60] — **THIS TEST FAILS TODAY, AND THAT IS ITS JOB.** Act 1 (crash the primary, the
+      # [V3.18] — **THIS TEST FAILS TODAY, AND THAT IS ITS JOB.** Act 1 (crash the primary, the
       # survivor promotes) passes and is the control; act 2 (the survivor then restarts while its
       # peer is still absent) does not, because a diskless witness can KEEP quorum but never GRANT
       # it. It sits in `debug` rather than `drbd` precisely because it is red: the nightly must
       # stay a statement about what works. Run it by hand to see the gap in VANILLA DRBD — no
-      # agent, no nesting, config baked into the image — and when [B.60] is decided, this is its
+      # agent, no nesting, config baked into the image — and when [V3.18] is decided, this is its
       # acceptance test.
       drbd-survivor-restart = import ./drbd-survivor-restart.nix { inherit pkgs guestModule; };
       # `netbird-selfhost`, `witness-proxy-gray` and `witness-proxy-fence` join this tag from
