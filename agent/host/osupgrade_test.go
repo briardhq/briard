@@ -395,6 +395,64 @@ func assertLeftTheWorkloadAlone(t *testing.T, x *recExec) {
 	}
 }
 
+// THE CLEAN STOP ([B.62]). Two callers depend on it now -- the reboot path, so the guest's
+// freshly rewritten bootloader survives, and the rollback leg, so DRBD records its quorum state
+// on the way down ([V3.18]) -- and they depend on different halves of the same contract: that
+// the agent route is tried first, and that the power button really is an independent fallback
+// rather than a comment. Both are asserted here, because in the field they fail apart.
+//
+// What this rig cannot show is restore() CHOOSING the clean stop: that needs a running VM and a
+// real qcow2, so it is asserted where those exist (lab/scripts/os-rollback-demo.sh, on the log
+// line the else-branch emits).
+
+// newStopRig gives a guest that is already down -- so WaitStopped returns the moment it is asked
+// -- beside a live QMP endpoint. That combination is what lets the ordering be read off cleanly:
+// whether QMP was touched at all is the whole answer.
+func newStopRig(t *testing.T) (*platform.Guest, *fakeQMP) {
+	t.Helper()
+	q, sock := startQMP(t)
+	spec := platform.QEMUSpec{QMPSock: sock, Unit: "briard-test-absent.service"}
+	return platform.Adopt(spec), q
+}
+
+func TestStopCleanlyAsksTheAgentBeforeThePowerButton(t *testing.T) {
+	x := &recExec{current: "/nix/store/prev"}
+	cconn, sconn := net.Pipe()
+	go guestagent.Serve(context.Background(), sconn, x)
+	c := guestagent.NewClient(cconn)
+	t.Cleanup(func() { c.Close() })
+	g, q := newStopRig(t)
+
+	if err := stopCleanly(context.Background(), g, c, t.Logf); err != nil {
+		t.Fatalf("a guest whose agent answers must stop cleanly: %v", err)
+	}
+	if !x.ran("systemctl poweroff") {
+		t.Errorf("the guest OS was never asked to shut itself down: %q", x.all())
+	}
+	// The point of the ordering: ACPI is the fallback for an agent that is gone, so a working
+	// agent must mean the power button is never pressed.
+	if got := q.got(); len(got) != 0 {
+		t.Errorf("the agent route worked, so QMP must not have been touched; got %q", got)
+	}
+}
+
+func TestStopCleanlyFallsBackToThePowerButton(t *testing.T) {
+	// statusExec refuses every command, which is what a guest whose agent is present but broken
+	// looks like -- and near enough to one that is gone for this route's purpose.
+	cconn, sconn := net.Pipe()
+	go guestagent.Serve(context.Background(), sconn, &statusExec{})
+	c := guestagent.NewClient(cconn)
+	t.Cleanup(func() { c.Close() })
+	g, q := newStopRig(t)
+
+	if err := stopCleanly(context.Background(), g, c, t.Logf); err != nil {
+		t.Fatalf("a refused os.poweroff must fall through to ACPI, not fail: %v", err)
+	}
+	if got := q.got(); len(got) != 1 || got[0] != "system_powerdown" {
+		t.Errorf("want the power button pressed exactly once, got %q", got)
+	}
+}
+
 // A node that is NOT SERVING has nothing to hand over, so the [B.54] gate must let it through.
 // The gate's own doc says the refusal is for "this node is serving, a peer could take the work" —
 // but the predicate only ever asked about PEERS, never about this node's own role, so a Secondary

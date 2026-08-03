@@ -391,22 +391,50 @@ func (u *osUpgrade) resume(ctx context.Context) error {
 // rollback point exists is exactly what the fixed snapshot tag was for (snapshot.go): the same
 // question an agent that died mid-upgrade would have to ask.
 //
-// Stopping is forced, not clean: the disk is about to be reverted wholesale, so nothing the
-// running system might still write is worth waiting for.
+// STOPPING IS CLEAN FIRST, FORCED AS THE FALLBACK ([B.62]). It used to be forced outright, on
+// the reasoning that "the disk is about to be reverted wholesale, so nothing the running system
+// might still write is worth waiting for". That is true of the OS DISK and still is -- but it
+// was never an argument about the DATA disk, which the restore does not touch and which is
+// where DRBD keeps its metadata. A clean stop is what lets DRBD record MDF_HAVE_QUORUM +
+// prev_members on the way down, and that record is the difference between a node that comes
+// back quorate and one that does not ([V3.18]: a clean reboot of the survivor restores quorum,
+// a crash strands it). Forcing here made every rollback the stranding case by choice, in
+// exactly the degraded topology [B.54] steers the reboot method into.
+//
+// The fallback is not a formality. This leg is rare -- a switch has little reason to break the
+// node -- and rarity is precisely why the conditions cannot be assumed: the guest arriving here
+// has just failed a health gate, so it may well be the guest that will not answer os.poweroff
+// or an ACPI button either. When both routes decline, force. A node that may come back
+// non-quorate beats a rollback that hangs on a guest that is never going down.
 //
 // It says nothing to the workload on the way back, and does not need to. The restored disk
 // boots the generation it came from, and that boot raises the payload the way every boot does
 // -- through the promoter, which the shutdown discharged. What the data pins (the payload
 // image, the service manifest) an OS upgrade never touched.
 func (u *osUpgrade) restore(ctx context.Context, qspec platform.QEMUSpec, prev string, cause error) (bool, error) {
-	rb, cancel := context.WithTimeout(context.WithoutCancel(ctx), u.cfg.BringUpBudget+shutdownGrace)
+	// The budget is what it always was -- one shutdownGrace for the stop and the disk work,
+	// plus a bring-up -- widened by the two graces stopCleanly can spend trying its two routes
+	// before the forced stop it falls back to.
+	rb, cancel := context.WithTimeout(context.WithoutCancel(ctx), u.cfg.BringUpBudget+3*shutdownGrace)
 	defer cancel()
 	u.logf("os-upgrade: rolling back to %s (%v)", prev, cause)
 
 	errs := []error{cause}
 	if platform.Running(rb, qspec) {
-		if e := u.vm.Stop(); e != nil {
-			errs = append(errs, fmt.Errorf("rollback stop: %w", e))
+		// Both outcomes are logged, including the good one. Which stop a rollback used is
+		// invisible from outside otherwise -- the guest is gone either way -- and it is the
+		// single fact that decides whether the node comes back quorate, so it is also the only
+		// thing a test can assert about this leg (lab/scripts/os-rollback-demo.sh).
+		if e := stopCleanly(rb, u.vm, u.client, u.logf); e != nil {
+			// Carried in the returned error too, not just the log: a forced stop is what
+			// predicts a node returning without quorum, and the alternative to saying so here
+			// is learning it from the crash loop afterwards.
+			errs = append(errs, fmt.Errorf("rollback could not stop the guest cleanly, forcing (%w)", e))
+			if e := u.vm.Stop(); e != nil {
+				errs = append(errs, fmt.Errorf("rollback stop: %w", e))
+			}
+		} else {
+			u.logf("os-upgrade: rollback stopped the guest cleanly")
 		}
 	}
 	snapped, e := qspec.SnapshotExists(rb)
@@ -442,6 +470,12 @@ func (u *osUpgrade) restore(ctx context.Context, qspec platform.QEMUSpec, prev s
 // hold, and fall back to the ACPI power button for the case that route cannot cover -- the
 // agent itself being what died. Neither route's request means the machine stopped, so both
 // end in WaitStopped: the caller's next act is to touch a disk QEMU may still hold open.
+//
+// Both stops in this file go through here now ([B.62]) -- the reboot path's, which needs the
+// guest's bootloader rewrite to survive, and the rollback leg's, which needs DRBD to record
+// its quorum state. They differ in what they do when it fails: the reboot path abandons the
+// upgrade (a guest that will not go down keeps serving its old generation), the rollback leg
+// forces it (there is nothing left to preserve by waiting).
 func stopCleanly(ctx context.Context, g *platform.Guest, client *guestagent.Client, logf func(string, ...any)) error {
 	perr := client.PowerOff(ctx)
 	if perr == nil {
@@ -451,7 +485,7 @@ func stopCleanly(ctx context.Context, g *platform.Guest, client *guestagent.Clie
 			perr = err
 		}
 	}
-	logf("reboot-upgrade: guest agent did not stop the machine (%v); trying the power button", perr)
+	logf("os-upgrade: guest agent did not stop the machine (%v); trying the power button", perr)
 	if err := g.Shutdown(ctx, shutdownGrace); err != nil {
 		return errors.Join(perr, err)
 	}
