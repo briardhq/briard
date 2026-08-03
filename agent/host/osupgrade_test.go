@@ -394,3 +394,27 @@ func assertLeftTheWorkloadAlone(t *testing.T, x *recExec) {
 		}
 	}
 }
+
+// A node that is NOT SERVING has nothing to hand over, so the [B.54] gate must let it through.
+// The gate's own doc says the refusal is for "this node is serving, a peer could take the work" —
+// but the predicate only ever asked about PEERS, never about this node's own role, so a Secondary
+// (and even the diskless witness, which holds nothing at all) was declined too.
+//
+// That matters for the two ordinary update shapes: a single node, and — the common one — rolling
+// an HA pair by upgrading the SECONDARY first. Both are exactly where a reboot is safe: the peer
+// stays up, so the rebooting node comes back to two visible storage nodes and re-quorates ([B.60]).
+func TestRebootUpgradeProceedsWhenThisNodeIsNotServing(t *testing.T) {
+	// status-witness.json: this node is Secondary (a diskless witness), with a healthy anchor peer
+	// that "can take over" — the condition that used to decline the upgrade.
+	u := newTestUpgrade(t, "status-witness.json")
+
+	_, err := u.RebootUpgrade(context.Background(), "/nix/store/target")
+	if errors.Is(err, ErrHandoverRequired) {
+		t.Fatalf("a node that is not Primary hands nothing over; it must not be declined: %v", err)
+	}
+	// It still fails afterwards — statusExec answers nothing else — and that failure is the proof
+	// it got past the gate rather than being refused by it.
+	if err == nil {
+		t.Fatal("want the sequence to proceed (and then fail on the refusing guest), got success")
+	}
+}

@@ -223,7 +223,15 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 	if err != nil {
 		return true, fmt.Errorf("read cluster before reboot upgrade: %w", err)
 	}
-	if cl.PeerCanTakeOver() {
+	// BOTH halves, and the first one was missing until [B.63]: a handover only exists if this node
+	// is actually SERVING. The predicate asked only about peers, so a Secondary -- and even a
+	// diskless witness, which holds nothing whatsoever -- declined its own reboot because some
+	// anchor "could take over". That refused the two ordinary update shapes outright: a lone node,
+	// and the common HA one of rolling the pair by upgrading the SECONDARY first. Both are exactly
+	// where a reboot is safe, since the peer stays up and the returning node sees two storage
+	// nodes ([B.60]). The doc on ErrHandoverRequired always said "this node is serving"; only the
+	// code disagreed.
+	if cl.Primary && cl.PeerCanTakeOver() {
 		return true, fmt.Errorf("%w (peers: %s)", ErrHandoverRequired, describePeers(cl))
 	}
 
