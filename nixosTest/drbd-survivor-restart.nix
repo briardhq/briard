@@ -89,21 +89,35 @@ pkgs.testers.runNixOSTest {
     print(f">>> ACT 1 PASS: {survivor.name} promoted with the peer gone (quorum={quorum(survivor)})")
     print(survivor.succeed("drbdsetup status r0"))
 
-    ### ACT 2 — the survivor restarts while the peer is STILL absent.
-    # A real reboot: crash it (so nothing leaves gracefully) and boot it again. The backing disk
-    # and its DRBD metadata persist across this, which is the whole point — the node comes back
-    # to the same replica, and the only thing it has lost is RUNTIME quorum state.
+    def bring_drbd_back(m):
+        m.wait_for_unit("multi-user.target")
+        m.succeed("modprobe drbd")
+        # NOT create-md: the metadata must still be there. If this attaches, the replica survived.
+        m.succeed("systemctl start drbd@r0.target")
+        m.succeed("systemctl start drbd-reactor.service")
+
+    ### ACT 2a — a CLEAN reboot of the survivor, peer still absent.
+    # DRBD 9.2.7 added "Preserve tiebreaker quorum over a reboot of the last node", which works by
+    # recording MDF_HAVE_QUORUM + prev_members at shutdown and restoring it at attach. A clean
+    # shutdown can write that; this act is what says whether it does.
+    survivor.shutdown()
+    survivor.start()
+    bring_drbd_back(survivor)
+    survivor.wait_until_succeeds("drbdadm cstate r0 | grep -q Connected", timeout=60)
+    clean_ok = survivor.execute("timeout 90 sh -c 'until drbdadm role r0 | grep -q Primary; do sleep 2; done'")[0] == 0
+    print(f">>> ACT 2a (CLEAN reboot): regained quorum + promoted = {clean_ok} (quorum={quorum(survivor)})")
+    print(survivor.succeed("drbdsetup status r0"))
+    print(survivor.succeed("journalctl -k --no-pager | grep -iE 'quorum|nodes visible|Restored' | tail -5 || true"))
+
+    ### ACT 2b — a CRASH of the survivor (a power cut), peer still absent.
+    # Same node, same topology, one variable changed: nothing gets the chance to record anything.
     survivor.crash()
     survivor.start()
-    survivor.wait_for_unit("multi-user.target")
-    survivor.succeed("modprobe drbd")
-    # NOT create-md: the metadata must still be there. If this attaches, the replica survived.
-    survivor.succeed("systemctl start drbd@r0.target")
-    survivor.succeed("systemctl start drbd-reactor.service")
+    bring_drbd_back(survivor)
 
     # Give it a generous window: the witness has to reconnect and the promoter has to act.
     survivor.wait_until_succeeds("drbdadm cstate r0 | grep -q Connected", timeout=60)
-    print(f"### after restart: witness reconnected, quorum={quorum(survivor)}")
+    print(f"### ACT 2b (CRASH): witness reconnected, quorum={quorum(survivor)}")
     print(survivor.succeed("drbdsetup status r0"))
     print(survivor.succeed("journalctl -k --no-pager | grep -iE 'quorum|nodes visible|Restored' | tail -10 || true"))
 
@@ -112,6 +126,6 @@ pkgs.testers.runNixOSTest {
     # quorum (it is off, and the witness is here). If this fails, that is [B.60] in vanilla DRBD.
     survivor.wait_until_succeeds("drbdadm role r0 | grep -q Primary", timeout=120)
     survivor.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=60)
-    print(f">>> ACT 2 PASS: {survivor.name} regained quorum after a restart (quorum={quorum(survivor)})")
+    print(f">>> ACT 2b PASS: {survivor.name} regained quorum after a CRASH (quorum={quorum(survivor)})")
   '';
 }
