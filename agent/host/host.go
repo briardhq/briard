@@ -236,7 +236,6 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	guestCfg := guest.Config{
 		HealthURL:         cfg.HealthURL,
 		Resource:          cfg.Resource.Name, // what OSReady asks about this node ([B.68])
-		Diskless:          cfg.Diskless,      // …and whether it is SUPPOSED to have storage ([B.69])
 		ReactorSnippet:    cfg.ReactorSnippet,
 		SnapshotRetention: cfg.SnapshotRetention,
 		// The Manager's own step-by-step lines went NOWHERE until now: with no Logf, NewManager

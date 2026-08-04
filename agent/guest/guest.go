@@ -123,11 +123,6 @@ type Config struct {
 	// disk state from ([B.68]). Empty means the OS gate has no cluster to consult, which it
 	// treats as "nothing node-local to certify" rather than as a failure.
 	Resource string
-	// Diskless says this node is CONFIGURED as a witness rather than an anchor — the
-	// declared intent OSReady measures the observed disk against ([B.69]). It is deliberately
-	// config and not observation: "should this node have storage" is exactly the question the
-	// observed state cannot answer once the storage has gone missing.
-	Diskless bool
 	// HTTPClient probes HealthURL; nil defaults to a short-timeout client.
 	HTTPClient *http.Client
 	// gateInterval is how often Upgrade re-checks health while waiting for ready;
@@ -607,12 +602,25 @@ func (m *Manager) await(ctx context.Context, ready func(context.Context) bool) e
 	}
 }
 
-// OSReady answers "is this node healthy WITH RESPECT TO AN OS UPGRADE?" — three implications,
-// each asking the node about the job it actually holds right now ([B.68], [B.69]):
+// OSReady answers "is this node healthy WITH RESPECT TO AN OS UPGRADE?" — one precondition and
+// two implications, each asking the node about the job it actually holds ([B.68], [B.69]):
 //
-//	configured-anchor ⇒ Diskful      (my storage came back at all)
-//	diskful ∧ quorate ⇒ UpToDate     (…and it is a viable failover target)
+//	DRBD ANSWERS AT ALL              (the replication layer came back)
+//	diskful ∧ quorate ⇒ UpToDate     (…and I am a viable failover target)
 //	Primary           ⇒ /healthz     (…and if I am serving, I am serving)
+//
+// The precondition was always enforced — an unreadable cluster has never been a pass — but only
+// incidentally, as an error propagating out of a read the implications happened to need. It is
+// stated as a condition now because it is the one that catches the heaviest regression an OS
+// update can ship: a generation whose DRBD does not load at all ([B.69]). Nothing below can see
+// that, since both antecedents are read FROM DRBD — no module, no `drbdsetup`, no antecedent,
+// and a gate made only of implications would pass a node with no replication whatsoever.
+//
+// ~~configured-anchor ⇒ Diskful~~ was tried and REMOVED (owner's call, and it was right): the
+// realistic way to lose Diskful on a configured anchor is a device that fails to attach, i.e. a
+// DISK failure — a different failure mode from an upgrade regression, not repaired by reverting
+// the closure, so a rollback trigger it has no business being. What it was reaching for is the
+// precondition above, which catches the software case directly and cheaply.
 //
 // WHY IT IS NOT AwaitReady's QUESTION. The old OS gate probed HealthURL — the VIP — which a
 // SECONDARY does not own: its peer answers. So a Secondary health-gated its own upgrade against
@@ -638,29 +646,13 @@ func (m *Manager) OSReady(ctx context.Context) (bool, error) {
 		// answers. This is the standalone/test shape, not a field one.
 		return m.cfg.HealthURL != "" && m.probeReady(ctx), nil
 	}
+	// DRBD answers at all. A failure here is the module not loaded, `drbdsetup` gone, or the
+	// resource absent from its output — the shapes a generation that broke replication takes.
+	// Not-ready rather than an exception: the caller polls, so a transient is retried and only
+	// a persistent one spends the gate's budget and reverts.
 	cl, err := m.ctl.Cluster(ctx, m.cfg.Resource)
 	if err != nil {
 		return false, err
-	}
-	// An anchor must not come back SILENTLY DISKLESS ([B.69]). DRBD reports disk-state per
-	// volume; a device that fails to attach — incompatible metadata after a version bump, a
-	// backing device that moved — leaves the resource up and "Diskless". That node then looks
-	// entirely well: quorate, connected, reporting healthy, and (DRBD permits a diskless
-	// primary) able to serve by reading through its peers. What it no longer has is the user's
-	// data, or any ability to survive losing those peers.
-	//
-	// It is checked FIRST and unconditionally because the implication below cannot see it: with
-	// Diskful false that antecedent goes false, so the gate's own structure was hiding the
-	// failure that matters most. Our own captured fixture shows the state is reachable while
-	// fully quorate (status-witness.json: quorum true, disk-state Diskless) — which is exactly
-	// why an anchor that lost its disk is indistinguishable from a witness without the config.
-	//
-	// Boot transients do not trip it: attach passes through Attaching/Negotiating/Inconsistent,
-	// none of which is Diskless, and this gate polls to its deadline. A genuine DISK FAILURE
-	// does trip it, and that is an accepted false positive — reverting will not fix dead
-	// hardware, but reverting and alerting a human is the conservative answer.
-	if !m.cfg.Diskless && !cl.Diskful {
-		return false, nil
 	}
 	if cl.Diskful && cl.Quorate && !cl.UpToDate {
 		return false, nil
