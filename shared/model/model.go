@@ -26,6 +26,13 @@ type QuorumState struct {
 	Primary   bool `json:"primary"`   // is this node the DRBD primary?
 	Quorate   bool `json:"quorate"`   // does this node currently have quorum?
 	Connected int  `json:"connected"` // peers connected right now
+	// This node's OWN storage, in the same terms PeerState reports for everyone else
+	// ([B.68]). Their absence was load-bearing rather than an oversight: a node could say
+	// whether a PEER was a viable failover target but not whether IT was one — so the
+	// OS-upgrade gate had nothing node-local to ask a Secondary, and asked the VIP instead,
+	// which on a Secondary is answered by the peer. Same sample, same parse.
+	Diskful  bool `json:"diskful"`  // carries real storage — false for a diskless witness
+	UpToDate bool `json:"uptodate"` // every volume this node carries is UpToDate
 }
 
 // PeerState is one peer as *this* node sees it, read from the same

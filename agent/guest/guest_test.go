@@ -44,6 +44,8 @@ type fakeControl struct {
 	gcKeep                  int
 	ops                     []string // ordered log of maintenance/lifecycle ops (for sequencing)
 	paused, resumed         int
+	cluster                 model.Cluster // what OSReady reads about this node ([B.68])
+	clusterErr              error
 	activeHook              func(ctx context.Context) // B.13: inspect the ctx PayloadActive receives
 	health                  bool                      // PayloadHealth in-guest result (used when healthVerb is set)
 	healthVerb              bool                      // when false, PayloadHealth errors so probeReady falls back to the host-side GET (the default keeps HTTP-server-based tests exercising the fallback)
@@ -138,6 +140,12 @@ func (f *fakeControl) ReactorResume(context.Context, string) error {
 	f.resumed++
 	f.ops = append(f.ops, "resume")
 	return nil
+}
+
+// Cluster is what OSReady asks about this node ([B.68]). Every pre-existing test leaves
+// Config.Resource empty, so OSReady short-circuits and never reaches this.
+func (f *fakeControl) Cluster(context.Context, string) (model.Cluster, error) {
+	return f.cluster, f.clusterErr
 }
 
 var haSpec = model.ServiceSpec{Name: "home-assistant", Image: "ghcr.io/home-assistant:pinned", DataDir: "/data/ha"}
@@ -691,3 +699,89 @@ func TestHealthWithAServiceStillRequiresTheUnitActive(t *testing.T) {
 // the host test asserts instead is the harder version of the same thing, on a node whose units
 // all report INACTIVE: it commits, and it never asks about a unit at all ([B.59] deletion 5).
 // The Health-level halves above stay here, where the conjunct they guard lives.
+
+// ── OSReady: the OS-upgrade gate ([B.68]) ───────────────────────────────────────────────────
+//
+// The defect it fixes, measured live: the OS gate probed HealthURL — the VIP — which a SECONDARY
+// does not own. Its peer answers, so a Secondary health-gated its own upgrade against another
+// machine's front door and committed a broken generation. The table below is the whole predicate,
+// enumerated (AGENTS §10), and the Secondary rows are the ones that were wrong.
+func TestOSReadyAsksEachNodeAboutTheJobItHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cluster model.Cluster
+		doorOK  bool
+		want    bool
+	}{
+		// Primary ⇒ /healthz. This is the only case that may consult the front door.
+		{"primary serving", model.Cluster{QuorumState: model.QuorumState{Primary: true, Quorate: true, Diskful: true, UpToDate: true}}, true, true},
+		{"primary with a dead front door", model.Cluster{QuorumState: model.QuorumState{Primary: true, Quorate: true, Diskful: true, UpToDate: true}}, false, false},
+
+		// diskful ∧ quorate ⇒ UpToDate. A Secondary is judged on being a viable failover
+		// target, and NOT on the front door — the row that used to pass by asking the peer.
+		{"secondary uptodate, front door dead", model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true, UpToDate: true}}, false, true},
+		{"secondary NOT uptodate", model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true}}, true, false},
+
+		// The vacuous rows, and they are correct rather than tolerated: a node with no present
+		// obligation cannot fail one. Both are shapes that MUST stay upgradable.
+		{"diskless witness (never UpToDate by design)", model.Cluster{QuorumState: model.QuorumState{Quorate: true}}, false, true},
+		{"non-quorate anchor (may need the update to recover)", model.Cluster{QuorumState: model.QuorumState{Diskful: true}}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.doorOK {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			defer srv.Close()
+			f := &fakeControl{cluster: tc.cluster}
+			m := NewManager(f, Config{Resource: "r0", HealthURL: srv.URL})
+
+			got, err := m.OSReady(context.Background())
+			if err != nil {
+				t.Fatalf("OSReady: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("OSReady = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A Secondary must not consult the front door AT ALL — not merely reach the right verdict by
+// coincidence. That is the actual defect: the probe went to the VIP, which the peer answers, so
+// any front-door result read on a Secondary is a statement about a different machine.
+func TestOSReadySecondaryNeverProbesTheFrontDoor(t *testing.T) {
+	var probes int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		probes++
+		w.WriteHeader(http.StatusOK) // the PEER's front door, healthy — the trap
+	}))
+	defer srv.Close()
+	f := &fakeControl{cluster: model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true}}} // not UpToDate
+	m := NewManager(f, Config{Resource: "r0", HealthURL: srv.URL})
+
+	ok, err := m.OSReady(context.Background())
+	if err != nil {
+		t.Fatalf("OSReady: %v", err)
+	}
+	if ok {
+		t.Error("a Secondary that is not UpToDate is not a viable failover target; it must fail its gate")
+	}
+	if probes != 0 {
+		t.Errorf("the front door was probed %d times on a Secondary; it belongs to whoever holds the VIP", probes)
+	}
+}
+
+// An unreadable cluster is not a pass. Not knowing what this node is responsible for is not the
+// same as knowing it has no obligations — the same reasoning as the [B.54] reboot gate's.
+func TestOSReadyUnreadableClusterIsNotReady(t *testing.T) {
+	f := &fakeControl{clusterErr: errors.New("drbdsetup: boom")}
+	m := NewManager(f, Config{Resource: "r0", HealthURL: "http://unused.invalid/healthz"})
+
+	if ok, err := m.OSReady(context.Background()); err == nil || ok {
+		t.Errorf("OSReady = (%v, %v), want not-ready with an error", ok, err)
+	}
+}

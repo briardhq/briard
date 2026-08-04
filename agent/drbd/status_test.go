@@ -202,3 +202,38 @@ func TestPeerCounts(t *testing.T) {
 		t.Error("want error when status is empty")
 	}
 }
+
+// This node's OWN disk, read from the same sample as everyone else's ([B.68]). The gap it closes
+// is not cosmetic: without these fields a node could say whether a PEER was a viable failover
+// target but not whether IT was — so a Secondary's OS-upgrade gate had nothing node-local to ask
+// and probed the VIP, which its peer answers.
+//
+// The witness row is the one that makes the fold matter. A diskless node reports disk-state
+// "Diskless", so a `!= "UpToDate"` test alone would call it not-UpToDate AND leave Diskful true —
+// and `diskful ∧ quorate ⇒ UpToDate` would then fail every witness upgrade, undoing [B.63].
+func TestParseClusterReadsThisNodesOwnDisk(t *testing.T) {
+	for _, tc := range []struct {
+		fixture           string
+		diskful, uptodate bool
+	}{
+		{"status-primary.json", true, true},     // serving anchor, disk-state UpToDate
+		{"status-lone-anchor.json", true, true}, // sole anchor beside a witness
+		{"status-witness.json", false, false},   // diskless: never UpToDate, and that is correct
+		{"status-noquorum.json", true, true},    // peers gone, but this node's own disk is fine
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", tc.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cl, err := ParseCluster(raw, "r0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cl.Diskful != tc.diskful || cl.UpToDate != tc.uptodate {
+				t.Errorf("self = {diskful:%v uptodate:%v}, want {diskful:%v uptodate:%v}",
+					cl.Diskful, cl.UpToDate, tc.diskful, tc.uptodate)
+			}
+		})
+	}
+}

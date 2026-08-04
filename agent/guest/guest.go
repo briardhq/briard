@@ -110,6 +110,7 @@ type control interface {
 	WriteCert(ctx context.Context, cert, key string) error
 	ReactorPause(ctx context.Context, snippet string) error
 	ReactorResume(ctx context.Context, snippet string) error
+	Cluster(ctx context.Context, resource string) (model.Cluster, error)
 }
 
 var _ control = (*guestagent.Client)(nil)
@@ -118,6 +119,10 @@ var _ control = (*guestagent.Client)(nil)
 type Config struct {
 	// HealthURL is probed for readiness (the payload's /healthz, reached at its VIP).
 	HealthURL string
+	// Resource is the DRBD resource this node serves — what OSReady reads its own role and
+	// disk state from ([B.68]). Empty means the OS gate has no cluster to consult, which it
+	// treats as "nothing node-local to certify" rather than as a failure.
+	Resource string
 	// HTTPClient probes HealthURL; nil defaults to a short-timeout client.
 	HTTPClient *http.Client
 	// gateInterval is how often Upgrade re-checks health while waiting for ready;
@@ -564,11 +569,29 @@ func (m *Manager) ExitMaintenance(ctx context.Context) error {
 // never during one — so the channel handed to rollback is always live. The detached
 // poll is itself bounded (healthPollTimeout) so a wedged guest can't stall it.
 func (m *Manager) AwaitReady(ctx context.Context, spec model.ServiceSpec) error {
+	return m.await(ctx, func(c context.Context) bool {
+		h, err := m.Health(c, spec)
+		return err == nil && h.Ready
+	})
+}
+
+// AwaitOSReady is the gate an OS UPGRADE waits on ([B.68]). It is a different question from
+// AwaitReady's and must not be answered by it: see OSReady.
+func (m *Manager) AwaitOSReady(ctx context.Context) error {
+	return m.await(ctx, func(c context.Context) bool {
+		ok, err := m.OSReady(c)
+		return err == nil && ok
+	})
+}
+
+// await is the shared poll loop. Both gates use it so the B.13 detachment above is stated and
+// enforced once; the only thing that varies is the question being asked.
+func (m *Manager) await(ctx context.Context, ready func(context.Context) bool) error {
 	for {
 		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.cfg.healthPollTimeout)
-		h, err := m.Health(hctx, spec)
+		ok := ready(hctx)
 		cancel()
-		if err == nil && h.Ready {
+		if ok {
 			return nil
 		}
 		select {
@@ -577,6 +600,49 @@ func (m *Manager) AwaitReady(ctx context.Context, spec model.ServiceSpec) error 
 		case <-time.After(m.cfg.gateInterval):
 		}
 	}
+}
+
+// OSReady answers "is this node healthy WITH RESPECT TO AN OS UPGRADE?" — two implications,
+// each asking the node about the job it actually holds right now ([B.68]):
+//
+//	diskful ∧ quorate ⇒ UpToDate     (a storage node must be a viable failover target)
+//	Primary          ⇒ /healthz      (a serving node must be serving)
+//
+// WHY IT IS NOT AwaitReady's QUESTION. The old OS gate probed HealthURL — the VIP — which a
+// SECONDARY does not own: its peer answers. So a Secondary health-gated its own upgrade against
+// another machine's front door and committed a broken generation (measured; the front door is
+// `wantedBy`/`partOf` briard-vip, so the node still promotes and then serves nothing). The fix is
+// not a better probe, it is a node-local question: a Secondary's job is to be a viable failover
+// target, so that is what its gate measures.
+//
+// WHY IMPLICATIONS, AND WHY VACUITY IS CORRECT HERE. A node that is neither serving nor a viable
+// failover target has no PRESENT obligation it can fail, so it passes — deliberately. OS updates
+// must reach non-quorate nodes (the free tier, every pre-pairing node, and a degraded pair that
+// may need the update to RECOVER — gating on quorum would deadlock exactly the case that needs
+// fixing). What such a node cannot be certified for is deferred to when it takes the job, which
+// is the rolling procedure's to check (V3.17c2-iv): a Secondary's upgrade is not fully verified
+// until it has served, so a rolling HA upgrade must END with handover-and-verify.
+//
+// Quorum is deliberately NOT a rollback trigger, even differentially. Reverting does not restore
+// quorum — after a reboot the node is stranded on either generation ([V3.18]) — and a rollback is
+// itself a guest restart ([B.62]). A trigger should name something reverting repairs.
+func (m *Manager) OSReady(ctx context.Context) (bool, error) {
+	if m.cfg.Resource == "" {
+		// No cluster to consult: nothing node-local to certify, so the front door alone
+		// answers. This is the standalone/test shape, not a field one.
+		return m.cfg.HealthURL != "" && m.probeReady(ctx), nil
+	}
+	cl, err := m.ctl.Cluster(ctx, m.cfg.Resource)
+	if err != nil {
+		return false, err
+	}
+	if cl.Diskful && cl.Quorate && !cl.UpToDate {
+		return false, nil
+	}
+	if cl.Primary && !(m.cfg.HealthURL != "" && m.probeReady(ctx)) {
+		return false, nil
+	}
+	return true, nil
 }
 
 // readiness carries the pre-upgrade baseline from capture (before quiesce) to the

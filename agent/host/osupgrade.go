@@ -124,8 +124,9 @@ func (u *osUpgrade) channel() *guestagent.Client { return u.client }
 //
 // It takes no ServiceSpec, and that absence is the point ([B.59]). This path has nothing to
 // say to a workload: it does not stop one, start one, snapshot its data or restore it. The
-// gate it waits on asks the front door (AwaitReady with no spec), so a service that is down
-// for its own reasons no longer reverts an OS upgrade that was fine.
+// gate it waits on is the OS one (AwaitOSReady, [B.68]) — it asks this node about the job it
+// currently holds, so a service that is down for its own reasons no longer reverts an OS
+// upgrade that was fine, and a Secondary is no longer judged by a front door its peer answers.
 //
 // ONE THING IT COSTS, stated because it is a real change: the rollback leg goes through the
 // disk, so a switch-only upgrade that trips its gate now stops and relaunches the guest, where
@@ -173,7 +174,7 @@ func (u *osUpgrade) Upgrade(ctx context.Context, target string) (rolledBack bool
 	}
 	u.logf("switch-upgrade: switched to %s, health-gating", target)
 
-	if e := mgr.AwaitReady(ctx, model.ServiceSpec{}); e != nil {
+	if e := mgr.AwaitOSReady(ctx); e != nil {
 		return u.restore(ctx, qspec, prev, e)
 	}
 	if e := mgr.Assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
@@ -313,11 +314,13 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 	}
 	u.logf("reboot-upgrade: booted %s, health-gating", target)
 
-	// The empty spec IS the gate's question ([B.59] deletion 5), on both methods: ask the front
-	// door, which answers for the service through the proxy when there is one and for itself
-	// when there is not (B.57). A spec would AND in "the payload unit is active", which reverts
-	// a perfectly good OS upgrade whenever a service is down for reasons of its own.
-	if e := mgr.AwaitReady(ctx, model.ServiceSpec{}); e != nil {
+	// Not the service's question, on either method ([B.59] deletion 5): a spec would AND in "the
+	// payload unit is active", reverting a perfectly good OS upgrade whenever a service is down
+	// for reasons of its own. It is not the FRONT DOOR's question either, which is what [B.68]
+	// corrected — the front door lives at the VIP, and a node that comes back Secondary (as this
+	// one legitimately may, [B.54]) would be asking its peer. AwaitOSReady asks this node about
+	// the job it holds: serving ⇒ the door answers, storage ⇒ the replica is UpToDate.
+	if e := mgr.AwaitOSReady(ctx); e != nil {
 		return u.restore(ctx, qspec, prev, e)
 	}
 	if e := mgr.Assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)

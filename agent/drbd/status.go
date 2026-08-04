@@ -14,7 +14,8 @@ type statusResource struct {
 	Name    string `json:"name"`
 	Role    string `json:"role"`
 	Devices []struct {
-		Quorum bool `json:"quorum"`
+		Quorum    bool   `json:"quorum"`
+		DiskState string `json:"disk-state"`
 	} `json:"devices"`
 	Connections []struct {
 		PeerNodeID      int    `json:"peer-node-id"`
@@ -52,10 +53,21 @@ func ParseCluster(raw []byte, resource string) (model.Cluster, error) {
 		}
 		// Quorum is per-device; any volume without quorum means this node cannot
 		// write (on-no-quorum=io-error, §2) — treat the whole node as non-quorate.
+		// This node's own storage, folded exactly like the peer fold below and for the
+		// identical reason ([B.68]): a node with no devices at all must not come out
+		// diskful-and-UpToDate by vacuous truth.
 		quorate := len(r.Devices) > 0
+		diskful := len(r.Devices) > 0
+		uptodate := len(r.Devices) > 0
 		for _, d := range r.Devices {
 			if !d.Quorum {
 				quorate = false
+			}
+			if d.DiskState == "Diskless" {
+				diskful = false
+			}
+			if d.DiskState != "UpToDate" {
+				uptodate = false
 			}
 		}
 		connected := 0
@@ -92,6 +104,8 @@ func ParseCluster(raw []byte, resource string) (model.Cluster, error) {
 				Primary:   r.Role == "Primary",
 				Quorate:   quorate,
 				Connected: connected,
+				Diskful:   diskful,
+				UpToDate:  uptodate,
 			},
 			Peers: peers,
 		}, nil
