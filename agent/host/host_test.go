@@ -514,3 +514,25 @@ func TestSnapshot_HealthFallsBackToHostProbe(t *testing.T) {
 		t.Error("verb error + host probe 500 -> unhealthy")
 	}
 }
+
+// The OS-upgrade budget is now configurable (so the lab need not spend the production interval to
+// watch a rollback), and that is exactly why its DEFAULT has to be asserted. It is not a timeout
+// detail: AwaitOSReady polls until this context ends, so this number IS how long a broken update
+// leaves a node degraded before it reverts itself, and it is also the bound on staging — the one
+// step that goes to the network. A silent drift downward would false-roll-back slow-but-healthy
+// upgrades on a slow link; upward, it would leave a node degraded longer than anyone agreed to.
+func TestConfigFromEnv_UpgradeBudgetDefault(t *testing.T) {
+	t.Setenv("NODE_NAME", "n1")
+	t.Setenv("RESOURCE_NAME", "r0")
+
+	cfg := ConfigFromEnv()
+	if cfg.UpgradeBudget != 15*time.Minute {
+		t.Errorf("UpgradeBudget default = %v, want 15m — see Config.UpgradeBudget before changing this", cfg.UpgradeBudget)
+	}
+
+	// And it is overridable, which is the point of the change.
+	t.Setenv("UPGRADE_BUDGET", "90s")
+	if got := ConfigFromEnv().UpgradeBudget; got != 90*time.Second {
+		t.Errorf("UPGRADE_BUDGET=90s gave %v", got)
+	}
+}

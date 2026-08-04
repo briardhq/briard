@@ -132,6 +132,22 @@ type Config struct {
 	NotifyURL       string        // alert endpoint (ntfy topic URL, V1.3); "" -> log-only notifier
 	TelemetryPath   string        // where resource telemetry is written for the out-of-band soak collector (V2.1h); "" -> don't write
 	MetricsWindow   time.Duration // rollup bucket for the cloud aggregate pipeline (V2.1f); 0 -> 1h (production)
+	// UpgradeBudget bounds a whole-OS upgrade: stage, activate, health-gate, and — if the gate
+	// never passes — the wait before it reverts. It is therefore also THE NUMBER THAT DECIDES
+	// HOW LONG A BROKEN UPDATE LEAVES A NODE DEGRADED, which is why it is worth naming rather
+	// than burying (V3.17c2-iv will need to reason about exactly this interval).
+	//
+	// Configurable so the lab does not have to spend the production interval to observe a
+	// rollback: os-rollback-demo.sh has three gated acts, and at the default that is ~48 minutes
+	// of an hour-long run spent watching a countdown. The production default is unchanged and
+	// pinned by a test — see TestUpgradeBudgetDefault for why a default, once configurable, needs
+	// asserting rather than assuming.
+	//
+	// ⚠️ It also bounds STAGING, the one step that goes to the network. That is the reason the
+	// default is generous and must stay so: a slow link fetching tens of MB has to fit inside it.
+	// And a value below boot-plus-settle makes a gate expire before the node is even up, which
+	// turns a broken-generation test into a timeout test that passes for the wrong reason.
+	UpgradeBudget time.Duration
 
 	// Payload upgrade (V1.2): what an `upgrade` directive acts on. Service names the
 	// payload + its data subvolume; ReactorSnippet enables promoter-coordinated quiesce
@@ -690,7 +706,7 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, 
 		}
 		return cfg.applyPair(ctx, m, platformWitness{}, d, logf)
 	}
-	return applyDirective(ctx, d, up, cfg.Service, img, n, cr, su, logf)
+	return applyDirective(ctx, d, up, cfg.Service, img, n, cr, su, logf, cfg.UpgradeBudget)
 }
 
 // overlayStatus reads the overlay's health for the status snapshot. Nil when no

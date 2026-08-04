@@ -115,7 +115,7 @@ type selfUpdater interface {
 // health-gate reverted), or failed (couldn't apply / no clean revert). The caller reports it
 // back so the cloud moves the intent terminal -- the durable answer a post-outage reconcile
 // polls. Re-delivery of an already-applied directive is an idempotent no-op that re-reports done.
-func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, n notify.Notifier, cr *certRequester, su selfUpdater, logf func(string, ...any)) api.DirectiveOutcome {
+func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec model.ServiceSpec, current string, n notify.Notifier, cr *certRequester, su selfUpdater, logf func(string, ...any), upgradeBudget time.Duration) api.DirectiveOutcome {
 	done := api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone}
 	failed := func(detail string) api.DirectiveOutcome {
 		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: detail}
@@ -160,7 +160,12 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		// The whole-OS switch is heavier than a payload re-pin (activation, service
 		// restarts), so give it a longer bound. The same bound covers staging, which is
 		// the one part that goes to the network (tens of MB, V3.17a).
-		uctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		//
+		// It is ALSO the wait a node spends degraded when the gate never passes, because
+		// AwaitOSReady polls until this context ends — so the number is a product property
+		// rather than a timeout detail. Config.UpgradeBudget carries that reasoning and the
+		// bounds on lowering it.
+		uctx, cancel := context.WithTimeout(ctx, upgradeBudget)
 		defer cancel()
 		// Pull the closure in first (V3.17b). This is deliberately OUTSIDE the upgrade:
 		// a stage failure means the bytes never arrived, so nothing was quiesced,

@@ -128,6 +128,7 @@ func ConfigFromEnv() Config {
 		HealthURL:       disklessOr(role, "", env("HEALTH_URL", "http://192.168.1.100/healthz")),
 		StatusEvery:     durEnv("STATUS_EVERY", 10*time.Second),
 		BringUpBudget:   durEnv("BRINGUP_BUDGET", 5*time.Minute),
+		UpgradeBudget:   durEnv("UPGRADE_BUDGET", 15*time.Minute),                   // the OS-upgrade bound, incl. the degraded wait before a revert
 		ControllerURL:   os.Getenv("CONTROLLER_URL"),                                // "" -> standalone, no north-bound report
 		ControllerToken: os.Getenv("CONTROLLER_TOKEN"),                              // bearer on seam calls (V2.0g); "" -> no auth
 		AssignmentCache: env("ASSIGNMENT_CACHE", "/var/lib/briard/assignment.json"), // V2.0f cold-boot cache
