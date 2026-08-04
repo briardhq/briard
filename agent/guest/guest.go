@@ -356,6 +356,14 @@ func (m *Manager) ActivationMethod(ctx context.Context, target string) (Activati
 		return "", nil, fmt.Errorf("read target components %s: %w", target, err)
 	}
 	method, reasons := ActivationFor(booted, want)
+	if method != ActivateSwitch {
+		// Say what the verdict was READ FROM, not merely which field disagreed. A reboot is a
+		// failover on a serving node, so "why did this node reboot?" has to stay answerable from
+		// the log afterwards, and a reason NAME cannot distinguish a genuine kernel bump from a
+		// misread. [B.65] is exactly that case: this decision was seen flipping to reboot for a
+		// pair whose closures have byte-identical kernel-params.
+		m.cfg.Logf("activation: reboot forced by %v; booted %+v; target %+v", reasons, booted, want)
+	}
 	return method, reasons, nil
 }
 
