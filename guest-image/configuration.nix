@@ -181,7 +181,29 @@ in
     environment.etc."drbd-reactor.toml".text = ''
       snippets = "/etc/drbd-reactor.d"
     '';
-    systemd.tmpfiles.rules = [ "d /etc/drbd-reactor.d 0755 root root -" ];
+    systemd.tmpfiles.rules = [
+      "d /etc/drbd-reactor.d 0755 root root -"
+      # NIX'S CACHE DIR NEVER SURVIVES A BOOT ([B.67]). A crash-consistent guest disk can hand
+      # nix a torn `binary-cache-v7.sqlite` -- its narinfo lookup cache, opened `synchronous = off`
+      # precisely because it is disposable, which is exactly what removes SQLite's write-ordering
+      # guarantees. Nix does not self-heal it: it warns, drops the substituter, and reports
+      # "there is no substituter that can build it" -- so a corrupt LOCAL file presents as a
+      # DELIVERY failure and the node silently cannot take another update. Upstream has no fix
+      # (NixOS/nix#8647 open, nixpkgs#3958 older still); the canonical remedy is to delete it.
+      #
+      # We produce crash-consistent disks deliberately (the switch path's live snapshot, V3.17c2-v)
+      # and the field produces them anyway (a power cut), so this must not be tied to the rollback
+      # leg. Clearing at boot covers every producer, and the whole directory rather than the one
+      # file we happened to catch: XDG defines it as non-essential data deletable at any time, and
+      # the sibling caches tear for the identical reason.
+      #
+      # `R!` is boot-ONLY on purpose: a mid-life `switch-to-configuration` restarts
+      # systemd-tmpfiles-resetup, and a rule that fired there could wipe the cache underneath a
+      # running stage. Costs nothing measurable -- the cache is consulted only by `os.stage`, and
+      # cannot help an update anyway (it is keyed per store path, and a new release's paths have
+      # never been queried).
+      "R! /root/.cache/nix - - - - -"
+    ];
 
     systemd.services.drbd-reactor = {
       description = "drbd-reactor — DRBD failover orchestrator";
