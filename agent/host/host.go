@@ -237,11 +237,23 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		HealthURL:         cfg.HealthURL,
 		ReactorSnippet:    cfg.ReactorSnippet,
 		SnapshotRetention: cfg.SnapshotRetention,
+		// The Manager's own step-by-step lines went NOWHERE until now: with no Logf, NewManager
+		// installs a no-op, so every "enter maintenance / quiesce / pin image / health-gate
+		// tripped" line has been discarded in the field since V1.2 while looking, in the source,
+		// like observability. Found while instrumenting the activation verdict ([B.65]) and
+		// wondering why the new line never appeared. ([B.66])
+		Logf: logf,
 	}
-	var mgr *osUpgrade
-	if cfg.Service.Name != "" {
-		mgr = newOSUpgrade(cfg, g, client, guestCfg, logf)
-	}
+	// EVERY node with a guest gets this, not only one running a service ([B.66]). The condition
+	// here used to be `cfg.Service.Name != ""`, which contradicted the comment directly above it
+	// and left `up == nil` on a zero-service node — so applyDirective refused every OS upgrade
+	// with "no target/upgrader on this node". That is the same defect [B.57] fixed one layer up:
+	// it corrected the GUARD that read the service spec, but the upgrader's CONSTRUCTION was
+	// gated on the service too, so the shipped state [V3.15] made normal — and the free tier
+	// [V3.7] is about to publish — still could not take an OS update. A system closure is a
+	// property of the NODE; what happens to run on top of it cannot decide whether the node can
+	// be updated. Payload directives stay correctly refused: their own guard still reads spec.Name.
+	mgr := newOSUpgrade(cfg, g, client, guestCfg, logf)
 	// Redundancy alerting (V1.3): a data node warns when it loses a replica connection
 	// while still serving. Ntfy if a topic URL is configured, else a log-only notifier
 	// (the standalone fallback). A witness / single-node cluster has no redundancy signal.
