@@ -291,8 +291,19 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// A warm guest just re-attaches and observe resumes; a guest that stays unreachable
 	// keeps us retrying (escalating to a VM reboot is B.22b). A cancelled ctx is a clean
 	// shutdown.
+	//
+	// TERMINAL OUTCOMES LIVE HERE, NOT IN observe, and [B.65] is why. observe returns on a dead
+	// channel, so anything held in its frame goes with it — and an OS upgrade ALWAYS bounces the
+	// channel, since both of its methods restart the guest. So the directive whose outcome most
+	// needed reporting was the one guaranteed to lose it: the next observe reported no outcomes,
+	// the controller still saw the directive in flight, and re-delivered it. The observed-state
+	// backstop (V2.3b) cannot cover the gap either — it closes a directive when the reported
+	// system MATCHES the target, which is precisely what a rolled-back upgrade does not do. Both
+	// closure mechanisms failing on the same case is what made this a deterministic loop on a
+	// broken release rather than an occasional retry.
+	var pendingOutcomes []api.DirectiveOutcome
 	for {
-		err := cfg.observe(ctx, client, mgr, alerter, n, rep, agg, assignment.Tenant, local, logf)
+		err := cfg.observe(ctx, client, mgr, alerter, n, rep, agg, assignment.Tenant, local, &pendingOutcomes, logf)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -538,12 +549,13 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 // observe reads the node's status on a fixed cadence until ctx is cancelled or the control
 // channel drops. A cancelled ctx is a clean shutdown (nil); a dropped channel returns
 // ErrChannelDown so Run reconnects (B.22a).
-func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, agg *metricsAggregator, tenant string, local <-chan localRequest, logf func(string, ...any)) error {
+// pending is OWNED BY Run, not by this call: an outcome collected here must survive the channel
+// re-dial that an OS upgrade always causes, and a local would not ([B.65]).
+func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, agg *metricsAggregator, tenant string, local <-chan localRequest, pending *[]api.DirectiveOutcome, logf func(string, ...any)) error {
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
-	cr := &certRequester{}                     // V2.2b: node-side CSR handshake state, lives for the observe loop
-	su := cfg.newSelfUpdater(logf)             // V3.4c: signed host-agent self-update; nil when no keyring provisioned
-	var pendingOutcomes []api.DirectiveOutcome // V2.3: terminal outcomes to report on the next cycle
+	cr := &certRequester{}         // V2.2b: node-side CSR handshake state, lives for the observe loop
+	su := cfg.newSelfUpdater(logf) // V3.4c: signed host-agent self-update; nil when no keyring provisioned
 	for {
 		// The served image + running system are read from the guest each cycle (the
 		// replicated pin / current-system), so they're correct even on a survivor that
@@ -594,7 +606,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			csr := cr.pendingCSR // V2.2b: ride a queued CSR up (nil on every ordinary report)
-			directives, err := rep.Report(rctx, api.ReportRequest{Status: st, CSR: csr, Outcomes: pendingOutcomes})
+			directives, err := rep.Report(rctx, api.ReportRequest{Status: st, CSR: csr, Outcomes: *pending})
 			cancel()
 			if err != nil {
 				logf("report to controller failed: %v", err) // transient: keep observing (outcomes retry)
@@ -602,18 +614,18 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				if csr != nil {
 					cr.pendingCSR = nil // uploaded; keep the key stashed until the cert returns
 				}
-				pendingOutcomes = nil // V2.3: acked -- collect this cycle's fresh outcomes below
+				*pending = nil // V2.3: acked -- collect this cycle's fresh outcomes below
 				for _, d := range directives {
 					o := cfg.dispatch(ctx, d, r, up, img, n, cr, su, logf)
 					if o.ID != "" {
-						pendingOutcomes = append(pendingOutcomes, o)
+						*pending = append(*pending, o)
 					}
 				}
 				// V3.4c: once a staged agent-update's outcome has drained (this report acked the
 				// prior cycle's outcomes and none are pending), restart the unit so the V3.4b
 				// pivot trials the new binary. Deferring past the outcome ack keeps announce-
 				// before-act intact; the restart is detached, so the guest is undisturbed (V3.4a).
-				if su != nil && su.Armed() && len(pendingOutcomes) == 0 {
+				if su != nil && su.Armed() && len(*pending) == 0 {
 					logf("agent-update: armed and acked -- restarting to trial the staged binary")
 					if err := su.Restart(ctx); err != nil {
 						logf("agent-update: restart request failed (will retry next cycle): %v", err)

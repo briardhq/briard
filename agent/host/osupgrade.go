@@ -487,6 +487,23 @@ func stopCleanly(ctx context.Context, g *platform.Guest, client *guestagent.Clie
 	}
 	logf("os-upgrade: guest agent did not stop the machine (%v); trying the power button", perr)
 	if err := g.Shutdown(ctx, shutdownGrace); err != nil {
+		// A FAILED REQUEST IS NOT A FAILED SHUTDOWN, and reading it as one is what defeated
+		// [B.62] on its first instrumented run: os.poweroff is `systemctl poweroff --no-block`
+		// exactly so the reply is written before systemd tears the machine down -- a race the
+		// guest can lose. A lost reply then looks identical to a dead agent (both are EOF), so
+		// this escalated to a power button that had nothing left to press: the monitor socket
+		// was already gone (`dial ...: no such file or directory`), that error joined the first,
+		// and the caller force-killed a guest that had ALREADY stopped cleanly -- manufacturing
+		// the very [V3.18] act-2b restart the clean stop exists to avoid.
+		//
+		// Both routes' errors are therefore evidence about a REQUEST, never about the machine.
+		// Only one question settles it, and it is free to ask: is the VM still there? A zero
+		// grace makes this a probe rather than another wait -- WaitStopped answers immediately
+		// when the unit is already gone.
+		if g.WaitStopped(ctx, 0) == nil {
+			logf("os-upgrade: the guest was already down — the request landed, its reply did not")
+			return nil
+		}
 		return errors.Join(perr, err)
 	}
 	return nil

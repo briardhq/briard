@@ -436,6 +436,28 @@ func TestStopCleanlyAsksTheAgentBeforeThePowerButton(t *testing.T) {
 	}
 }
 
+// The case that defeated [B.62] live: `os.poweroff` is `--no-block` so its reply can lose the race
+// with systemd tearing the machine down, and the host then sees EOF — indistinguishable from a dead
+// agent. Escalating found no monitor socket either (the guest was already gone), the two errors
+// joined, and the caller force-killed a guest that had ALREADY stopped cleanly. Both errors are
+// about a REQUEST; only "is the VM still there?" is about the machine.
+func TestStopCleanlyTreatsAnAlreadyStoppedGuestAsClean(t *testing.T) {
+	// A guest that answers nothing and whose monitor socket does not exist — i.e. one that is
+	// gone. Its unit is inactive, which is the only fact that actually settles it.
+	cconn, sconn := net.Pipe()
+	go guestagent.Serve(context.Background(), sconn, &statusExec{})
+	c := guestagent.NewClient(cconn)
+	t.Cleanup(func() { c.Close() })
+	g := platform.Adopt(platform.QEMUSpec{
+		QMPSock: filepath.Join(t.TempDir(), "absent.sock"), // never listened on
+		Unit:    "briard-test-absent.service",
+	})
+
+	if err := stopCleanly(context.Background(), g, c, t.Logf); err != nil {
+		t.Fatalf("a guest that is already down has stopped cleanly; got %v", err)
+	}
+}
+
 func TestStopCleanlyFallsBackToThePowerButton(t *testing.T) {
 	// statusExec refuses every command, which is what a guest whose agent is present but broken
 	// looks like -- and near enough to one that is gone for this route's purpose.
