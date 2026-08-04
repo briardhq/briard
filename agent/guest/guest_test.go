@@ -708,24 +708,32 @@ func TestHealthWithAServiceStillRequiresTheUnitActive(t *testing.T) {
 // enumerated (AGENTS §10), and the Secondary rows are the ones that were wrong.
 func TestOSReadyAsksEachNodeAboutTheJobItHolds(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		cluster model.Cluster
-		doorOK  bool
-		want    bool
+		name     string
+		cluster  model.Cluster
+		diskless bool // how the node is CONFIGURED ([B.69]), not what DRBD reports
+		doorOK   bool
+		want     bool
 	}{
 		// Primary ⇒ /healthz. This is the only case that may consult the front door.
-		{"primary serving", model.Cluster{QuorumState: model.QuorumState{Primary: true, Quorate: true, Diskful: true, UpToDate: true}}, true, true},
-		{"primary with a dead front door", model.Cluster{QuorumState: model.QuorumState{Primary: true, Quorate: true, Diskful: true, UpToDate: true}}, false, false},
+		{"primary serving", model.Cluster{QuorumState: model.QuorumState{Primary: true, Quorate: true, Diskful: true, UpToDate: true}}, false, true, true},
+		{"primary with a dead front door", model.Cluster{QuorumState: model.QuorumState{Primary: true, Quorate: true, Diskful: true, UpToDate: true}}, false, false, false},
 
 		// diskful ∧ quorate ⇒ UpToDate. A Secondary is judged on being a viable failover
 		// target, and NOT on the front door — the row that used to pass by asking the peer.
-		{"secondary uptodate, front door dead", model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true, UpToDate: true}}, false, true},
-		{"secondary NOT uptodate", model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true}}, true, false},
+		{"secondary uptodate, front door dead", model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true, UpToDate: true}}, false, false, true},
+		{"secondary NOT uptodate", model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true}}, false, true, false},
+
+		// configured-anchor ⇒ Diskful ([B.69]). THE SAME OBSERVED STATE, read against two
+		// different declared intents — which is the whole reason the antecedent is config and
+		// not observation. Quorate and Diskless is a healthy WITNESS and a gutted ANCHOR, and
+		// nothing in DRBD's report distinguishes them.
+		{"diskless witness (never UpToDate by design)", model.Cluster{QuorumState: model.QuorumState{Quorate: true}}, true, false, true},
+		{"anchor that came back SILENTLY DISKLESS", model.Cluster{QuorumState: model.QuorumState{Quorate: true}}, false, true, false},
 
 		// The vacuous rows, and they are correct rather than tolerated: a node with no present
-		// obligation cannot fail one. Both are shapes that MUST stay upgradable.
-		{"diskless witness (never UpToDate by design)", model.Cluster{QuorumState: model.QuorumState{Quorate: true}}, false, true},
-		{"non-quorate anchor (may need the update to recover)", model.Cluster{QuorumState: model.QuorumState{Diskful: true}}, false, true},
+		// obligation cannot fail one. This shape MUST stay upgradable — a degraded node may need
+		// the update to recover, so gating on quorum would deadlock the case that needs fixing.
+		{"non-quorate anchor (may need the update to recover)", model.Cluster{QuorumState: model.QuorumState{Diskful: true}}, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -737,7 +745,7 @@ func TestOSReadyAsksEachNodeAboutTheJobItHolds(t *testing.T) {
 			}))
 			defer srv.Close()
 			f := &fakeControl{cluster: tc.cluster}
-			m := NewManager(f, Config{Resource: "r0", HealthURL: srv.URL})
+			m := NewManager(f, Config{Resource: "r0", HealthURL: srv.URL, Diskless: tc.diskless})
 
 			got, err := m.OSReady(context.Background())
 			if err != nil {
@@ -761,7 +769,7 @@ func TestOSReadySecondaryNeverProbesTheFrontDoor(t *testing.T) {
 	}))
 	defer srv.Close()
 	f := &fakeControl{cluster: model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true}}} // not UpToDate
-	m := NewManager(f, Config{Resource: "r0", HealthURL: srv.URL})
+	m := NewManager(f, Config{Resource: "r0", HealthURL: srv.URL})                                          // a configured ANCHOR
 
 	ok, err := m.OSReady(context.Background())
 	if err != nil {

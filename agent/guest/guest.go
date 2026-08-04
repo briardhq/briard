@@ -123,6 +123,11 @@ type Config struct {
 	// disk state from ([B.68]). Empty means the OS gate has no cluster to consult, which it
 	// treats as "nothing node-local to certify" rather than as a failure.
 	Resource string
+	// Diskless says this node is CONFIGURED as a witness rather than an anchor — the
+	// declared intent OSReady measures the observed disk against ([B.69]). It is deliberately
+	// config and not observation: "should this node have storage" is exactly the question the
+	// observed state cannot answer once the storage has gone missing.
+	Diskless bool
 	// HTTPClient probes HealthURL; nil defaults to a short-timeout client.
 	HTTPClient *http.Client
 	// gateInterval is how often Upgrade re-checks health while waiting for ready;
@@ -602,11 +607,12 @@ func (m *Manager) await(ctx context.Context, ready func(context.Context) bool) e
 	}
 }
 
-// OSReady answers "is this node healthy WITH RESPECT TO AN OS UPGRADE?" — two implications,
-// each asking the node about the job it actually holds right now ([B.68]):
+// OSReady answers "is this node healthy WITH RESPECT TO AN OS UPGRADE?" — three implications,
+// each asking the node about the job it actually holds right now ([B.68], [B.69]):
 //
-//	diskful ∧ quorate ⇒ UpToDate     (a storage node must be a viable failover target)
-//	Primary          ⇒ /healthz      (a serving node must be serving)
+//	configured-anchor ⇒ Diskful      (my storage came back at all)
+//	diskful ∧ quorate ⇒ UpToDate     (…and it is a viable failover target)
+//	Primary           ⇒ /healthz     (…and if I am serving, I am serving)
 //
 // WHY IT IS NOT AwaitReady's QUESTION. The old OS gate probed HealthURL — the VIP — which a
 // SECONDARY does not own: its peer answers. So a Secondary health-gated its own upgrade against
@@ -635,6 +641,26 @@ func (m *Manager) OSReady(ctx context.Context) (bool, error) {
 	cl, err := m.ctl.Cluster(ctx, m.cfg.Resource)
 	if err != nil {
 		return false, err
+	}
+	// An anchor must not come back SILENTLY DISKLESS ([B.69]). DRBD reports disk-state per
+	// volume; a device that fails to attach — incompatible metadata after a version bump, a
+	// backing device that moved — leaves the resource up and "Diskless". That node then looks
+	// entirely well: quorate, connected, reporting healthy, and (DRBD permits a diskless
+	// primary) able to serve by reading through its peers. What it no longer has is the user's
+	// data, or any ability to survive losing those peers.
+	//
+	// It is checked FIRST and unconditionally because the implication below cannot see it: with
+	// Diskful false that antecedent goes false, so the gate's own structure was hiding the
+	// failure that matters most. Our own captured fixture shows the state is reachable while
+	// fully quorate (status-witness.json: quorum true, disk-state Diskless) — which is exactly
+	// why an anchor that lost its disk is indistinguishable from a witness without the config.
+	//
+	// Boot transients do not trip it: attach passes through Attaching/Negotiating/Inconsistent,
+	// none of which is Diskless, and this gate polls to its deadline. A genuine DISK FAILURE
+	// does trip it, and that is an accepted false positive — reverting will not fix dead
+	// hardware, but reverting and alerting a human is the conservative answer.
+	if !m.cfg.Diskless && !cl.Diskful {
+		return false, nil
 	}
 	if cl.Diskful && cl.Quorate && !cl.UpToDate {
 		return false, nil
