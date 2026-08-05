@@ -233,6 +233,7 @@ in
       drbd-replicate = import ./drbd-replicate.nix { inherit pkgs guestModule; };
       drbd-promote = import ./drbd-promote.nix { inherit pkgs guestModule; };
       drbd-failover = import ./drbd-failover.nix { inherit pkgs guestModule; };
+      reactor-evict = import ./reactor-evict.nix { inherit pkgs guestModule; }; # V3.17c2-iv-6: a PLANNED handover
       drbd-fence = import ./drbd-fence.nix { inherit pkgs guestModule; };
       drbd-witness = import ./drbd-witness.nix { inherit pkgs guestModule; };
       drbd-witness-loss = import ./drbd-witness-loss.nix { inherit pkgs guestModule; };
