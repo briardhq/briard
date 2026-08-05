@@ -25,11 +25,17 @@
 # Launch 3 is what a `grub-reboot`-style arming could not satisfy without also having
 # written into the guest's own grubenv — i.e. into any snapshot taken around the upgrade.
 #
-# (boot-select) The guest here is the fixture disk only because it is the one that already bakes a second
-# bootable generation (`.v1System`); the delta between them is a single /etc file, so both
-# entries boot the identical kernel and the ONLY thing that can distinguish them is which
-# menu entry grub chose. No binary cache is involved — delivery is V3.17(b)'s proof, not
-# this one.
+# The guest here is the SHIPPED disk plus a second baked generation, and nothing else: the delta
+# between them is a single /etc file, so both entries boot the identical kernel and the ONLY
+# thing that can distinguish them is which menu entry grub chose. No binary cache is involved —
+# delivery is V3.17(b)'s proof, not this one.
+#
+# It needs no payload, and V3.17(e4) is when that stopped being a detail. This used to ride the
+# fixture disk purely because that was the one image already baking a `.v1System`, which quietly
+# made a boot-selector proof depend on a workload; `BOOT_SELECT=1` returns before bring-up ever
+# runs and the guest is given no NICs at all, so the payload was never once observed here. Its
+# own disk variant costs the nightly nothing (this rides `debug`), and it is what freed the
+# fixture disk to be deleted.
 #
 # Heavy (nested VM), so it rides the `integration` tag; `nix flake check` skips it. Run:
 #   nix build .#tests.boot-select -L

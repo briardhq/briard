@@ -1,90 +1,161 @@
-# B.30 — the maintenance-mode CONTRACT suite. "stop drbd-reactor == maintenance mode"
-# (M3.4) is an abuse that rides on properties nothing enforced; B.28 was a violation of
-# them caught only incidentally, through a flaky managed-upgrade. This asserts the contract
-# DIRECTLY, so the next violation fails a named gate instead of hiding.
+# B.30 — the maintenance-mode CONTRACT suite. "stop drbd-reactor == maintenance mode" (M3.4) is
+# an abuse that rides on properties nothing enforced; B.28 was a violation of them caught only
+# incidentally, through a flaky managed-upgrade. This asserts the contract DIRECTLY, so the next
+# violation fails a named gate instead of hiding.
 #
-# It boots the real guest under nested QEMU, brings up + promotes r0 (M5.3b), then the driver
-# (PAUSE_ONLY) drives one pause → poke → resume lifecycle, printing a marker per contract
-# point (see runMaintenanceContract). We assert the full progression here, plus the external
-# half the driver can't fully see: /healthz serving and the tick counter's continuity across
-# the payload restart (the data mount was never torn down). Contract #1 (pause is prompt, no
-# promote-vs-stop deadlock) is guarded separately by the deterministic reactor-pause-deadlock
-# test; here REACTOR_PAUSE_MS is just the lifecycle's entry.
+# One node promotes r0, then the script drives one pause → poke → resume lifecycle and checks
+# each contract point in turn:
 #
-# Heavy (nested VM), so it rides the `integration` tag with the other agent-in-the-loop
-# tests. Run: nix build .#tests.maintenance-contract -L  (or the tag: nix build .#integration)
-{ pkgs, guestDisk, driver, netWrap }:
+#   #1 the pause completes promptly            — no promote-vs-stop deadlock. The DURATION is
+#                                                gated by reactor-pause-deadlock; here the pause
+#                                                is just the lifecycle's entry.
+#   #2 the pause is NON-DESTRUCTIVE            — still Primary+quorate, and the payload is the
+#                                                SAME process (active-since unchanged: a pause is
+#                                                not a restart).
+#   #3 the paused promoter is INERT            — stop the payload deliberately, give a (buggy)
+#                                                promoter a settle window to wrongly react, and
+#                                                prove it does not: no demote, no failover. Then
+#                                                restart the payload and prove the MOUNT SURVIVED,
+#                                                via tick continuity.
+#   #4 the resume is CLEAN                     — the daemon re-ADOPTS the already-Primary,
+#                                                already-running payload: no demote, no bounce.
+#
+# HERMETIC SINCE V3.17(e4). It used to boot a nested guest under QEMU and drive the lifecycle
+# through the agent's reactor.*/payload.* verbs over virtio-serial (the driver's PAUSE_ONLY hook).
+# Every check above is a read of DRBD or systemd state INSIDE the node, so none of it needed a
+# host on the far side of a channel; moving it onto lib.nix is what lets the fixture guest disk
+# be deleted, which is (e4)'s point. What it costs is stated at the pause below.
+{ pkgs, guestModule }:
+
+let
+  h = import ./lib.nix { inherit pkgs guestModule; };
+  # A single node: the contract is about one node's promoter being paused, so a peer would add a
+  # failover path the test then has to rule out rather than a property worth proving.
+  node = h.mkNode {
+    resource = h.mkResource [ { name = "node1"; id = 0; } ];
+  };
+  payloadUnit = "podman-briard-payload.service";
+  # Mirrors `reactorBeforeOverride` in agent/guestagent/guestagent.go — see the pause below.
+  beforeOverride = "/run/systemd/system/drbd-services@r0.target.d/reactor-50-before.conf";
+in
 pkgs.testers.runNixOSTest {
   name = "maintenance-contract";
-  skipTypeCheck = true;
-
-  nodes.host =
-    { ... }:
-    {
-      virtualisation.memorySize = 4096;
-      virtualisation.cores = 4;
-      virtualisation.diskSize = 12288;
-      virtualisation.vlans = [ ];
-      virtualisation.qemu.options = [ "-cpu" "host" ]; # expose vmx -> nested KVM in L1
-      environment.systemPackages = [ pkgs.qemu driver pkgs.iproute2 pkgs.curl ];
-    };
+  nodes.node1 = node;
 
   testScript = ''
-    host.wait_for_unit("multi-user.target")
-    host.succeed("ls -l /dev/kvm")
+    import json
+    import time
 
-    host.succeed(
-        "ip link add parent type veth peer name parent_peer && ip link set parent_peer up && ip link set parent up && "
-        "ip link add link parent name shim0 type macvlan mode bridge && ip addr add 192.168.1.1/24 dev shim0 && ip link set shim0 up && "
-        "ip link add link parent name svc0 type macvtap mode bridge && ip link set svc0 up"
+    def role():
+        return node1.execute("drbdadm role r0")[1].strip()
+
+    def quorum():
+        # `drbdsetup status --json` carries the per-device quorum flag; this is the same field
+        # the agent reports upward, read here without the agent.
+        code, out = node1.execute("drbdsetup status --json r0")
+        return '"quorum": true' in out
+
+    def require_primary(when):
+        # The no-demote / no-failover invariant that must hold at EVERY step of a pause.
+        r, q = role(), quorum()
+        assert r == "Primary" and q, f"CONTRACT VIOLATED ({when}): not Primary+quorate (role={r} quorum={q})"
+
+    def active():
+        return node1.execute("systemctl is-active ${payloadUnit}")[0] == 0
+
+    def since():
+        # The payload's process identity. A pause or a resume that BOUNCED it would move this;
+        # comparing it is how "the same process is still running" becomes checkable.
+        return node1.succeed(
+            "systemctl show -p ActiveEnterTimestampMonotonic --value ${payloadUnit}"
+        ).strip()
+
+    def ticks():
+        return int(json.loads(node1.succeed("curl -fsS http://192.168.1.100:8080/state"))["ticks"])
+
+    node1.start()
+    node1.wait_for_unit("multi-user.target")
+    node1.succeed("modprobe drbd")
+    node1.succeed("drbdadm create-md --force r0")
+    node1.succeed("systemctl start drbd@r0.target")
+    node1.succeed("drbdadm new-current-uuid --clear-bitmap r0/0")
+    node1.succeed("systemctl start drbd-reactor.service")
+
+    # === BASELINE: promoter running, payload serving ==========================================
+    # The payload needs WAITING for, not one read: Primary is the HEAD of the promoter's ordered
+    # chain and mount → payload → VIP all follow it. A bare read here once lost that race and
+    # failed the precondition 19ms after promotion (nightly 2026-07-27).
+    node1.wait_until_succeeds("drbdadm role r0 | grep -q Primary", timeout=60)
+    node1.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=120)
+    require_primary("baseline")
+    assert active(), "CONTRACT PRECOND: payload not active at baseline"
+    born = since()
+    node1.succeed("test -f ${beforeOverride}")  # see the pause: its absence would hide a deadlock
+
+    # === #1 THE PAUSE =========================================================================
+    # Exactly what the guest agent's `reactor.pause` verb runs (agent/guestagent/guestagent.go,
+    # verbReactorPause): remove drbd-reactor's own `Before=` ordering drop-in, reload, stop the
+    # daemon. Mirrored here rather than driven through the agent because the verb is three
+    # commands with no decision in it, while reaching it needs a nested guest plus a host on the
+    # far side of a virtio-serial channel. What that gives up is coverage of the verb's own
+    # plumbing — the class of defect where the unit's PATH lacks a binary, which bit us once
+    # (V3.17c2-iv-6) — and that is carried by the lab fleet demos, which run the real agent.
+    # The DURATION is reactor-pause-deadlock's gate, not this test's. Keep this in step with the verb.
+    node1.succeed("rm -f ${beforeOverride}")
+    node1.succeed("systemctl daemon-reload")
+    node1.succeed("systemctl stop drbd-reactor.service")
+
+    # === #2 NON-DESTRUCTIVE ===================================================================
+    require_primary("after-pause")
+    assert since() == born, f"CONTRACT VIOLATED (#2): the pause bounced the payload ({born} -> {since()})"
+    assert active(), "CONTRACT VIOLATED (#2): payload not active after the pause"
+    # Let the counter climb clear of a fresh-start value before capturing it, so the continuity
+    # check below has real margin: the dummy ticks ~1/s after a 3s slow start, so a bare read can
+    # still be 0 — against which a mount-loss reload-to-0 would be indistinguishable. 10 sits well
+    # above anything a reloaded-from-zero payload could reach during the stop+restart window.
+    node1.wait_until_succeeds(
+        "[ $(curl -fsS http://192.168.1.100:8080/state | grep -oE '[0-9]+' | head -1) -ge 10 ]",
+        timeout=30,
     )
+    pre = ticks()
+    print(f"### #2 pause non-destructive: still Primary, payload unbounced, ticks={pre}")
 
-    host.succeed("qemu-img create -f qcow2 -b ${guestDisk}/nixos.qcow2 -F qcow2 /tmp/guest.qcow2")
-    host.succeed("truncate -s 512M /tmp/data.img")
+    # === #3 THE PAUSED PROMOTER IS INERT ======================================================
+    # `--job-mode=ignore-dependencies` is NOT decoration, and this test proved it the hard way:
+    # written as a bare `systemctl stop` the job cascaded to drbd-services@r0.target, took the
+    # promote unit with it, and the node was Secondary by the next check. That flag is the
+    # `payload.stop` verb's one real decision (agent/guestagent/guestagent.go, verbPayloadStop:
+    # "a planned payload quiesce can't cascade to the promoter target / data mount / VIP"), so a
+    # mirror that drops it is not testing the product's quiesce at all. `payload.start` needs no
+    # counterpart — it is a plain start.
+    node1.succeed("systemctl --job-mode=ignore-dependencies stop ${payloadUnit}")
+    time.sleep(8)  # long enough for a promoter reaction to manifest, if any
+    assert not active(), "CONTRACT PRECOND: payload still active after a deliberate stop"
+    require_primary("after-stop-while-paused")  # the core guarantee: the stop drew no failover
+    print("### #3 promoter inert: a deliberate payload stop drew no demote or failover")
 
-    # Boot + bring up (M5.3b), then drive the maintenance-mode contract lifecycle (PAUSE_ONLY).
-    host.succeed(
-        "systemd-run --unit=briard-driver --collect "
-        "--setenv=QEMU=${pkgs.qemu}/bin/qemu-system-x86_64 --setenv=ACCEL=kvm:tcg "
-        "--setenv=GUEST_DISK=/tmp/guest.qcow2 --setenv=DATA_DISK=/tmp/data.img "
-        "--setenv=CONTROL_SOCK=/run/briard-ctl.sock --setenv=NODE=guest "
-        "--setenv=SERVICE_TAP=svc0 --setenv=SERVICE_MAC=52:54:00:aa:bb:cc --setenv=NET_MODE=macvtap --setenv=NET_WRAP_BIN=${netWrap}/bin/briard-net-wrap --setenv=PAUSE_ONLY=1 "
-        "--setenv=GUEST_SERIAL=/tmp/guest-console.log "
-        "${driver}/bin/driver"
-    )
+    # ...and the mount survived. /healthz recovers and the tick counter is continuous with the
+    # pre-stop value; a torn-down /var/lib/briard would reload from tick 0.
+    node1.succeed("systemctl start ${payloadUnit}")
+    node1.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=60)
+    time.sleep(2)  # let at least one post-ready tick land before comparing
+    post = ticks()
+    assert post >= pre, f"CONTRACT VIOLATED (#3): data mount lost — ticks reset {pre} -> {post}"
+    reborn = since()
+    print(f"### #3 payload restarted with its mount intact: ticks {pre} -> {post}")
 
-    host.wait_until_succeeds("journalctl -u briard-driver | grep -q CONVERGED", timeout=900)
+    # === #4 CLEAN RESUME ======================================================================
+    # The daemon must re-ADOPT what is already running. A resume that demoted and re-promoted
+    # would fail both checks below.
+    node1.succeed("systemctl start drbd-reactor.service")
+    time.sleep(8)
+    require_primary("after-resume")
+    assert since() == reborn, f"CONTRACT VIOLATED (#4): the resume bounced the payload ({reborn} -> {since()})"
+    assert active(), "CONTRACT VIOLATED (#4): payload not active after the resume"
 
-    # The whole lifecycle terminates in MAINTENANCE_CONTRACT_OK. Any contract violation is a
-    # fatal in the driver, so the marker never prints and this times out -- the journal tail
-    # (printed below) then carries the "CONTRACT VIOLATED" reason. Generous timeout: pause +
-    # two 8s settle windows + the payload's ~3s slow-start restart.
-    host.wait_until_succeeds("journalctl -u briard-driver | grep -q MAINTENANCE_CONTRACT_OK", timeout=300)
-
-    # Assert the progression explicitly -- each contract point was reached in order, so a
-    # future regression that skips (say) the promoter-inert stage can't pass on the OK alone.
-    for marker in [
-        "REACTOR_PAUSE_MS",             # #1 pause happened (duration gated by reactor-pause-deadlock)
-        "CONTRACT_PAUSE_NONDESTRUCTIVE", # #2 Primary+quorate, payload not bounced by the pause
-        "CONTRACT_PAUSED_PROMOTER_INERT",# #3 deliberate payload stop drew no demote/failover
-        "CONTRACT_PAYLOAD_RESTARTED",    # #3 payload recovered with the mount intact
-        "CONTRACT_RESUME_CLEAN",         # #4 resume re-adopted (no demote, no bounce)
-    ]:
-        host.succeed(f"journalctl -u briard-driver | grep -q {marker}")
-
-    # External confirmation of the mount-survival proof (#3), independent of the driver's own
-    # check: the tick counter reported after the restart is >= the pre-stop value. A torn-down
-    # /var/lib/briard would reload from tick 0, so a fresh-mount regression shows up as a reset.
-    import re
-    log = host.succeed("journalctl -u briard-driver")
-    pre = int(re.search(r'CONTRACT_PAUSE_NONDESTRUCTIVE ticks=(\d+)', log).group(1))
-    post = int(re.search(r'CONTRACT_PAYLOAD_RESTARTED ticks=(\d+)', log).group(1))
-    assert post >= pre, f"data mount lost across the paused restart: ticks {pre} -> {post}"
-
-    # And the payload is serving again at the VIP after the whole lifecycle (belt-and-suspenders
-    # to the driver's healthz wait): green here ⇒ the promoter resumed onto a live, mounted node.
-    host.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=30)
-    print(f"maintenance contract held: ticks {pre} -> {post}, payload serving")
-    print(host.succeed("journalctl -u briard-driver | tail -40"))
+    # Belt-and-suspenders: green here ⇒ the promoter resumed onto a live, mounted node.
+    node1.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=30)
+    node1.succeed("systemctl is-active briard-data.service ${payloadUnit} briard-vip.service")
+    print(f"MAINTENANCE_CONTRACT_OK: ticks {pre} -> {post}, payload serving")
   '';
 }

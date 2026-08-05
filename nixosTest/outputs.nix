@@ -60,19 +60,30 @@ let
   # so the shape a stranger installs is the shape CI exercises.
   guestDisk = import ../guest-image/disk-image.nix { inherit nixpkgs pkgs overlay; };
 
-  # The same disk with the fixture in the slot — TEMPORARY, and only for the tests whose proof
-  # handle is service data: a monotonic tick counter to compare across a failover/upgrade, or
-  # the deliberately-broken generation (which is the fixture misbehaving, so it exists only
-  # here). It also bakes a second distinct-but-good generation (`.v1System`) as the warm-standby
-  # whole-OS converge target for V2.0c, so one build carries both.
+  # ⚠️ `dummyGuestDisk` — the shipped disk with the fixture baked into the payload slot — WAS HERE
+  # and is DELETED (V3.17e4). It existed for three nested tests, and the interesting part is that
+  # none of them turned out to need a baked payload:
   #
-  # V3.16 DELETES THIS: once a service can be installed at runtime, these tests install the
-  # fixture onto the shipped disk instead — which is both a better test and one less multi-GB
-  # image to build. It is the interim cost of the slot becoming optional before the mechanism
-  # that fills it exists.
-  dummyGuestDisk = import ../guest-image/disk-image.nix {
+  #   maintenance-contract + reactor-pause-deadlock  are now HERMETIC (lib.nix). Every check they
+  #     make is a read of DRBD or systemd state inside the node, so neither needed a host on the
+  #     far side of a virtio-serial channel — and in a lib.nix node the fixture is already there,
+  #     because `guestModule` IS configuration.nix + dummy-payload.nix. It always was: ~15 other
+  #     tests get the payload that way. Only the NESTED harness, which boots a prebuilt qcow2,
+  #     ever needed it baked into an image.
+  #   boot-select                                    rode it only because it was the one image
+  #     already baking a second bootable generation, and now has its own payload-free variant.
+  #
+  # So the multi-GB second image was never paying for a capability — it was paying for the shape
+  # of three harnesses. The delivery question V3.16(f) predicted here (how does a service reach a
+  # prebuilt nested guest at runtime) turned out not to need answering: the tests that raised it
+  # stopped being nested. The fixture MODULE stays, and is where the payload comes from.
+
+  # boot-select's disk: shipped + one extra baked generation, no payload. `.v1System`'s delta from
+  # the running system is a single /etc file, so both grub entries boot the identical kernel and
+  # the only thing that can distinguish them is which menu entry was chosen — which is the whole
+  # proof. Rides `debug`, so this image is not a nightly cost.
+  bootSelectGuestDisk = import ../guest-image/disk-image.nix {
     inherit nixpkgs pkgs overlay;
-    payloadModule = ./dummy-payload.nix;
     stageSystemModule = { environment.etc."briard-generation".text = "v1"; };
   };
   driverPkg = pkgs.callPackage ./driver/package.nix { };
@@ -143,28 +154,26 @@ let
 
   # V3.17c2: the boot selector. Unlike os-stage this needs a second generation that IS on
   # the disk — the question is which of two bootable entries grub picks, not how bytes get
-  # there — so it reuses dummyGuestDisk's baked `.v1System` and builds nothing new.
+  # there — so it takes a disk that bakes one, and no payload (V3.17e4).
   bootSelect = import ./boot-select.nix {
     inherit pkgs;
-    guestDisk = dummyGuestDisk;
-    stagingSystem = dummyGuestDisk.v1System;
+    guestDisk = bootSelectGuestDisk;
+    stagingSystem = bootSelectGuestDisk.v1System;
     driver = driverPkg;
   };
 
-  # B.30: the maintenance-mode contract suite. Same nested-guest harness (PAUSE_ONLY driver
-  # hook) as the reactor-pause-deadlock gate, but asserts the FULL pause/poke/resume contract
-  # (non-destructive, promoter-inert-while-paused, clean resume) -- promoted to the nightly.
-  maintenanceContract = import ./maintenance-contract.nix { inherit pkgs netWrap; guestDisk = dummyGuestDisk; driver = driverPkg; };
+  # B.30: the maintenance-mode contract suite — the FULL pause/poke/resume contract
+  # (non-destructive, promoter-inert-while-paused, mount survives, clean resume). Nightly.
+  # HERMETIC since V3.17e4: it drives the lifecycle from the test shell on a lib.nix node
+  # instead of through the agent's verbs on a nested guest — see the file's header.
+  maintenanceContract = import ./maintenance-contract.nix { inherit pkgs guestModule; };
 
-  # B.28 regression: the isolated, deterministic promote-vs-stop deadlock gate (bring up, promote,
-  # time a BARE reactor.pause -- no upgrade / snapshot / btrfs race). Reds at ~90s on the deadlock
-  # (drbd-services@r0.target Before=drbd-reactor.service serializes the dying reactor's own promote
-  # behind its stop), greens in ms once reactor.pause defuses that override. Debug tag; NOT nightly.
-  reactorPauseDeadlock = import ./reactor-pause-deadlock.nix {
-    inherit pkgs netWrap;
-    guestDisk = dummyGuestDisk;
-    driver = driverPkg;
-  };
+  # B.28 regression: the isolated, deterministic promote-vs-stop deadlock gate (promote, then
+  # time a BARE maintenance pause -- no upgrade / snapshot / btrfs race). Reds at ~90s on the
+  # deadlock (drbd-services@r0.target Before=drbd-reactor.service serializes the dying reactor's
+  # own promote behind its stop), greens in ms once the drop-in is removed first. Debug tag; NOT
+  # nightly. Hermetic since V3.17e4, same reason as the contract suite above.
+  reactorPauseDeadlock = import ./reactor-pause-deadlock.nix { inherit pkgs guestModule; };
 
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
   # dummy guest (like the DRBD net), but each boots a multi-node cluster with
@@ -240,6 +249,10 @@ in
       single-node-promoter = import ./single-node-promoter.nix { inherit pkgs guestModule; }; # V2.0a: peer-less mode
       runtime-join = import ./runtime-join.nix { inherit pkgs guestModule; }; # V3.6b: grow single-node -> 3-node mesh at runtime
       drbd-loopback-path = import ./drbd-loopback-path.nix { inherit pkgs guestModule; }; # V3.1d gating experiment
+      # B.30: the maintenance-mode contract (pause → poke → resume). It sat in `integration`
+      # while it drove the agent's verbs over a nested guest's channel; V3.17e4 made it
+      # hermetic, so it belongs with the other one-node promoter mechanisms. Nightly either way.
+      maintenance-contract = maintenanceContract;
       # `witness-proxy` + `witness-tap-link` join this tag from outputs-private.nix (V3.7b) —
       # both build cloud/witness. The three tests above mention the cloud only in prose.
     };
@@ -268,7 +281,6 @@ in
       agent-readopt = agentReadopt; # V3.4a: an agent restart re-adopts the running guest (DESIGN §8.8)
       agent-deadman = agentDeadman; # V3.4d: a lone node holds (never self-outages) when its agent dies
       os-stage = osStage; # V3.17b: a closure the guest does NOT have, fetched over a cache
-      maintenance-contract = maintenanceContract;
     };
 
     # V3.4b: the frozen host-agent self-update pivot (Type=notify commit/revert gate).
