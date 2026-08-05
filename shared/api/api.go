@@ -253,6 +253,22 @@ const (
 	//                        as SyncTarget. The cloud computes the mesh and is the authorized sender
 	//                        (V3.6c); a stub injects it in the V3.6b test. Blank-join only — re-homing
 	//                        an already-seeded island is V3.6c.
+	DirectiveHandover = "handover" // Payload = "" (plain), "keep-masked", or "unmask". Give this node's
+	//                        work to a peer -- a PLANNED failover (V3.17c2-iv-6), which is what lets a
+	//                        healthy node reboot into a new generation while its peer serves the house.
+	//                        Runs drbd-reactorctl's own `evict`; see the guest verb for why that rather
+	//                        than a demote dance.
+	//
+	//                        IT SAYS "NOT ME", NOT "YOU": the destination is drbd-reactor's election.
+	//                        The sender must therefore verify where the work LANDED rather than assume
+	//                        it went where intended -- deterministic only because our shipped topology
+	//                        has exactly one other node that can hold the resource.
+	//
+	//                        `keep-masked` leaves the node ineligible to take the work back, which the
+	//                        reboot path needs so an unverified generation cannot reclaim the house on
+	//                        the way up; `unmask` releases that and evicts nothing. Sent by the cloud
+	//                        when rolling a pair, or injected locally by `briard handover` (V3.17c2-iv-9)
+	//                        -- both land in the same dispatch.
 )
 
 // CertBundle is a renewed cert the controller pushes down (JSON-encoded into a DirectiveCert's

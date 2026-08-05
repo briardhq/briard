@@ -700,6 +700,14 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, 
 		}
 		return cfg.applyServiceInstall(ctx, i, d, logf)
 	}
+	if d.Kind == api.DirectiveHandover {
+		// V3.17c2-iv-6: a planned handover needs the guest's promoter verb, not the upgrader.
+		e, ok := r.(guestEvictor)
+		if !ok {
+			return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot hand over"}
+		}
+		return cfg.applyHandover(ctx, e, d, logf)
+	}
 	if d.Kind == api.DirectivePair {
 		// V3.6b runtime anchor pairing needs the guest client's mesh verbs
 		// (adjust/bring-up), not the narrow upgrader; r is that client.

@@ -139,6 +139,7 @@ let
         after = [ "systemd-tmpfiles-setup.service" ];
         path = [
           pkgs.drbd # drbdadm/drbdsetup, for the drbd.* verbs
+          pkgs.drbd-reactor # drbd-reactorctl, for reactor.evict — the planned handover (V3.17c2-iv-6)
           pkgs.systemd # systemctl, for payload.* / reactor.* / os.switch
           pkgs.nix # nix-env, for os.switch
           pkgs.coreutils # readlink, for os.system

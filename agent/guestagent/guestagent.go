@@ -153,6 +153,7 @@ const (
 	verbReactorPause  = "reactor.pause"  // systemctl stop drbd-reactor.service
 	verbReactorResume = "reactor.resume" // systemctl start drbd-reactor.service
 	verbReactorActive = "reactor.active" // systemctl is-active drbd-reactor.service -> bool (B.46 interim)
+	verbReactorEvict  = "reactor.evict"  // drbd-reactorctl evict: hand the work to a peer (V3.17c2-iv-6)
 	verbHello         = "hello"          // protocol handshake: version + capabilities (B.8)
 	verbCertWrite     = "cert.write"     // write a renewed cert/key to the DRBD volume (V1.6b)
 	verbResources     = "sys.resources"  // read appliance resource telemetry (V1.7b, soak trends)
@@ -171,7 +172,7 @@ var guestCapabilities = []string{
 	verbServiceRender, verbServiceProvision, verbServiceManifest, verbReactorActive,
 	verbOSSystem, verbOSStage, verbOSComponents, verbOSSwitch, verbOSStageBoot, verbOSPowerOff,
 	verbOSGC,
-	verbReactorPause, verbReactorResume,
+	verbReactorPause, verbReactorResume, verbReactorEvict,
 	verbCertWrite,
 	verbResources,
 	verbBackupSave, verbBackupRestore,
@@ -361,6 +362,16 @@ type gcRequest struct {
 // reactorRequest names a drbd-reactor promoter snippet to pause/resume.
 type reactorRequest struct {
 	Snippet string `json:"snippet"`
+}
+
+// evictRequest asks this node to give the work to a peer (reactor.evict, V3.17c2-iv-6).
+// KeepMasked leaves the node ineligible afterwards -- the reboot path, so it cannot reclaim the
+// resource before its new generation has been verified. Unmask is the release, and runs no
+// eviction of its own. Both false = a plain evict, which unmasks on its way out and is what
+// makes a later hand-back possible.
+type evictRequest struct {
+	KeepMasked bool `json:"keep_masked,omitempty"`
+	Unmask     bool `json:"unmask,omitempty"`
 }
 
 // netConfigureRequest sets a static CIDR on a guest interface (net.configure) and,
@@ -874,6 +885,40 @@ func dispatch(x Executor) dispatchFunc {
 				return false, nil
 			}
 			return strings.TrimSpace(string(out)) == "active", nil
+		case verbReactorEvict:
+			// A PLANNED HANDOVER (V3.17c2-iv-6): give the work to a peer while perfectly
+			// healthy, so this node can reboot into a new generation without taking the house
+			// down with it. drbd-reactor's own `evict` runtime-masks the promoter target, stops
+			// it so a peer promotes, and unmasks -- writing our own stop-and-hope against the
+			// promoter would reimplement that with less knowledge of its state machine.
+			//
+			// PROVEN, not assumed (nixosTest/reactor-evict.nix): the work moves in ~6s, the data
+			// comes with it, and the same CLI's `disable` was deferred in this file as flaky --
+			// which is why `evict` got a mechanism test before anything sequenced it.
+			//
+			// ⚠️ IT SAYS "NOT ME", NOT "YOU". The destination is drbd-reactor's election, not
+			// ours; on a flock with three diskful anchors the work may land on the third node.
+			// Our shipped topology (2 anchors + a diskless witness, which cannot hold the
+			// resource) makes it deterministic -- but that is a property of the topology, so a
+			// caller that needs the work to land somewhere specific must ASSERT where it went.
+			//
+			// KeepMasked is for the reboot path: without it the node is immediately eligible
+			// again, so an ex-primary rebooting for its own upgrade could take the work back
+			// before anyone has verified its new generation. The mask is `--runtime` and so does
+			// NOT survive the reboot -- carrying it across is the sequencer's problem, not this
+			// verb's. Unmask releases it (the deliberate hand-back) and runs no eviction.
+			var req evictRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			args := []string{"evict"}
+			switch {
+			case req.Unmask:
+				args = append(args, "-u")
+			case req.KeepMasked:
+				args = append(args, "--keep-masked")
+			}
+			return nil, run("drbd-reactorctl", args...)
 		case verbReactorPause:
 			// Pause the promoter by stopping the drbd-reactor daemon: stop-services-on-exit
 			// defaults false, so the promoted services + DRBD Primary stay up while it is
@@ -1705,6 +1750,15 @@ func (g *Client) CollectGarbage(ctx context.Context) error {
 // reacting -- so a planned payload stop isn't mistaken for a failure (M3.4, §7.4).
 func (g *Client) ReactorPause(ctx context.Context, snippet string) error {
 	return g.c.call(ctx, verbReactorPause, reactorRequest{Snippet: snippet}, nil)
+}
+
+// ReactorEvict hands this node's work to a peer -- a PLANNED handover, the thing an upgrade
+// needs so a healthy node can reboot while its peer serves (V3.17c2-iv-6). keepMasked leaves
+// the node ineligible to take it back (the reboot path); unmask releases that and evicts
+// nothing. It reports only that the eviction RAN: which peer took over is drbd-reactor's
+// election, so a caller that cares must read the roles afterwards.
+func (g *Client) ReactorEvict(ctx context.Context, keepMasked, unmask bool) error {
+	return g.c.call(ctx, verbReactorEvict, evictRequest{KeepMasked: keepMasked, Unmask: unmask}, nil)
 }
 
 // ReactorActive reports whether the promoter daemon is running — false meaning someone has it
