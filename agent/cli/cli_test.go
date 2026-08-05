@@ -147,3 +147,56 @@ func TestSockDefaultFollowsEnv(t *testing.T) {
 		t.Fatalf("sockDefault() = %q, want the env override", got)
 	}
 }
+
+// `briard handover` sends the right mode and, crucially, does NOT claim who took over: the node
+// cannot see that (drbd-reactorctl evict says "not me", never "you"), so a CLI that named a
+// successor would be inventing the one fact the operator ran the command for (V3.17c2-iv-9).
+func TestHandoverModes(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		args    []string
+		payload string
+	}{
+		{"plain", []string{"handover"}, ""},
+		{"keep-masked, for a node about to reboot", []string{"handover", "-keep-masked"}, "keep-masked"},
+		{"unmask, the deliberate release", []string{"handover", "-unmask"}, "unmask"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sock, seen := fakeAgent(t, api.DirectiveOutcome{State: api.OutcomeDone})
+			var out, errOut bytes.Buffer
+			code := Main(context.Background(), append(c.args, "-sock", sock), &out, &errOut)
+			if code != 0 {
+				t.Fatalf("exit = %d (stderr %q), want 0", code, errOut.String())
+			}
+			ds := seen()
+			if len(ds) != 1 || ds[0].Kind != api.DirectiveHandover || ds[0].Payload != c.payload {
+				t.Fatalf("agent saw %+v, want one handover with payload %q", ds, c.payload)
+			}
+		})
+	}
+}
+
+func TestHandoverUsageErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{"handover", "-keep-masked", "-unmask"}, // opposites
+		{"handover", "node2"},                   // it evicts THIS node; naming another is a misunderstanding
+	} {
+		var out, errOut bytes.Buffer
+		if code := Main(context.Background(), args, &out, &errOut); code != 2 {
+			t.Errorf("%v exited %d, want 2 (usage)", args, code)
+		}
+	}
+}
+
+// A refused handover exits non-zero, like every other verb -- the property that makes the CLI
+// scriptable, which the drill script depends on.
+func TestHandoverExitsNonZeroWhenRefused(t *testing.T) {
+	sock, _ := fakeAgent(t, api.DirectiveOutcome{State: api.OutcomeFailed, Detail: "no peer"})
+	var out, errOut bytes.Buffer
+	if code := Main(context.Background(), []string{"handover", "-sock", sock}, &out, &errOut); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errOut.String(), "no peer") {
+		t.Errorf("stderr = %q, want the reason", errOut.String())
+	}
+}

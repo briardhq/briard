@@ -56,6 +56,8 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runDirective(ctx, args[1:], stdout, stderr)
 	case "service":
 		return runService(ctx, args[1:], stdout, stderr)
+	case "handover":
+		return runHandover(ctx, args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "briard: unknown command %q\n\n", args[0])
 		usage(stderr)
@@ -68,6 +70,7 @@ func usage(w io.Writer) {
 
 Usage:
   briard service install <name>       install a catalogued service on this node
+  briard handover                     hand this node's work to a peer (a planned failover)
   briard directive <kind> [payload]   submit a directive to the local agent
   briard help                         show this message
 
@@ -155,6 +158,69 @@ func runService(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "%s install failed: %s\n", name, o.Detail)
 		return 1
 	}
+}
+
+// runHandover is `briard handover` — give this node's work to a peer, on purpose, while it is
+// perfectly healthy (V3.17c2-iv-9). Sugar over `directive handover`, the shape `service install`
+// established.
+//
+// WHY A HUMAN WANTS THIS. Failover is the claim this product is bought for, and it is the one
+// claim that is otherwise only tested on the day it matters. Running it deliberately — after
+// pairing a second anchor, swapping hardware, moving the machine to a different switch — turns
+// "it should work" into "it worked, on Tuesday, and here is the log". It is also cheaper than the
+// upgrade it borrows from: no reboot, so it never opens the window where a degraded pair is one
+// power cut from trouble (V3.18).
+//
+// ONE STEP, NO ORCHESTRATION, deliberately. Sequencing a pair of these — hand over, verify, hand
+// back — belongs to whatever can see every node (the cloud, or a lab script driving both). This
+// verb evicts the node it runs on and says what happened, which is exactly what a node can know:
+// `drbd-reactorctl evict` says "not me", never "you". Run it on the peer to come back.
+func runHandover(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("briard handover", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	sock := fs.String("sock", sockDefault(), "the agent's admin socket")
+	keepMasked := fs.Bool("keep-masked", false, "stay ineligible afterwards (release with -unmask); for a node about to reboot")
+	unmask := fs.Bool("unmask", false, "release a -keep-masked node; hands nothing over")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprint(stderr, "briard handover: takes no arguments\n")
+		return 2
+	}
+	if *keepMasked && *unmask {
+		fmt.Fprint(stderr, "briard handover: -keep-masked and -unmask are opposites\n")
+		return 2
+	}
+	mode := ""
+	switch {
+	case *unmask:
+		mode = "unmask"
+	case *keepMasked:
+		mode = "keep-masked"
+	}
+	if *unmask {
+		fmt.Fprint(stdout, "releasing this node to hold the resource again\n")
+	} else {
+		fmt.Fprint(stdout, "handing this node's work to a peer (the front door moves; connections drop)\n")
+	}
+	o, err := submit(ctx, *sock, api.Directive{Kind: api.DirectiveHandover, Payload: mode})
+	if err != nil {
+		fmt.Fprintf(stderr, "briard: %v\n", err)
+		return 1
+	}
+	if o.State != api.OutcomeDone {
+		fmt.Fprintf(stderr, "handover failed: %s\n", o.Detail)
+		return 1
+	}
+	if *unmask {
+		fmt.Fprint(stdout, "released\n")
+		return 0
+	}
+	// Deliberately not "n2 is now serving": this node cannot see who took over, and a CLI that
+	// claimed it would be inventing the one fact the operator came for.
+	fmt.Fprint(stdout, "handed over — check which peer took it (`drbdadm role r0` on each node)\n")
+	return 0
 }
 
 func sockDefault() string {
