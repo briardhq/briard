@@ -294,8 +294,11 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	if cfg.ControllerURL != "" {
 		rep = cloud.NewHTTP(cfg.ControllerURL, cfg.ControllerToken)
 	}
+	// V3.17c2-iv-1b: the node tells the cloud its IANA zone at registration, so its home can be
+	// given an update window in LOCAL time. "" when the host does not say -- the cloud then
+	// cannot schedule this home and treats that as a fault, which is the honest outcome.
 	assignment := cloud.Resolve(ctx, rep, cfg.AssignmentCache,
-		api.NodeInfo{NodeName: cfg.Node, Role: cfg.Role}, logf)
+		api.NodeInfo{NodeName: cfg.Node, Role: cfg.Role, Timezone: localTimezone("/")}, logf)
 
 	// V2.1f: roll this node's per-cycle resource samples into hourly aggregates and upload
 	// them up the cloud seam (never raw). Only a payload node reporting to a cloud has

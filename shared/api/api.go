@@ -40,6 +40,20 @@ type NodeIdentity struct {
 type NodeInfo struct {
 	NodeName string     `json:"node_name"`
 	Role     model.Role `json:"role"`
+	// Timezone is this machine's IANA zone name ("Europe/Athens"), read from the host at
+	// registration; "" when it cannot be determined. It is a SCHEDULING INPUT, not telemetry:
+	// automatic updates run inside a window the household states in LOCAL time (V3.17c2-iv),
+	// and 03:00 in the wrong zone is the middle of someone's evening. Without it a home cannot
+	// be scheduled at all, and since automatic updates are obligatory that is a fault rather
+	// than a preference.
+	//
+	// It widens the closed upward allowlist (DESIGN §12.2) by one coarse-location field, which
+	// is why it is spelled out here rather than added quietly: a zone is roughly a continent
+	// and an hour, it is already derivable from the local timestamps a node sends, and the
+	// product cannot deliver the window the owner asked for without it. The cloud stores it
+	// against the HOME with the first reporter winning; a later disagreement raises an operator
+	// alert rather than moving a schedule the household already has (V3.17c2-iv-1b).
+	Timezone string `json:"timezone,omitempty"`
 }
 
 // Assignment is the cloud's answer: which tenant/role this node belongs to.
