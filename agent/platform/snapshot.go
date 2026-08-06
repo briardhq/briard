@@ -9,7 +9,7 @@ import (
 )
 
 // Snapshots of the guest's OS disk -- the rollback point the reboot half of an OS upgrade
-// restores to (V3.17c2). These are qcow2 INTERNAL snapshots, taken with the VM stopped.
+// restores to. These are qcow2 INTERNAL snapshots, taken with the VM stopped.
 //
 // WHAT THIS COVERS, AND WHY IT IS NOT REDUNDANT. NixOS generations roll back *code*; §7.4's
 // btrfs snapshot rolls back the payload's *data*. Neither covers mutable state on the guest

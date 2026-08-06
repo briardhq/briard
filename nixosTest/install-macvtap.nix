@@ -1,4 +1,4 @@
-# The free-local `curl | sh` install on the MACVTAP substrate (§5) -- the DEFAULT substrate as of
+# The free-local `curl | sh` install on the MACVTAP substrate -- the DEFAULT substrate as of
 # V3.6d, and as of B.40 the test that owns the WHOLE install chain end to end:
 #   report-card gate -> BUNDLED qemu (no distro qemu on the host) boots the guest -> single-node
 #   DRBD data volume -> payload served at the VIP -> an OFF-BOX LAN client reaches it.
@@ -12,7 +12,7 @@
 #   4. an OFF-BOX LAN client still reaches the payload at the VIP through the macvtap (the guest
 #      is a full L2 citizen), which is the whole point.
 #
-# It also proves assertion (d) -- cattle/pet reinstall (B.22b): after green, `rm -rf /opt/briard`
+# It also proves assertion (d) -- cattle/pet reinstall: after green, `rm -rf /opt/briard`
 # (the cattle) + reinstall reaches green AGAIN with the guest DATA intact (the payload's persisted
 # tick counter, on the pet /var/lib/briard data volume, does not reset). The failable control is
 # sharp -- a wiped/reformatted volume would restart the counter at ~0.
@@ -130,7 +130,7 @@ pkgs.testers.runNixOSTest {
     client.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=120)
     print("off-box client reached the VIP over the macvtap substrate")
 
-    # V3.15: what a stranger actually gets. The install ships NO service, so the front door is
+    # what a stranger actually gets. The install ships NO service, so the front door is
     # what answers -- and it says so, rather than the node looking broken or serving a workload
     # nobody chose. This is the assertion that would catch a payload sneaking back into the
     # shipped disk.
@@ -150,7 +150,7 @@ pkgs.testers.runNixOSTest {
     host.succeed("test -x /opt/briard/qemu/bin/qemu-system-x86_64")
     print(host.succeed("journalctl -u briard-agent | tail -20"))
 
-    # --- assertion (d): cattle/pet reinstall (B.22b) --- (moved here from the bridge test by B.40)
+    # --- assertion (d): cattle/pet reinstall --- (moved here from the bridge test by B.40)
     # The pet (/var/lib/briard) must survive a cattle (/opt/briard) wipe: `rm -rf /opt/briard` +
     # reinstall re-fetches the cattle and reaches green again with the GUEST DATA intact -- proving
     # the guest REATTACHES the existing data volume (blkid-guarded mkfs skipped, create-md without

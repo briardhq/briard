@@ -1,4 +1,4 @@
-# The entrygate-eval CLI (V3.2d): runs the real S1 health-gate verdict
+# The entrygate-eval CLI: runs the real S1 health-gate verdict
 # (agent/guest/entrygate) so ha-upgrade-rollback.nix can judge HA's real config-entry
 # states instead of re-implementing the gate in Python. Same Go module as the agent +
 # driver, so it shares their vendorHash (regenerate together on go.mod/go.sum changes).

@@ -14,7 +14,7 @@ import (
 
 // registerTimeout bounds the boot-time Register so a slow or unreachable cloud never
 // stalls the node's boot -- identity is the *source* from the cloud but never a runtime
-// dependency for boot (degrade-to-local, V2.0f).
+// dependency for boot (degrade-to-local).
 const registerTimeout = 5 * time.Second
 
 // LoadAssignment reads the cached Assignment from path. ok is false when the file is
@@ -35,7 +35,7 @@ func LoadAssignment(path string) (a api.Assignment, ok bool, err error) {
 
 // SaveAssignment writes a to path atomically (temp file + rename), so a crash mid-write
 // never leaves a torn cache on the cold-boot path -- simplicity here is a reliability
-// property (§5: the node-local store sits on the degrade-to-local cold-boot path).
+// property.
 func SaveAssignment(path string, a api.Assignment) error {
 	b, err := json.Marshal(a)
 	if err != nil {

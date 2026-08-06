@@ -21,7 +21,7 @@ type CloudClient interface {
 	// Report POSTs the node's report envelope (status + any queued CSR for a DirectiveCertRequest
 	// / terminal directive outcomes) up, and returns the directives handed back.
 	Report(ctx context.Context, req api.ReportRequest) ([]api.Directive, error)
-	// ReportMetrics uploads this node's hourly telemetry aggregates (V2.1f) -- a separate
+	// ReportMetrics uploads this node's hourly telemetry aggregates -- a separate
 	// up-channel from Report (raw stays home; only rolled-up min/max/avg cross the seam).
 	ReportMetrics(ctx context.Context, node string, aggs []api.MetricAggregate) error
 }
@@ -112,7 +112,7 @@ func (h *HTTP) Register(ctx context.Context, info api.NodeInfo) (api.Assignment,
 	return a, nil
 }
 
-// ReportMetrics POSTs this node's hourly aggregates up (V2.1f). A nil/empty batch is a
+// ReportMetrics POSTs this node's hourly aggregates up. A nil/empty batch is a
 // no-op (nothing to upload this cycle) so callers can call it unconditionally.
 func (h *HTTP) ReportMetrics(ctx context.Context, node string, aggs []api.MetricAggregate) error {
 	if len(aggs) == 0 {

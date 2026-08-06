@@ -1,4 +1,4 @@
-// Package deadman is the guest-side host-agent deadman (DESIGN §8.7, V3.4d): the guest's
+// Package deadman is the guest-side host-agent deadman: the guest's
 // fail-safe reflex when its host agent goes silent. Every host control call refreshes a
 // last-seen-agent stamp; after T_deadman with no contact the guest reboots — a graceful reboot
 // whose promoter teardown demotes cleanly, so the reboot IS the failover trigger — but ONLY when
@@ -53,7 +53,7 @@ type Input struct {
 	Attempt      int           // deadman reboots so far this degraded episode (drives the backoff)
 }
 
-// Decide is the entire gate (DESIGN §8.7):
+// Decide is the entire gate:
 //
 //	link alive                              → Serve
 //	deadman fired, NOT quorum-safe          → Hold   (quorum-critical / lone node: never self-outage)

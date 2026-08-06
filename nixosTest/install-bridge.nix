@@ -10,11 +10,11 @@
 #      the never-a-half-install guarantee where it actually costs something.
 #   3. an OFF-BOX LAN client reaches Briard at the VIP *through the enslaved bridge*.
 #
-# History (B.40, 2026-07-27): this file was `install-bringup.nix` and carried the whole V3.6a
+# History: this file was `install-bringup.nix` and carried the whole V3.6a
 # install chain, because bridge was the original default. When V3.6d made macvtap the default the
 # weight stayed put, so the DEFAULT substrate's test was the thin delta and the FALLBACK's was the
 # thick one -- meaning a future `rm install-bringup.nix` would have silently taken the cattle/pet
-# reinstall proof (B.22b) and the FHS assertions with it. B.40 inverted that: the shared chain moved
+# reinstall proof and the FHS assertions with it. B.40 inverted that: the shared chain moved
 # to install-macvtap.nix and this file was cut to the delta above and renamed. Consequence, which is
 # the point: when the bridge fallback is dropped (V3.13 decides), deleting this file is a clean
 # delete -- it proves nothing that outlives bridge.

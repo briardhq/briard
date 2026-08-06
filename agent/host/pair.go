@@ -21,7 +21,7 @@ type guestMesher interface {
 	BringUp(ctx context.Context, spec guestagent.BringUpSpec) error
 }
 
-// witnessStarter starts the host-side witness-forwarder for a managed cloud-witness pairing (V3.6c).
+// witnessStarter starts the host-side witness-forwarder for a managed cloud-witness pairing.
 // platformWitness satisfies it in production (systemd-run); a fake records the spec in tests.
 type witnessStarter interface {
 	StartForwarder(ctx context.Context, s platform.ForwarderSpec) error
@@ -35,7 +35,7 @@ func (platformWitness) StartForwarder(ctx context.Context, s platform.ForwarderS
 }
 
 // applyPair handles a DirectivePair (V3.6b runtime anchor pairing): parse the target mesh and
-// reconcile this node's DRBD to it, returning the terminal outcome (announce-before-act, V2.3).
+// reconcile this node's DRBD to it, returning the terminal outcome (announce-before-act).
 // The op is idempotent -- a re-delivered pair directive reconciles to the same mesh -- so a retry
 // re-reports done.
 func (cfg Config) applyPair(ctx context.Context, g guestMesher, w witnessStarter, d api.Directive, logf func(string, ...any)) api.DirectiveOutcome {
@@ -58,7 +58,7 @@ func (cfg Config) applyPair(ctx context.Context, g guestMesher, w witnessStarter
 	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone}
 }
 
-// reconcileMesh makes this node's DRBD match the target mesh (V3.6b). Both sides first take a
+// reconcileMesh makes this node's DRBD match the target mesh. Both sides first take a
 // routable replication-subnet address (a single node ran over loopback). Then:
 //   - the existing serving primary (Join=false) ADJUSTS the running resource in place -- its disk
 //     stays attached and UpToDate, quorum just widens as the joiners connect;
@@ -101,7 +101,7 @@ func (cfg Config) reconcileMesh(ctx context.Context, g guestMesher, w witnessSta
 
 	// A forwarded cloud witness needs its host-side hop up before DRBD tries the connection: address
 	// the guest's private witness NIC (eth3) and start this host's witness-forwarder. Disk anchors
-	// only -- the diskless witness is provisioned out of band (V3.1d), never reached through a
+	// only -- the diskless witness is provisioned out of band, never reached through a
 	// forwarder itself. Done before Adjust/BringUp so the path exists when DRBD dials it (DRBD's
 	// connect retries, so this is belt-and-braces ordering, not a hard race).
 	if spec.Witness != nil && !diskless {
@@ -134,7 +134,7 @@ func (cfg Config) reconcileMesh(ctx context.Context, g guestMesher, w witnessSta
 	return g.Adjust(ctx, req)
 }
 
-// bringUpWitness stands up this anchor's host-side path to the cloud witness (V3.6c): address the
+// bringUpWitness stands up this anchor's host-side path to the cloud witness: address the
 // guest's private witness NIC (eth3) so its DRBD can bind the witness-side local address, then start
 // the host witness-forwarder that tunnels that private link to the cloud witness-proxy over mTLS.
 // The forwarder listens at the witness peer's mesh Address (what the guest's DRBD dials); its mTLS

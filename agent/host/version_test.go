@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// B.43: the agent must be able to tell a bug reporter which build it is. The id was
+// the agent must be able to tell a bug reporter which build it is. The id was
 // always stamped (buildVersion, via -ldflags) and threaded into NodeStatus, but was
 // never surfaced to a human -- so the first triage question had no answer the reporter
 // could reach. These pin the two cases that matter for that purpose.

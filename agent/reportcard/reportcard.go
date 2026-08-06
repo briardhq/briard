@@ -1,4 +1,4 @@
-// Package reportcard is the V3.6a machine report card (DESIGN §8.4.1): the admission gate the
+// Package reportcard is the V3.6a machine report card: the admission gate the
 // free-local installer runs first. It inspects the host for the capabilities a briard node needs
 // -- KVM, TUN/TAP, iproute2, RAM, wired ethernet -- and REFUSES the genuinely unfit with the fix
 // named, rather than half-installing onto a box that can't serve. ("Microsoft says e-waste; we say
@@ -43,12 +43,12 @@ type HostFacts struct {
 	WiredEthernet bool // a non-loopback, non-wireless interface exists (green needs wired)
 	AnyEthernet   bool // any non-loopback interface at all (wired or wireless)
 	// PrimaryNICBus is the bus of the default-route NIC ("usb", "pci", or "" if unknown). Used
-	// only by the macvtap advisories (V3.6d, §5): a USB NIC (e.g. RTL8153) usually can't program
+	// only by the macvtap advisories: a USB NIC (e.g. RTL8153) usually can't program
 	// the guest MACs into a hardware unicast filter, so macvtap runs it promiscuous.
 	PrimaryNICBus string
 }
 
-// §8.4.1: 4 GB is the dedicated-node floor; 8 GB recommended.
+// 4 GB is the dedicated-node floor; 8 GB recommended.
 const (
 	memFloorMB       = 4 * 1024
 	memRecommendedMB = 8 * 1024
@@ -131,7 +131,7 @@ func Assess(f HostFacts) Report {
 	return Report{Checks: cs}
 }
 
-// MacvtapAdvisories returns the macvtap-substrate caveat checks (V3.6d, §5), layered onto the
+// MacvtapAdvisories returns the macvtap-substrate caveat checks, layered onto the
 // core card only when the install chooses NET_MODE=macvtap. They are advisory (WARN/PASS) and
 // NEVER Refuse: the §5 evaluation established macvtap is never *worse* than the bridge substrate
 // on any of these axes, so a macvtap caveat can steer but must not block a box the bridge path

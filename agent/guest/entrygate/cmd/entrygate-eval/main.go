@@ -1,6 +1,6 @@
 // Command entrygate-eval runs the S1 health-gate verdict (agent/guest/entrygate)
 // over two config-entry-state samples and prints the result. It exists so a nixosTest
-// (V3.2d, ha-upgrade-rollback.nix) can exercise the *real* gate logic against the
+// can exercise the *real* gate logic against the
 // *real* config-entry states HA computed — read from the two JSON files the
 // briard_canary fixture dumps (pre-upgrade and settled post-upgrade) — rather than
 // re-implementing the verdict in the test's Python.

@@ -16,10 +16,10 @@ import (
 // (wantedBy + partOf) inside the guest, so it tracks the primary role without the host
 // needing to name it.
 //
-// The payload's membership is conditional because zero services is the shipped state (V3.15).
+// The payload's membership is conditional because zero services is the shipped state.
 // Naming a unit the guest does not define fails the WHOLE ordered chain, taking the VIP down
 // with it — so a static list would mean a node that installs cleanly and then serves nothing.
-// V3.16e: the members are a LIST rather than a yes/no, because a runtime-installed service is a
+// the members are a LIST rather than a yes/no, because a runtime-installed service is a
 // pod plus its containers — several units, named by the quadlet renderer — where the baked slot
 // was always the single podman-briard-payload.service. Empty = zero services, the shipped state.
 func promoterUnits(service []string) []string {
@@ -37,12 +37,12 @@ func bakedSlot() []string { return []string{"podman-briard-payload.service"} }
 //	-ldflags "-X briard.io/agent/host.buildVersion=<id>"
 //
 // It is what a self-update converges TO (NodeStatus.AgentVersion) and the idempotency key for a
-// re-offered agent-update (V3.4c). Empty in a plain `go build` / test binary -> self-update
+// re-offered agent-update. Empty in a plain `go build` / test binary -> self-update
 // convergence is unobservable (fine: those binaries aren't the ones the cloud rolls out).
 var buildVersion string
 
 // versionBanner is the line the agent logs once at startup so a running install can say
-// which build it is (B.43). Until this existed the id was stamped at build time, threaded
+// which build it is. Until this existed the id was stamped at build time, threaded
 // into NodeStatus, and used by the self-updater -- but never shown to a human, so the first
 // question on every bug report ("which version?") had no answer the reporter could reach.
 //
@@ -82,13 +82,13 @@ func ConfigFromEnv() Config {
 		GuestDisk:   os.Getenv("GUEST_DISK"),
 		DataDisk:    os.Getenv("DATA_DISK"),
 		ControlSock: env("CONTROL_SOCK", "/run/briard-ctl.sock"),
-		// V3.17c2: QEMU's own control channel -- the VM, not the guest OS inside it. Without
+		// QEMU's own control channel -- the VM, not the guest OS inside it. Without
 		// it the host's only way to stop a guest is killing qemu, i.e. a power cut to the
 		// machine whose job is not losing data. Its own directory, because platform.Launch
 		// makes that directory 0700: QMP is unrestricted control of the VM (it can dump guest
 		// RAM to a file), so it must not share a directory with a socket meant to be reachable.
 		QMPSock: env("QMP_SOCK", "/run/briard/qmp/guest.sock"),
-		// V3.16b: on by default, because an admin door only an expert can find is not a door.
+		// on by default, because an admin door only an expert can find is not a door.
 		// The CLI defaults to this same path (agent/cli); keep the two literals in step.
 		AdminSock:  env("ADMIN_SOCK", "/run/briard/admin.sock"),
 		ServiceTap: os.Getenv("SERVICE_TAP"),
@@ -97,7 +97,7 @@ func ConfigFromEnv() Config {
 		NetMode:    os.Getenv("NET_MODE"),     // "" (bridge, default) | "macvtap" (V3.6d, §5)
 		NetWrapBin: os.Getenv("NET_WRAP_BIN"), // the fd-passing launch wrapper; required for NET_MODE=macvtap
 		SerialLog:  os.Getenv("GUEST_SERIAL"),
-		// Host-side witness-forwarder identity (V3.6c). Bin + the anchor cert/key/ca; a managed
+		// Host-side witness-forwarder identity. Bin + the anchor cert/key/ca; a managed
 		// pairing directive (MeshSpec.Witness) starts the forwarder with these. Unset -> a pairing
 		// that needs the cloud witness fails fast (before any DRBD change).
 		ForwarderBin: os.Getenv("FORWARDER_BIN"),
@@ -124,7 +124,7 @@ func ConfigFromEnv() Config {
 		// it stable across zero and one service: the proxy answers for itself when nothing is
 		// installed and forwards the question to the service when something is. Probing a
 		// service port directly is what left a freshly installed node reporting unhealthy
-		// forever with no reflex able to tell that apart from a broken service (V3.15).
+		// forever with no reflex able to tell that apart from a broken service.
 		HealthURL:       disklessOr(role, "", env("HEALTH_URL", "http://192.168.1.100/healthz")),
 		StatusEvery:     durEnv("STATUS_EVERY", 10*time.Second),
 		BringUpBudget:   durEnv("BRINGUP_BUDGET", 5*time.Minute),
@@ -149,7 +149,7 @@ func ConfigFromEnv() Config {
 		ServiceCache:      env("SERVICE_CACHE", "/var/lib/briard/service.json"),
 		ReactorSnippet:    os.Getenv("REACTOR_SNIPPET"),
 		SnapshotRetention: atoi(os.Getenv("SNAPSHOT_RETENTION"), 0),
-		// Host-agent self-update (V3.4c). UPDATE_KEYRING points at a PEM file of trusted
+		// Host-agent self-update. UPDATE_KEYRING points at a PEM file of trusted
 		// Ed25519 release public keys; unset (or unreadable) -> self-update is OFF (an
 		// agent-update directive refuses, fail-closed). Base/RunDir/Unit default in
 		// newSelfUpdater. Version is baked at build time (buildVersion), overridable by env for
@@ -164,7 +164,7 @@ func ConfigFromEnv() Config {
 		cfg.Diskless = true // no metadata, no promoter (M5.2c)
 	} else {
 		// The chain at BRING-UP reflects what is baked in. A runtime install rewrites it
-		// (V3.16d), which is why installing needs the maintenance bracket: this list is already
+		//, which is why installing needs the maintenance bracket: this list is already
 		// live on a promoted resource by then.
 		var members []string
 		if cfg.Service.Image != "" {

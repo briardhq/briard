@@ -6,7 +6,7 @@ import (
 	"briard.io/shared/model"
 )
 
-// Host<->guest control protocol versioning (DESIGN §8.7, B.8). The host and guest agents
+// Host<->guest control protocol versioning. The host and guest agents
 // version this wire protocol so they can evolve on independent cadences and so the host
 // detects skew during a rolling update/failover -- a survivor's guest may run a newer OS
 // generation (thus a newer guest agent) than the host was built against. The host
@@ -42,17 +42,17 @@ type NodeInfo struct {
 	Role     model.Role `json:"role"`
 	// Timezone is this machine's IANA zone name ("Europe/Athens"), read from the host at
 	// registration; "" when it cannot be determined. It is a SCHEDULING INPUT, not telemetry:
-	// automatic updates run inside a window the household states in LOCAL time (V3.17c2-iv),
+	// automatic updates run inside a window the household states in LOCAL time,
 	// and 03:00 in the wrong zone is the middle of someone's evening. Without it a home cannot
 	// be scheduled at all, and since automatic updates are obligatory that is a fault rather
 	// than a preference.
 	//
-	// It widens the closed upward allowlist (DESIGN §12.2) by one coarse-location field, which
+	// It widens the closed upward allowlist by one coarse-location field, which
 	// is why it is spelled out here rather than added quietly: a zone is roughly a continent
 	// and an hour, it is already derivable from the local timestamps a node sends, and the
 	// product cannot deliver the window the owner asked for without it. The cloud stores it
 	// against the HOME with the first reporter winning; a later disagreement raises an operator
-	// alert rather than moving a schedule the household already has (V3.17c2-iv-1b).
+	// alert rather than moving a schedule the household already has.
 	Timezone string `json:"timezone,omitempty"`
 }
 
@@ -69,39 +69,39 @@ type NodeStatus struct {
 	Role     model.Role        `json:"role"`
 	Quorum   model.QuorumState `json:"quorum"`
 	Healthy  bool              `json:"healthy"`
-	// Tenant is the tenant this node was assigned at registration (V2.0f). Single-tenant
+	// Tenant is the tenant this node was assigned at registration. Single-tenant
 	// today (DefaultTenant); the cloud treats it as advisory -- authoritative binding of
 	// tenant to the node's identity is V2.1b, so the controller keys storage on its own
 	// tenant, not this self-asserted value. Empty on a node that hasn't registered.
 	Tenant string `json:"tenant,omitempty"`
-	// Image is the payload OCI ref this node is currently serving (V1.2). It makes a
+	// Image is the payload OCI ref this node is currently serving. It makes a
 	// rolling update observable through the seam: the controller confirms convergence
 	// to the new image, not just a health blip. Empty on a witness (no payload).
 	Image string `json:"image,omitempty"`
-	// System is the NixOS system closure this node is currently running (V1.2, whole-OS
+	// System is the NixOS system closure this node is currently running (whole-OS
 	// rolling update): the store path of /run/current-system. Ground truth for the OS
 	// rollout -- the controller confirms the serving node switched to the target closure.
 	// Empty on a witness (or when unread).
 	System string `json:"system,omitempty"`
-	// AgentVersion is the release id of the host-agent binary now running (V3.4c). It makes a
+	// AgentVersion is the release id of the host-agent binary now running. It makes a
 	// host-agent self-update observable through the seam the same way Image does for the
 	// payload: the cloud confirms a canary committed the offered version (its trial went
 	// healthy) before it offers the fleet -- a reverted trial keeps the old version, so a bad
 	// build never advances past the canary. Empty when the binary is built without a version.
 	AgentVersion string `json:"agent_version,omitempty"`
-	// Overlay is this node's remote-reach state (V1.5). Nil when the node runs no
+	// Overlay is this node's remote-reach state. Nil when the node runs no
 	// overlay (standalone / LAN-only, the default) -- the overlay is off the failover
 	// critical path, so it reports as a signal, never a gate.
 	Overlay *OverlayStatus `json:"overlay,omitempty"`
 	// Resource-footprint telemetry (RSS/FDs/load/disk, guest kernel errors, restart counts)
-	// deliberately does NOT ride this wire (V2.1h): it is a soak leak-instrument, not
+	// deliberately does NOT ride this wire: it is a soak leak-instrument, not
 	// product-health, so it stays home on the internal host→lab channel (shared/telemetry).
 	// shared/api is the closed cloud allowlist -- a product-health subset re-enters via the
 	// separate MetricsReport (V2.1f: volume used, load -- rolled up, never raw), NOT on this
-	// per-report current-state. Expanding that set is a deliberate, visible act (§5).
+	// per-report current-state. Expanding that set is a deliberate, visible act.
 }
 
-// MetricAggregate is one field's hourly rollup a node uploads (V2.1f): min/max/avg over the
+// MetricAggregate is one field's hourly rollup a node uploads: min/max/avg over the
 // raw samples it measured in the hour beginning at PeriodStart, plus Samples (the count behind
 // them). Aggregates only -- raw samples never leave the node (V2-retention). The read-side
 // mirror of store.MetricAggregate, like NodeReport mirrors NodeStatus.
@@ -117,8 +117,8 @@ type MetricAggregate struct {
 // MetricsReport is a node's upload of its hourly aggregates (MetricsPath POST). Node names
 // itself in the envelope (like NodeStatus.NodeName on a report); the cloud keys on its own
 // tenant. Aggregates carry only the deliberate dashboard allowlist of numeric fields (volume
-// used, load) -- the soak's internal leak instruments stay home on shared/telemetry (V2.1h).
-// Expanding the set is a visible act (§5 privacy-as-schema): the wire is the closed allowlist.
+// used, load) -- the soak's internal leak instruments stay home on shared/telemetry.
+// Expanding the set is a visible act: the wire is the closed allowlist.
 type MetricsReport struct {
 	Node       string            `json:"node"`
 	Aggregates []MetricAggregate `json:"aggregates"`
@@ -131,7 +131,7 @@ type MetricsResponse struct {
 	Aggregates []MetricAggregate `json:"aggregates"`
 }
 
-// CloudDiag is the controller's self-report of its own health (V2.4) — the cloud reporting on
+// CloudDiag is the controller's self-report of its own health — the cloud reporting on
 // itself, read by the soak's trend oracle (the analog of a node's resource telemetry, for the
 // cloud). Two surfaces: the controller's process footprint (RSS/FDs — the ingestion/connection
 // -leak surface a long run would expose, e.g. a pgx pool that never releases) and the durable
@@ -156,7 +156,7 @@ type StoreStats struct {
 	DBBytes       int64 `json:"db_bytes"`
 }
 
-// OverlayStatus is a node's remote-reach health, mirrored from overlay.Health (V1.5).
+// OverlayStatus is a node's remote-reach health, mirrored from overlay.Health.
 type OverlayStatus struct {
 	Up      bool `json:"up"`
 	Relayed bool `json:"relayed,omitempty"` // peer connectivity is via relay, not direct
@@ -171,7 +171,7 @@ type Directive struct {
 }
 
 // DirectiveOutcome is a node's report of a planned op's terminal result, keyed by the directive
-// ID it acted on (V2.3, announce-before-act): the cloud moves that intent to a terminal state so
+// ID it acted on: the cloud moves that intent to a terminal state so
 // a post-outage reconcile knows the op finished. Detail carries the cause on a non-clean result.
 type DirectiveOutcome struct {
 	ID     string `json:"id"`
@@ -179,7 +179,7 @@ type DirectiveOutcome struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// Terminal outcome states a node reports for a planned op (V2.3). They mirror the cloud store's
+// Terminal outcome states a node reports for a planned op. They mirror the cloud store's
 // directive states 1:1 -- the wire value is the persisted value.
 const (
 	OutcomeDone       = "done"        // the op succeeded
@@ -197,33 +197,33 @@ const (
 	//                              which pins it so a failover converges (V1.2 rolling update).
 	DirectiveUpgradeSystem = "upgrade-system" // Payload = target system closure store path; the
 	//                              agent runs guest.Manager.Upgrade (whole-OS switch, health-gated,
-	//                              auto-rollback), pinning it so a failover converges (V1.2).
+	//                              auto-rollback), pinning it so a failover converges.
 	DirectiveCert = "cert" // Payload = a JSON CertBundle (cert-only); the agent pairs it with the
 	//                        key it holds and writes both to the DRBD volume, where the TLS
 	//                        terminator hot-reloads it (V1.6b renewal, cloud-scheduled).
 	DirectiveCertRequest = "cert-request" // Payload = the DNS name; the node generates a keypair +
 	//                        CSR (the private key stays home — [[cloud-issues-certs-not-node]]) and
 	//                        uploads the CSR on its next report (ReportRequest.CSR). The cloud signs
-	//                        it (DNS-01) and returns the cert via DirectiveCert (V2.2b, 3-leg).
+	//                        it (DNS-01) and returns the cert via DirectiveCert.
 	DirectiveAgentUpdate = "agent-update" // Payload = a JSON AgentUpdate; the node fetches the signed
 	//                        host-agent binary, verifies it against its release keyring, and — only on
 	//                        a valid signature — stages+arms it for the V3.4b Type=notify trial. A
-	//                        bad/absent signature is refused, current kept (V3.4c, self-update).
+	//                        bad/absent signature is refused, current kept.
 	DirectiveServiceInstall = "service-install" // Payload = a CATALOG NAME (a slug, e.g.
 	//                        "home-assistant"). The node fetches that name's signed manifest from the
 	//                        catalog, verifies it against the V3.4c release keyring, renders quadlet
 	//                        units, provisions the service subvolume (Primary only), and rewrites the
 	//                        promoter chain inside the M3.4 maintenance bracket — health-gated, with
-	//                        the chain reverted on failure (V3.16d). Deliberately a NAME and not the
+	//                        the chain reverted on failure. Deliberately a NAME and not the
 	//                        manifest itself: shipping the document down this channel would make the
 	//                        directive a second delivery path for signed content, and the node would
 	//                        then be trusting the sender rather than the signature. Sent by the cloud,
 	//                        or injected locally by `briard service install` over the admin socket
-	//                        (V3.16b) — both land in the same dispatch.
+	//                        — both land in the same dispatch.
 	DirectiveServicePrewarm = "service-prewarm" // Payload = a CATALOG NAME, as service-install. Renders
 	//                        the quadlet units and pulls the images WITHOUT touching the promoter chain,
 	//                        the volume, or what is currently serving -- the warm-standby half, made a
-	//                        named operation (V3.17b2).
+	//                        named operation.
 	//
 	//                        WHY IT IS ITS OWN KIND rather than "service-install on a node that happens
 	//                        not to be Primary", which is what a secondary already did.
@@ -248,13 +248,13 @@ const (
 	//                        which is what lets the cloud fan it out to every anchor before committing
 	//                        anything.
 	DirectivePair = "pair" // Payload = a JSON MeshSpec: reconcile this node's DRBD to a target mesh
-	//                        (runtime anchor pairing, V3.6b). The serving primary adjusts in place
+	//                        (runtime anchor pairing). The serving primary adjusts in place
 	//                        (keeps its data); a blank joiner (anchor/witness) brings up and resyncs
 	//                        as SyncTarget. The cloud computes the mesh and is the authorized sender
-	//                        (V3.6c); a stub injects it in the V3.6b test. Blank-join only — re-homing
+	//                       ; a stub injects it in the V3.6b test. Blank-join only — re-homing
 	//                        an already-seeded island is V3.6c.
 	DirectiveHandover = "handover" // Payload = "" (plain), "keep-masked", or "unmask". Give this node's
-	//                        work to a peer -- a PLANNED failover (V3.17c2-iv-6), which is what lets a
+	//                        work to a peer -- a PLANNED failover, which is what lets a
 	//                        healthy node reboot into a new generation while its peer serves the house.
 	//                        Runs drbd-reactorctl's own `evict`; see the guest verb for why that rather
 	//                        than a demote dance.
@@ -267,7 +267,7 @@ const (
 	//                        `keep-masked` leaves the node ineligible to take the work back, which the
 	//                        reboot path needs so an unverified generation cannot reclaim the house on
 	//                        the way up; `unmask` releases that and evicts nothing. Sent by the cloud
-	//                        when rolling a pair, or injected locally by `briard handover` (V3.17c2-iv-9)
+	//                        when rolling a pair, or injected locally by `briard handover`
 	//                        -- both land in the same dispatch.
 )
 
@@ -281,7 +281,7 @@ type CertBundle struct {
 	Cert string `json:"cert"` // full chain PEM
 }
 
-// AgentUpdate is the payload of a DirectiveAgentUpdate (V3.4c): a signed host-agent binary the
+// AgentUpdate is the payload of a DirectiveAgentUpdate: a signed host-agent binary the
 // cloud offers a node for self-update. The node fetches URL, verifies the detached signature
 // Sig against its release keyring (Ed25519), and stages+arms it for the V3.4b Type=notify trial
 // ONLY on a valid signature — a bad or absent signature is refused and the running binary is
@@ -294,7 +294,7 @@ type AgentUpdate struct {
 	Sig     string `json:"sig"`     // base64 detached Ed25519 signature over the exact artifact bytes
 }
 
-// MeshPeer is one node's placement in a DRBD pairing mesh (V3.6b). The sender (the cloud, or the
+// MeshPeer is one node's placement in a DRBD pairing mesh. The sender (the cloud, or the
 // V3.6b test) computes the whole mesh and sends the same peer set to every node; each renders it
 // into its DRBD .res. Disk empty marks the diskless witness (the quorum tiebreaker, DESIGN §2).
 type MeshPeer struct {
@@ -320,7 +320,7 @@ type MeshSpec struct {
 	Witness    *MeshWitness `json:"witness,omitempty"`
 }
 
-// MeshWitness carries the host-side cloud-witness forwarder wiring for a managed pairing (V3.6c).
+// MeshWitness carries the host-side cloud-witness forwarder wiring for a managed pairing.
 // Non-nil only when the mesh's diskless voter is the forwarded V3.1d cloud witness, reached through
 // each anchor's OWN host witness-forwarder over a private guest↔host link ([[cloud-witness-v3-1d]],
 // [[logic-on-host-by-default]]). The recipient anchor uses it to (a) render the explicit-connection
@@ -337,7 +337,7 @@ type MeshWitness struct {
 	ServerName string `json:"server_name"` // expected SAN on the witness-proxy server cert
 }
 
-// The north-bound control seam (V1.1d). A node POSTs its status up and gets any
+// The north-bound control seam. A node POSTs its status up and gets any
 // pending directives back in the same response -- poll-based + node-initiated, so it
 // works from behind NAT (the v2-cloud shape). Versioned paths so node<->controller
 // can't silently drift.
@@ -352,7 +352,7 @@ const (
 	ReadyzPath    = "/readyz"       // deploy readiness: 200+serving when the schema matches this binary, else 503 (V2.5d)
 )
 
-// Readyz is a controller instance's deploy-readiness self-report (V2.5d): the /readyz body,
+// Readyz is a controller instance's deploy-readiness self-report: the /readyz body,
 // also the 503 body the gate returns while not serving. State is "serving" (200),
 // "starting" (503 -- store unreachable, or the migration hasn't run yet), or "superseded"
 // (503 -- a newer instance migrated the DB past this binary; forward-only, so it stands down
@@ -364,7 +364,7 @@ type Readyz struct {
 }
 
 // ReportRequest is a node's periodic status report. CSR carries a DER-encoded certificate
-// signing request when the node is responding to a DirectiveCertRequest (V2.2b): the node
+// signing request when the node is responding to a DirectiveCertRequest: the node
 // generated the keypair at home and uploads only the CSR for the cloud to sign. Empty on
 // every other report.
 type ReportRequest struct {
@@ -407,7 +407,7 @@ type ClusterView struct {
 	Nodes   []NodeReport `json:"nodes"`
 }
 
-// Event is one entry in a node's transition/alert history (V2.1g), the read-side mirror of
+// Event is one entry in a node's transition/alert history, the read-side mirror of
 // the persisted store event -- like NodeReport mirrors NodeStatus. Seq is the per-node
 // monotonic cursor (pass the last seen as `after` to page forward). Tenant is not on the wire
 // (single-tenant, and the controller keys on its own tenant, not a client-supplied one).

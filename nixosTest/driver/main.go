@@ -63,14 +63,14 @@ func main() {
 		// to this MAC so it matches qemu's mac=, else inbound frames to the device's (random) MAC
 		// never reach the guest. The real agent derives it (deriveMAC); a driver-based test sets it.
 		ServiceMAC: os.Getenv("SERVICE_MAC"),
-		// Net substrate (V3.6d): "" (bridge) opens SERVICE_TAP by name; "macvtap" attaches it as a
-		// macvtap chardev via the NET_WRAP_BIN fd-passing wrapper (§5). Every driver-based test now
+		// Net substrate: "" (bridge) opens SERVICE_TAP by name; "macvtap" attaches it as a
+		// macvtap chardev via the NET_WRAP_BIN fd-passing wrapper. Every driver-based test now
 		// sets macvtap (the V3.6d migration is finished); the passthrough stays so a bridge spike
 		// can still be run by unsetting NET_MODE, for as long as the fallback is supported.
 		NetMode:    os.Getenv("NET_MODE"),
 		NetWrapBin: os.Getenv("NET_WRAP_BIN"),
 		SerialLog:  os.Getenv("GUEST_SERIAL"), // capture guest console for debugging (empty = discard)
-		// V3.17c2: arm the boot selector for this launch only (SMBIOS type-11 -> grub).
+		// arm the boot selector for this launch only (SMBIOS type-11 -> grub).
 		BootStaging: os.Getenv("BOOT_STAGING") != "",
 		QMPSock:     os.Getenv("QMP_SOCK"), // empty = no monitor, as for every other test
 	})
@@ -87,11 +87,11 @@ func main() {
 		},
 		FreshInit: true, // the test always starts from a blank data disk
 		// The ordered unit: data mount -> payload container -> VIP claim. NO_PAYLOAD drops the
-		// middle member, which is the SHIPPED shape (V3.15: the payload slot is optional, and
+		// middle member, which is the SHIPPED shape (the payload slot is optional, and
 		// naming a unit that does not exist fails the whole chain and takes the VIP with it).
 		// It mirrors what the host agent derives from whether a service is installed, and it is
 		// what lets a test that has no interest in a workload boot the artifact a stranger
-		// installs rather than a fixture variant of it (V3.17e).
+		// installs rather than a fixture variant of it.
 		Promoter: promoterUnits(os.Getenv("NO_PAYLOAD") == ""),
 	}
 
@@ -108,13 +108,13 @@ func main() {
 	defer conn.Close()
 	g := guestagent.NewClient(conn)
 
-	// V3.17c2: the boot-selector harness. Deliberately BEFORE bring-up and returning early
+	// the boot-selector harness. Deliberately BEFORE bring-up and returning early
 	// -- this proves one mechanism (which generation a launch comes up on) and nothing else,
 	// so it runs with no DRBD, no payload and no upgrade orchestration anywhere near it.
 	// Each invocation is one boot; the testScript stops the unit and starts another.
 	if os.Getenv("BOOT_SELECT") != "" {
 		runBootSelect(ctx, g, os.Getenv("STAGE_BOOT"))
-		// V3.17c2-ii: this launch owns the guest's whole lifecycle, so it ends the guest
+		// this launch owns the guest's whole lifecycle, so it ends the guest
 		// itself -- an ACPI power-off over QMP -- instead of being killed and taking QEMU
 		// down with it. The deferred Stop is a power cut, and this sequence power-cuts a
 		// guest that has just rewritten its own bootloader, which is what made the test
@@ -123,7 +123,7 @@ func main() {
 		// Ask the guest OS itself, over the channel we already hold, and confirm by watching
 		// the VM disappear. NOT the ACPI button: under this NESTED harness an L2 guest never
 		// acts on it, though the identical disk, qemu build and command power off in ~2 s on
-		// real qemu (B.51). Either way the guest must stop CLEANLY here -- the alternative is
+		// real qemu. Either way the guest must stop CLEANLY here -- the alternative is
 		// killing QEMU moments after the guest rewrote its own bootloader, which made the
 		// next boot hang about half the time.
 		down, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -134,7 +134,7 @@ func main() {
 		if err := guest.WaitStopped(down, 25*time.Second); err != nil {
 			// Expected NESTED, and only nested: an L2 guest under a nixosTest L1 never
 			// completes a shutdown by any trigger, while the identical disk and qemu build
-			// power off in ~2 s on real qemu (B.51). Falling through to the deferred Stop
+			// power off in ~2 s on real qemu. Falling through to the deferred Stop
 			// power-cuts it -- acceptable here only because the wait above has left the
 			// guest idle with its writes flushed, which is what stops this test flaking.
 			log.Printf("guest did not stop cleanly, falling back to the power cut: %v", err)
@@ -155,13 +155,13 @@ func main() {
 	fmt.Println("CONVERGED") // the testScript waits for this marker
 
 	// BROKEN_SYSTEM used to drive a managed upgrade here and expect the health-gate to trip
-	// (M3.3, managed-upgrade.nix). It was retired with V3.17(c2-v): the OS upgrade sequence it
+	//. It was retired with V3.17(c2-v): the OS upgrade sequence it
 	// called -- guest.Manager.Upgrade -- no longer exists, because an OS upgrade rolls back to
 	// a snapshot of the OS disk and only the HOST can take or restore one. This driver launches
 	// its guest but is not the host agent, so the sequence is no longer its to drive, and the
 	// broken-generation proof is rebuilt on the new shape by V3.17(f).
 	//
-	// V3.17b: if handed a target the guest does NOT hold, pull it in over a binary cache
+	// if handed a target the guest does NOT hold, pull it in over a binary cache
 	// and switch to it -- the delivery half §8.5 always assumed and never had.
 	if target := os.Getenv("STAGE_SYSTEM"); target != "" {
 		runStage(ctx, g, target, guestagent.StageSource{
@@ -248,7 +248,7 @@ func runStage(ctx context.Context, g *guestagent.Client, target string, src gues
 	}
 	fmt.Println("STAGED")
 
-	// V3.17c1: decide HOW to activate before activating, against a REAL toplevel. The unit
+	// decide HOW to activate before activating, against a REAL toplevel. The unit
 	// tests cover the policy; what only a live guest can prove is that the four boot
 	// components are actually readable where we think they are (`readlink` on
 	// kernel/initrd/kernel-modules/systemd, `cat` on kernel-params) on both the booted
@@ -287,7 +287,7 @@ func runStage(ctx context.Context, g *guestagent.Client, target string, src gues
 // ctx. Every control-channel call wants a bound of its own -- a hung guest must surface as a
 // failed step, not a hung driver -- and the bound differs per call (a read is seconds, a
 // fetch is minutes). It was a closure inside runStage until the staged broken upgrade needed
-// the same thing (V3.17e).
+// the same thing.
 func bounded(ctx context.Context) func(time.Duration, func(context.Context) error) error {
 	return func(d time.Duration, f func(context.Context) error) error {
 		c, cancel := context.WithTimeout(ctx, d)

@@ -49,7 +49,7 @@
 # Signing is a deliberate act with an offline key, never CI's (V3.7f custody).
 # ⚠️ `keygen`'s default private-key path is ./cache-priv-key.pem — i.e. THIS repo,
 # which is published publicly. It is gitignored as a backstop, but pass
-# CACHE_SIGN_KEY and keep the key outside the tree. [B.74]
+# CACHE_SIGN_KEY and keep the key outside the tree.
 #
 # Subcommands:
 #   keygen     [KEYNAME]     generate the signing keypair (KEYNAME default cache.briard.io-1)

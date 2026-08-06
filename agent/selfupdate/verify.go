@@ -9,11 +9,11 @@ import (
 )
 
 // A release artifact is trusted only if it carries a valid detached Ed25519 signature from
-// the release-signing root (DESIGN §8.8 "Signing"). The agent verifies BEFORE it stages —
+// the release-signing root. The agent verifies BEFORE it stages —
 // refuse-and-stay is the whole point: a bad or absent signature must leave the committed
 // binary untouched, never trial an unverified binary. This is the client half of the four
 // key-management points (keyring / offline-blesses-warm root / M-of-N + escrow /
-// verify-or-refuse); full TUF (roles, timestamp/snapshot freshness) is deferred (V3.4c).
+// verify-or-refuse); full TUF (roles, timestamp/snapshot freshness) is deferred.
 
 // ErrUnsigned is returned when an artifact arrives with no signature — refused, not trialed.
 var ErrUnsigned = errors.New("selfupdate: unsigned artifact refused")

@@ -1,4 +1,4 @@
-# Shared scaffolding for the DRBD failover nixosTests (B.4). Each test supplies
+# Shared scaffolding for the DRBD failover nixosTests. Each test supplies
 # its topology (a node list) and its own testScript; this builds the resource
 # config and the per-node NixOS module they all share.
 #
@@ -12,7 +12,7 @@ let
   inherit (pkgs) lib;
 
   # The promoter's ordered unit, identical everywhere it's used. The payload is a member only
-  # where one is installed (V3.15): with an empty slot the unit does not exist, and naming a
+  # where one is installed: with an empty slot the unit does not exist, and naming a
   # non-existent unit fails the whole chain — taking the VIP down with it. The front door is
   # not listed here at all; it rides briard-vip (wantedBy + partOf), so it tracks the primary
   # either way. This mirrors what the host agent writes in production (host.promoterUnits).
@@ -30,7 +30,7 @@ let
     '';
 
   # r0 over the node list. Per-node volume form so a witness can be `disk none`;
-  # the production safety config (DESIGN §2). new-current-uuid then needs the
+  # the production safety config. new-current-uuid then needs the
   # volume id (r0/0) — the one testScript quirk of this form.
   mkResource =
     nodes:

@@ -1,5 +1,5 @@
-# V3.4b: the host-agent self-update PIVOT — a frozen, agent-independent commit/revert
-# mechanism gated purely by systemd `Type=notify` (DESIGN §8.8). This test proves the
+# the host-agent self-update PIVOT — a frozen, agent-independent commit/revert
+# mechanism gated purely by systemd `Type=notify`. This test proves the
 # mechanism itself, hermetically (a single VM, NO nested guest): it installs the frozen
 # briard-agent.service + the two dumb wrapper scripts, then drives stand-in trial binaries
 # (nixosTest/briard-selfupdate-stub) through it and asserts the commit-or-revert outcome.

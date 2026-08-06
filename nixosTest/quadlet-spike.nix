@@ -1,4 +1,4 @@
-# SPIKE (V3.16, not a product test) — can a service be *installed at runtime* as a podman pod,
+# SPIKE — can a service be *installed at runtime* as a podman pod,
 # and does that pod behave as a member of the promoter chain?
 #
 # The question behind it: V3.16 wants `briardctl service install` to put a service on a node with
@@ -11,7 +11,7 @@
 #
 # It boots the SHIPPED guest — no payload — and installs a two-container pod onto it, which is
 # exactly the V3.16 gesture. What it is deliberately NOT: installing onto an already-promoted node
-# (that needs the maintenance bracket, M3.4) or any manifest/catalog machinery. Mechanism only.
+# (that needs the maintenance bracket) or any manifest/catalog machinery. Mechanism only.
 #
 # Runs under the `debug` tag: it answers a design question, and is either promoted into the real
 # V3.16 test or deleted once it has.

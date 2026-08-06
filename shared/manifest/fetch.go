@@ -26,12 +26,12 @@ var ErrNoVerifier = errors.New("manifest: no release keyring — every service m
 
 // Verifier checks a detached signature over exact bytes. *selfupdate.Keyring satisfies it, and
 // that is the point: the catalog reuses the V3.4c release trust root rather than introducing a
-// second one. A narrow interface for dependency injection, not a new seam (AGENTS §4.6).
+// second one. A narrow interface for dependency injection, not a new seam.
 type Verifier interface {
 	Verify(artifact, sig []byte) error
 }
 
-// Catalog fetches signed service manifests from the published catalog (OSS §10.1 — a signed,
+// Catalog fetches signed service manifests from the published catalog (a signed,
 // versioned, static, mirrorable artifact at a dumb URL, the apt-mirror shape rather than an
 // API). BaseURL is the catalog root, served from briard.io; Client is optional.
 //

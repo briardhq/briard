@@ -1,5 +1,5 @@
 # V1.2a (converge-and-serve, per-service OCI form) — the PRIMARY converge case
-# (DESIGN §7.7). The payload writes the service data, so its OCI image is the
+#. The payload writes the service data, so its OCI image is the
 # data-format identity. The data carries the pinned image ref — here an IMMUTABLE
 # CONTENT DIGEST (the image id), proving the pin is by content, not a mutable tag — and a
 # promoting node re-creates the container from *that* image (pre-staged on every node —

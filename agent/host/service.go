@@ -17,7 +17,7 @@ import (
 	"briard.io/shared/model"
 )
 
-// Runtime service install (V3.16d). The host orchestrates; the guest is dumb hands.
+// Runtime service install. The host orchestrates; the guest is dumb hands.
 //
 // THE SHAPE, and why it is a maintenance bracket: since V3.15 a shipped node mounts, PROMOTES and
 // serves the landing page with zero services, so by the time anyone installs one the resource is
@@ -28,13 +28,13 @@ import (
 //	fetch+verify manifest -> render -> render units (this node) -> provision (Primary only)
 //	  -> [ pause -> rewrite chain -> resume ] -> health-gate -> revert the chain on failure
 //
-// The bracket has more than one caller and no interlock (B.46). The interim guard is an
+// The bracket has more than one caller and no interlock. The interim guard is an
 // assertion: refuse to start if the promoter is already paused, so an overlap fails loudly at the
 // beginning instead of corrupting someone else's bracket from the middle. It cannot PREVENT the
 // race — a pause can still land between the check and ours — and is not claimed to.
 
 // serviceInstaller is the slice of the guest client an install drives. *guestagent.Client
-// satisfies it; a fake drives the test. Narrow interface for DI, not a seam (AGENTS §4.6).
+// satisfies it; a fake drives the test. Narrow interface for DI, not a seam.
 type serviceInstaller interface {
 	Status(ctx context.Context, resource string) (model.QuorumState, error)
 	ServiceRender(ctx context.Context, files map[string]string, stale []string) error
@@ -47,7 +47,7 @@ type serviceInstaller interface {
 	PayloadStop(ctx context.Context, unit string) error
 	Adjust(ctx context.Context, req guestagent.ProvisionRequest) error
 	PayloadHealth(ctx context.Context, url string) (bool, error)
-	// Snapshot/Restore are the {data} half of the rollback (§7.4): a broken UPGRADE must put
+	// Snapshot/Restore are the {data} half of the rollback: a broken UPGRADE must put
 	// the service's data subvolume back to its pre-upgrade point, not only take the service out
 	// of the promoter chain. Fresh installs (no prior data) never call them.
 	Snapshot(ctx context.Context, dataDir, dest string) error
@@ -66,11 +66,11 @@ const healthGate = 5 * time.Minute
 // revertBudget bounds the rollback, on its own DETACHED deadline. The health gate's most likely
 // failure is the install budget expiring, and a revert inheriting that dead context could neither
 // restore data nor resume the promoter — leaving the node mid-bracket exactly when the install
-// went wrong (B.13). So the undo path never shares a deadline with the thing it undoes.
+// went wrong. So the undo path never shares a deadline with the thing it undoes.
 const revertBudget = 3 * time.Minute
 
 // applyServicePrewarm renders a catalogued service's units and pulls its images, and stops there
-// (V3.17b2). It is the warm-standby half on its own: no provisioning, no promoter change, no
+// . It is the warm-standby half on its own: no provisioning, no promoter change, no
 // health gate — nothing that alters what this node is currently serving.
 //
 // It runs the same fetch/verify/render/warm prefix as an install, deliberately sharing the code
@@ -122,11 +122,11 @@ func (cfg Config) applyServicePrewarm(ctx context.Context, g serviceInstaller, d
 }
 
 // applyServiceInstall installs — or UPGRADES — the catalogued service named by the directive
-// payload, returning the terminal outcome (announce-before-act, V2.3). Install and upgrade are the
+// payload, returning the terminal outcome (announce-before-act). Install and upgrade are the
 // SAME path: install is an upgrade from "empty" to the target. Idempotent by construction —
 // re-installing the same manifest re-renders identical units and reuses the existing subvolume.
 //
-// The failure contract is the point of the path (§7.4, DESIGN §7 flow 4): a target that never
+// The failure contract is the point of the path: a target that never
 // becomes healthy leaves the node serving what it served before. For a fresh install that is the
 // empty zero-service chain; for an UPGRADE it is the prior manifest AND its data — the service-level
 // twin of M3.3's {code+data} OS rollback. So the path snapshots the data before the switch and, on
@@ -181,7 +181,7 @@ func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d
 	// boot-time — so a service installed AFTER boot would never have them run, and the
 	// containers' Pull=never would then fail the whole chain at promotion. Install time is also
 	// the right moment on its own terms: it is where a human is watching and the CLI can report
-	// the failure, whereas the failover path must never pull (DESIGN §8.5). The boot-time unit
+	// the failure, whereas the failover path must never pull. The boot-time unit
 	// stays what it is — a RE-warm on subsequent boots, not the primary fetch.
 	//
 	// This is also the one point where an offline node legitimately fails: `briard service
@@ -207,7 +207,7 @@ func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d
 	dataDir := quadlet.DataRoot(m.Name)
 
 	// Snapshot the rollback point BEFORE the switch, whenever a service is already installed — its
-	// data is what a broken upgrade can poison (M3.3), and the read-only snapshot on the replicated
+	// data is what a broken upgrade can poison, and the read-only snapshot on the replicated
 	// volume is what a failed gate restores. The snapshot is taken live; the data is quiesced on the
 	// rollback path, where `data.restore` needs the subvolume's bind released.
 	var snap string
@@ -276,7 +276,7 @@ func (cfg Config) cacheService(raw []byte) error {
 // rebuilds the chain it had, rather than reverting to whatever the environment describes.
 //
 // The rendered output is returned rather than discarded because the chain alone is not enough
-// (B.55). The units it names live under /run/containers/systemd — tmpfs — so a guest reboot
+// . The units it names live under /run/containers/systemd — tmpfs — so a guest reboot
 // erases them while this cache survives, leaving a promoter chain pointing at unit files that do
 // not exist. restoreService puts them back; see there for why re-rendering is the canonical
 // answer rather than persisting them somewhere durable.
@@ -418,12 +418,12 @@ func (cfg Config) adjustChain(ctx context.Context, g serviceInstaller, chain []s
 // data (an upgrade), or the empty zero-service chain (a fresh install) — and reports the terminal
 // outcome. It runs on a DETACHED, freshly-budgeted context (revertBudget): the most likely trigger
 // is the health gate's deadline expiring, and a revert inheriting that dead deadline could restore
-// nothing (B.13).
+// nothing.
 //
 // The whole rollback runs under ONE pause so the promoter cannot restart the broken service between
 // steps: stop the broken units → restore the data → put the prior units + manifest back → point the
 // chain at the prior → resume, which starts the prior service fresh. Data is restored BEFORE code,
-// the order the guest manager's rollback uses (§7.4) — and if the data cannot be rolled back the
+// the order the guest manager's rollback uses — and if the data cannot be rolled back the
 // promoter is deliberately left PAUSED rather than resumed onto poisoned data.
 func (cfg Config) revert(ctx context.Context, g serviceInstaller, d api.Directive, dataDir string, next quadlet.Rendered, prior *quadlet.Rendered, priorSubdirs []string, priorRaw, snap string, previous []string, logf func(string, ...any), cause error) api.DirectiveOutcome {
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), revertBudget)
@@ -438,8 +438,7 @@ func (cfg Config) revert(ctx context.Context, g serviceInstaller, d api.Directiv
 	if err := g.ReactorPause(rctx, cfg.ReactorSnippet); err != nil {
 		return bothFailed("pause the promoter", err)
 	}
-	// Stop the just-installed CONTAINERS (not the pod — that would unmount the shared volume,
-	// V3.16i): releases the data subvolume's bind (restore needs it) and lets them start fresh on
+	// Stop the just-installed CONTAINERS (not the pod — that would unmount the shared volume): releases the data subvolume's bind (restore needs it) and lets them start fresh on
 	// resume.
 	cfg.quiesce(rctx, g, next.ContainerUnits, logf)
 
@@ -480,7 +479,7 @@ func (cfg Config) revert(ctx context.Context, g serviceInstaller, d api.Directiv
 // on it passes a broken install (surfaced by V3.16i). Probing the service directly is also the
 // shape multi-service needs: each service gated on its own endpoint, not one VIP /healthz that
 // cannot reflect N of them. The front door's per-domain routing to runtime services (and the
-// matching steady-state health) is deferred with the routing work [B.48].
+// matching steady-state health) is deferred with the routing work.
 func (cfg Config) awaitHealthy(ctx context.Context, g serviceInstaller, healthURL string) error {
 	if healthURL == "" {
 		return nil // no probe endpoint (a witness never installs; a valid manifest always has one)
@@ -504,7 +503,7 @@ func (cfg Config) awaitHealthy(ctx context.Context, g serviceInstaller, healthUR
 
 // fetchManifest pulls the named service's signed manifest from the catalog and returns it with
 // the exact bytes that were signed — the bytes are what gets recorded on the volume, because the
-// content hash of THOSE is the service identity (V3.16c).
+// content hash of THOSE is the service identity.
 func (cfg Config) fetchManifest(ctx context.Context, name string) (manifest.Manifest, []byte, error) {
 	kr, err := selfupdate.NewKeyring(cfg.UpdateKeyring)
 	if err != nil {

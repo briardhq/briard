@@ -60,7 +60,7 @@ func TestQEMUArgsTwoNICOrder(t *testing.T) {
 
 // The witness NIC must enumerate last: system (net1/eth1) < service (net2/eth2) <
 // witness (net3/eth3), so eth3 is the private guest<->host link on a uniform
-// managed guest (V3.6c). Ordering is by -device position (net.ifnames=0).
+// managed guest. Ordering is by -device position (net.ifnames=0).
 func TestQEMUArgsWitnessNICOrder(t *testing.T) {
 	got := strings.Join(qemuArgs(QEMUSpec{
 		Accel: "tcg", ControlSock: "/s", SystemTap: "sys0", ServiceTap: "svc0", WitnessTap: "wit0",
@@ -83,7 +83,7 @@ func TestQEMUArgsSystemTapOnly(t *testing.T) {
 	}
 }
 
-// NetMacvtap renders the service + system NICs as fd-attached macvtaps (§5): qemu
+// NetMacvtap renders the service + system NICs as fd-attached macvtaps: qemu
 // gets `-netdev tap,fd=N` (no ifname=), with the deterministic fd map system->3,
 // service->4. MACs still render (pinned onto the macvtap by the launch wrapper).
 func TestQEMUArgsMacvtap(t *testing.T) {
@@ -109,7 +109,7 @@ func TestQEMUArgsMacvtap(t *testing.T) {
 }
 
 // Even under NetMacvtap, the witness NIC stays a PLAIN tap (ifname=), never fd=: it
-// is the private guest<->host link and macvtap would isolate it (V3.6c).
+// is the private guest<->host link and macvtap would isolate it.
 func TestQEMUArgsMacvtapWitnessStaysTap(t *testing.T) {
 	got := strings.Join(qemuArgs(QEMUSpec{
 		Accel: "tcg", ControlSock: "/s", NetMode: NetMacvtap,
@@ -191,7 +191,7 @@ func TestLaunchExecMacvtap(t *testing.T) {
 	}
 }
 
-// V3.17c2: the boot selector is per-launch and OFF by default. The default matters more
+// the boot selector is per-launch and OFF by default. The default matters more
 // than the arming does -- every ordinary launch, including the one that rolls a failed
 // upgrade back, is the one that must NOT carry the flag.
 func TestQEMUArgsBootStaging(t *testing.T) {
@@ -210,7 +210,7 @@ func TestQEMUArgsBootStaging(t *testing.T) {
 	}
 }
 
-// The monitor is opt-in per launch (V3.17c2): a guest that never needs stopping or
+// The monitor is opt-in per launch: a guest that never needs stopping or
 // resetting should carry no total-control socket at all, so empty renders nothing.
 func TestQEMUArgsQMPSocket(t *testing.T) {
 	off := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s"}), " ")
@@ -224,7 +224,7 @@ func TestQEMUArgsQMPSocket(t *testing.T) {
 	}
 }
 
-// QMP addresses block devices by id, so the root drive must carry one (V3.17c2).
+// QMP addresses block devices by id, so the root drive must carry one.
 func TestQEMUArgsRootDriveID(t *testing.T) {
 	got := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s", DiskImage: "/var/lib/briard/guest.qcow2"}), " ")
 	if !strings.Contains(got, "file=/var/lib/briard/guest.qcow2,if=virtio,media=disk,id="+RootDriveID) {

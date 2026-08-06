@@ -7,7 +7,7 @@
 # doesn't wait on the payload), then payload, then mount — and demotes. The
 # majority (2 of 3) keeps quorum, promotes a survivor, and serves the VIP intact.
 #
-# The on-no-quorum decision (DESIGN §2/§13) is io-error, not suspend-io: the
+# The on-no-quorum decision is io-error, not suspend-io: the
 # self-fence is drbd-reactor *stopping* the unit and suspend-io would wedge that
 # stop in D-state. Both bar minority writes, so safety (Principle 3) holds.
 { pkgs, guestModule }:
@@ -45,7 +45,7 @@ pkgs.testers.runNixOSTest {
         m.succeed("drbdadm create-md --force r0")
         m.succeed("systemctl start drbd@r0.target")
 
-    # Offline failover (§2): sever any default route and assert it's gone, so the
+    # Offline failover: sever any default route and assert it's gone, so the
     # self-fence + survivor takeover are proven to need zero internet — a local
     # routing fact, not a curl to a public IP (vacuous in the WAN-less test sandbox).
     # DRBD + VIP are directly-connected (LAN), so isolation/promotion are unaffected.
@@ -89,7 +89,7 @@ pkgs.testers.runNixOSTest {
     assert len(primaries) == 1, f"expected one primary among survivors, got {primaries}"
     surv_primary = next(m for m in survivors if role(m) == "Primary")
 
-    # ---- REUNION (V2.6): heal the partition -> the fenced node rejoins, resyncs, and does NOT
+    # ---- REUNION: heal the partition -> the fenced node rejoins, resyncs, and does NOT
     # re-promote (invariants 9/10/11). The break-only half above proved the majority survives; this
     # proves the minority comes home cleanly -- the reconnection audit's core case (assert state
     # *equality* after the heal, not just that the link came back).

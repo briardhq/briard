@@ -1,4 +1,4 @@
-# B.30 — the maintenance-mode CONTRACT suite. "stop drbd-reactor == maintenance mode" (M3.4) is
+# B.30 — the maintenance-mode CONTRACT suite. "stop drbd-reactor == maintenance mode" is
 # an abuse that rides on properties nothing enforced; B.28 was a violation of them caught only
 # incidentally, through a flaky managed-upgrade. This asserts the contract DIRECTLY, so the next
 # violation fails a named gate instead of hiding.
@@ -99,7 +99,7 @@ pkgs.testers.runNixOSTest {
     # commands with no decision in it, while reaching it needs a nested guest plus a host on the
     # far side of a virtio-serial channel. What that gives up is coverage of the verb's own
     # plumbing — the class of defect where the unit's PATH lacks a binary, which bit us once
-    # (V3.17c2-iv-6) — and that is carried by the lab fleet demos, which run the real agent.
+    # — and that is carried by the lab fleet demos, which run the real agent.
     # The DURATION is reactor-pause-deadlock's gate, not this test's. Keep this in step with the verb.
     node1.succeed("rm -f ${beforeOverride}")
     node1.succeed("systemctl daemon-reload")

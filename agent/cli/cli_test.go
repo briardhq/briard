@@ -150,7 +150,7 @@ func TestSockDefaultFollowsEnv(t *testing.T) {
 
 // `briard handover` sends the right mode and, crucially, does NOT claim who took over: the node
 // cannot see that (drbd-reactorctl evict says "not me", never "you"), so a CLI that named a
-// successor would be inventing the one fact the operator ran the command for (V3.17c2-iv-9).
+// successor would be inventing the one fact the operator ran the command for.
 func TestHandoverModes(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -203,7 +203,7 @@ func TestHandoverExitsNonZeroWhenRefused(t *testing.T) {
 
 // `briard os upgrade` is the cloudless node's ONLY route to a new OS, and the operator's escape
 // hatch on a managed one -- the per-home upgrade window binds the cloud's pusher, never a human
-// at the machine (V3.17c2-iv-8).
+// at the machine.
 func TestOSUpgradeSubmitsTheClosure(t *testing.T) {
 	const closure = "/nix/store/abc-nixos-system"
 	sock, seen := fakeAgent(t, api.DirectiveOutcome{State: api.OutcomeDone})

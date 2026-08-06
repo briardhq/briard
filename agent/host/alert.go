@@ -11,7 +11,7 @@ import (
 
 // redundancyAlerter fires an edge-triggered alert when a data node loses replica
 // redundancy -- still quorate and serving, but a peer connection dropped, so "one more
-// failure would cause an outage" (V1.3) -- and again (recovered) when all replicas
+// failure would cause an outage" -- and again (recovered) when all replicas
 // reconnect. It is the agent-side signal derived from the DRBD/quorum state the observe
 // loop already reads. Edge-triggered + primed on the first reading so a steady degrade
 // doesn't spam and startup (post-convergence) doesn't false-positive. Not built on a

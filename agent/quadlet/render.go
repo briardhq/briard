@@ -1,4 +1,4 @@
-// Package quadlet renders a service manifest into podman quadlet source files (V3.16d).
+// Package quadlet renders a service manifest into podman quadlet source files.
 //
 // This is the SWAPPABLE layer of the three-part stack the manifest decision named: manifest
 // (published, signed, runtime-neutral) -> renderer (here, podman/quadlet-specific) -> systemd
@@ -12,7 +12,7 @@
 //
 // Quadlet is podman's own systemd generator: files under /run/containers/systemd become real
 // units at daemon-reload, which is what moves unit generation from BUILD time to RUN time. The
-// generator needs no integration — podman ships it and virtualisation.podman.enable (V3.15)
+// generator needs no integration — podman ships it and virtualisation.podman.enable
 // already pulls it in.
 package quadlet
 
@@ -41,7 +41,7 @@ type Rendered struct {
 	// ContainerUnits are the per-container .service units WITHOUT the pod. They are what holds the
 	// data Volume bind, and the ONLY units a maintenance op may stop to release it — never the pod.
 	//
-	// Why never the pod (V3.16i, traced in a VM): `systemctl stop <pod>` makes podman `pod stop`,
+	// Why never the pod: `systemctl stop <pod>` makes podman `pod stop`,
 	// which kills the member CONTAINERS out from under their systemd units, so each container unit
 	// exits non-zero and lands in `failed` — NOT a clean stop. drbd-reactor's promoter has the
 	// target `Requires=` each member, and `Requires=` propagates a FAILURE (though not a clean
@@ -68,12 +68,12 @@ const prefix = "briard-"
 //  1. The .container does NOT reference its image as `Image=foo.image`. That form gives the
 //     container an AUTOMATIC dependency on the pull unit, which turns PROMOTION INTO A PULL —
 //     the multi-GB cold load on the failover-critical path that warm-standby exists to prevent
-//     (DESIGN §8.5). The container names the digest directly and sets Pull=never, so a cold node
+//     . The container names the digest directly and sets Pull=never, so a cold node
 //     FAILS FAST instead of fetching, exactly as briard-converge already refuses rather than
 //     pulling. Defer, don't pull, on the failover path.
 //
 //  2. AutoUpdate is never set. Podman would change image identity behind our back, breaking
-//     announce-before-act (V2.3) and the health gate. Our upgrade path owns image identity.
+//     announce-before-act and the health gate. Our upgrade path owns image identity.
 //
 // The .image units carry [Install] WantedBy=multi-user.target: boot-time, on every node, NOT
 // promoter-gated — structurally identical to today's briard-payload-warm. Nothing else gets an
@@ -140,8 +140,8 @@ func DataRoot(service string) string { return "/var/lib/briard/" + service }
 
 // SnapshotPath is the pre-upgrade rollback point for a service — a read-only sibling of its data
 // subvolume under the btrfs root's .snapshots dir (created by briard-data at mount), so it
-// replicates with the volume (§7.4). One in-flight upgrade per service, so a fixed name; a leftover
-// from a crashed upgrade is pruned by the retention GC (data.gc, V1.2b).
+// replicates with the volume. One in-flight upgrade per service, so a fixed name; a leftover
+// from a crashed upgrade is pruned by the retention GC (data.gc).
 func SnapshotPath(service string) string {
 	return "/var/lib/briard/.snapshots/" + service + "-preupgrade"
 }

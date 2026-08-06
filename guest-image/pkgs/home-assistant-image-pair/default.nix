@@ -2,7 +2,7 @@
 # real recorder schema migration, so V3.2b/c/d can drive a *real* `Manager.Upgrade`
 # (not a dummy) through the pipeline and assert the DB actually migrated + survived.
 #
-# Same hermetic-pin discipline as ./home-assistant-image (DESIGN §8.5): pull the
+# Same hermetic-pin discipline as ./home-assistant-image: pull the
 # official container by per-arch content digest, never a mutable tag, so Nix
 # reproduces it bit-for-bit. This file just pins TWO of them.
 #
@@ -34,8 +34,7 @@
 #   • v53 — MySQL-only (utf8mb4 charset conversion). No-op on SQLite.
 #   Net on SQLite: schema_version 51 → 53.
 #
-# The migration SIGNAL is schema_version, NOT column shape (corrected empirically in
-# V3.2b): HA creates a fresh DB at its code's full model shape, so a fresh 2025.11.0
+# The migration SIGNAL is schema_version, NOT column shape (corrected empirically): HA creates a fresh DB at its code's full model shape, so a fresh 2025.11.0
 # (schema 51) DB ALREADY has statistics_meta.unit_class — column presence can't
 # distinguish pre/post, so v52's ADD COLUMN is effectively a no-op on our fresh
 # from-DB (the backfill has ~no rows too). What a real migration provably moves is the

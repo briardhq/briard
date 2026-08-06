@@ -1,8 +1,8 @@
 // Package backup produces and restores an encrypted, off-site copy of a home's
 // *sacred* Home Assistant state — the `.storage` config directory plus top-level YAML —
 // the durability floor DESIGN §7.6 calls for. This is the cheap, tarball half of DR
-// (V3.3): the full btrfs-stream cold-restore ladder is deferred (B.10). The recorder DB
-// is deliberately excluded — it is disposable (§7.4), so leaving it out keeps the
+// : the full btrfs-stream cold-restore ladder is deferred. The recorder DB
+// is deliberately excluded — it is disposable, so leaving it out keeps the
 // archive small and the restore fast; the sacred data (loss = re-pair) is what we copy.
 //
 // Encrypted **client-side** with age (X25519): the archive is sealed to the household's

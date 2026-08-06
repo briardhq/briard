@@ -4,7 +4,7 @@
 # move) for the deterministic dummy; this proves the *differentiated claim* on the
 # real payload: real HA state survives a takeover. The dummy's tick counter stands
 # in for "committed data crossed the DRBD link"; HA's equivalent is its **sacred
-# `.storage`** (§7.4) — so we create the owner user through HA's own (no-auth)
+# `.storage`** — so we create the owner user through HA's own (no-auth)
 # onboarding API, which writes `.storage/auth*`, and after the kill assert that
 # account is still there on the promoted survivor. That is config-intact: the
 # config HA durably wrote replicated under protocol C and HA re-adopted it.
@@ -55,7 +55,7 @@ pkgs.testers.runNixOSTest {
         m.succeed("drbdadm create-md --force r0")
         m.succeed("systemctl start drbd@r0.target")
 
-    # Offline failover (§2) — the crux for HA: an outage that triggers failover
+    # Offline failover — the crux for HA: an outage that triggers failover
     # often kills WAN, and the 2.4 GB image must never be pulled at promotion (warm
     # standby, §8.5). Prove offline *without* probing a public IP: a curl to e.g.
     # 1.1.1.1 is a bad control — it can fail for unrelated reasons (an upstream
@@ -85,7 +85,7 @@ pkgs.testers.runNixOSTest {
 
     # Write real, durable HA config: the owner user, via the no-auth onboarding
     # step (first step, available as soon as the onboarding API is up). This lands
-    # in the sacred `.storage/auth*` (§7.4).
+    # in the sacred `.storage/auth*`.
     primary.wait_until_succeeds(f"curl -fsS -o /dev/null {VIP}/api/onboarding", timeout=60)
     primary.succeed(
         "curl -fsS -X POST -H 'Content-Type: application/json' "
@@ -98,7 +98,7 @@ pkgs.testers.runNixOSTest {
     primary.wait_until_succeeds(f"grep -rq {USER} /var/lib/briard/ha/.storage")
     primary.succeed("sync")
 
-    # Warm standby (§8.5) is what makes offline failover possible: every node — the
+    # Warm standby is what makes offline failover possible: every node — the
     # survivor included — already has the 2.4 GB image in local podman storage, so a
     # promotion never pulls. Prove it before the kill (the load runs at boot). This
     # is the real positive proof, replacing the vacuous "can't reach the internet".
@@ -118,7 +118,7 @@ pkgs.testers.runNixOSTest {
     new_primary = next(m for m in survivors if role(m) == "Primary")
     new_primary.succeed(f"grep -rq {USER} /var/lib/briard/ha/.storage")
 
-    # The recorder SQLite (§7.5) rode the same volume and HA re-opened it intact on
+    # The recorder SQLite rode the same volume and HA re-opened it intact on
     # the survivor — not quarantined as `.corrupt.<ts>` (the silent-history-loss
     # symptom §7.5 warns of, which an abrupt crash on a torn DB would trigger). This
     # is the specific SQLite-on-DRBD risk the M1.0 spike exists to retire.

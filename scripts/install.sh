@@ -1,5 +1,5 @@
 #!/bin/sh
-# briard one-command install (V3.6a, assertion b).
+# briard one-command install.
 #
 #   curl -fsSL https://get.briard.io/install.sh | sh
 #
@@ -8,15 +8,15 @@
 # the VIP, a single-node DRBD data volume (guest-side), and Briard answering at the VIP
 # on the LAN. No cloud, no name (rung 0).
 #
-# It installs NO SERVICE (V3.15). A node is a node first: ready, replicating, able to fail
+# It installs NO SERVICE. A node is a node first: ready, replicating, able to fail
 # over -- and then you choose what runs on it. So the VIP answers with Briard's own page
 # rather than a workload nobody picked, and HEALTH_URL probes that front door, which is the
 # one address that answers whether or not anything is installed.
 #
-# Cattle/pet FHS (DESIGN §8.4.1, [[v3-6-stranger-install]]):
+# Cattle/pet FHS:
 #   /opt/briard   = cattle: signed, self-updating binaries + qemu bundle + guest image.
 #                   `rm -rf /opt/briard` + reinstall = a fresh host.
-#   /var/lib/briard = pet: the DRBD data volume + identity -- survives reinstall (B.22b).
+#   /var/lib/briard = pet: the DRBD data volume + identity -- survives reinstall.
 #   /run/briard   = tmpfs flags.
 #
 # Artifact source: BRIARD_ARTIFACTS=<dir> installs from a local, already-verified staging
@@ -32,10 +32,9 @@ NIC="${BRIARD_NIC:-}"                 # host NIC to enslave/parent; empty = the 
 BRIDGE="${BRIARD_BRIDGE:-br-briard}"
 TAP="${BRIARD_TAP:-briard0}"          # the guest's service NIC (eth2, the VIP)
 DRBD_TAP="${BRIARD_DRBD_TAP:-briard-drbd0}" # the guest's DRBD NIC (eth1); idle single-node, addressed on pairing
-# Net substrate (V3.6d, §5). "macvtap" (DEFAULT) makes the guest's NICs macvtap children of the host
+# Net substrate. "macvtap" (DEFAULT) makes the guest's NICs macvtap children of the host
 # NIC directly: L2 citizenship with NO bridge and NO host-IP move, so no SSH-risk moment and no net
-# guard -- the least invasive substrate, proven green (install-macvtap) and validated ≤ bridge on the
-# §5 caveats. "bridge" is the validated fallback (BRIARD_NET_MODE=bridge): enslaves the host NIC to an
+# guard -- the least invasive substrate, proven green and validated no worse than bridge. "bridge" is the validated fallback (BRIARD_NET_MODE=bridge): enslaves the host NIC to an
 # L2 bridge and puts the guest's NICs on it as taps -- more invasive (moves the host IP), but lets a
 # user AT the host reach the guest VIP (macvtap isolates host↔guest). TAP/DRBD_TAP name the devices
 # either way.
@@ -100,7 +99,7 @@ else
 fi
 [ -x "$src/briard-agent" ] || die "staging dir $src has no briard-agent"
 install -m0755 "$src/briard-agent" "$PREFIX/agent/briard-agent"
-# The macvtap launch wrapper (V3.6d) -- the fd-passing shim the agent runs as the guest unit's
+# The macvtap launch wrapper -- the fd-passing shim the agent runs as the guest unit's
 # ExecStart under NET_MODE=macvtap. Bundled alongside the agent; a dumb, versioned shell artifact.
 NET_WRAP=""
 if [ -f "$src/briard-net-wrap" ]; then
@@ -110,9 +109,9 @@ fi
 cp -a "$src/qemu/." "$PREFIX/qemu/"
 chmod -R u+w "$PREFIX/qemu"
 cp -f "$src/nixos.qcow2" "$PREFIX/guest-image/nixos.qcow2"
-# V3.16a: `briard` -- the operator CLI, which is a MODE of the agent binary rather than a second
+# `briard` -- the operator CLI, which is a MODE of the agent binary rather than a second
 # one. Nothing under $PREFIX is on $PATH, so this symlink IS the CLI's existence as far as a user
-# is concerned. A symlink rather than a copy: self-update (V3.4b) replaces the binary in place, and
+# is concerned. A symlink rather than a copy: self-update replaces the binary in place, and
 # a copy would leave a stale CLI talking to a newer agent -- the exact skew one binary exists to
 # prevent. Best-effort: an unwritable /usr/local/bin costs the CLI, never the install.
 mkdir -p /usr/local/bin 2>/dev/null || true
@@ -137,7 +136,7 @@ mkdir -p /etc/modules-load.d && printf 'tun\n' > /etc/modules-load.d/briard.conf
 
 # ---- 4. networking: the guest's L2 substrate (bridge enslave, or macvtap) -----------
 if [ "$NET_MODE" = macvtap ]; then
-	# macvtap substrate (V3.6d, §5): the guest's NICs are macvtap children of the host NIC --
+	# macvtap substrate: the guest's NICs are macvtap children of the host NIC --
 	# full L2 citizens (unsolicited inbound, DHCP, multicast) with NO bridge and NO host-IP move.
 	# So there is no SSH-risk moment and no net guard: the host keeps its address on the physical
 	# NIC throughout, and the per-VM-start create/destroy the cattle-host model wants comes for
@@ -169,8 +168,7 @@ else
 # Enslaving the host's primary NIC to the bridge briefly moves its L3 identity; on a
 # remote-adopted box that can cut the very SSH session running this script. So the move
 # is one netlink batch (minimal window) AND armed with a self-cancelling watchdog that
-# reverts if we can't confirm we kept our footing (DESIGN §8.4.1 "do it atomically /
-# guard it"). On reboot the same net-up runs from a oneshot unit -- no SSH to guard.
+# reverts if we can't confirm we kept our footing (do it atomically, guard it). On reboot the same net-up runs from a oneshot unit -- no SSH to guard.
 # Where does the host's L3 identity live right now? On a FRESH install it's on the physical NIC.
 # On a REINSTALL (the cattle-reset gesture: `rm -rf /opt/briard` + re-run, assertion d / B.22b) the
 # bridge already exists and carries it -- a prior install enslaved the NIC and moved addr+route onto
@@ -291,7 +289,7 @@ fi
 
 # ---- 5. disks: the pet data volume + the (cattle) guest overlay ---------------------
 # data.img is the single-node DRBD backing -- pet, created once, preserved across a
-# reinstall (B.22b). The guest overlay is cattle: a writable qcow2 backed by the
+# reinstall. The guest overlay is cattle: a writable qcow2 backed by the
 # read-only base image, recreated every install (the base may have moved).
 DATA="$STATE/data.img"
 if [ ! -f "$DATA" ]; then
@@ -324,7 +322,7 @@ ExecStart=$PREFIX/net-up.sh
 WantedBy=multi-user.target
 EOF
 
-# In macvtap mode the agent renders the guest launch behind the fd-passing wrapper (V3.6d);
+# In macvtap mode the agent renders the guest launch behind the fd-passing wrapper;
 # in bridge mode neither var is set and the agent opens taps by name (the default).
 NET_ENV=""
 if [ "$NET_MODE" = macvtap ]; then
@@ -347,7 +345,7 @@ Environment=GUEST_DISK=$OVERLAY
 Environment=DATA_DISK=$DATA
 Environment=CONTROL_SOCK=$RUNDIR/ctl.sock
 Environment=NODE=guest
-# Unified NIC layout (V3.6c): SYSTEM_TAP -> the guest's eth1 (the DRBD NIC, idle single-node --
+# Unified NIC layout: SYSTEM_TAP -> the guest's eth1 (the DRBD NIC, idle single-node --
 # DRBD replicates over loopback until a pairing addresses eth1); SERVICE_TAP -> eth2, where the VIP
 # lives (VIP_DEV), held ready so a second anchor can join without a guest reboot. SYSTEM_DEV is left
 # unset: single-node needs no DRBD address, just the NIC present.

@@ -11,7 +11,7 @@ import (
 )
 
 // QMP -- QEMU's machine protocol -- is the host's control channel to the VM itself, as
-// distinct from the virtio-serial channel, which reaches the guest OS *inside* it (V3.17c2).
+// distinct from the virtio-serial channel, which reaches the guest OS *inside* it.
 // The distinction is the point: everything this file does must keep working when the guest
 // OS is wedged, mid-reboot, or not yet booted.
 //
@@ -139,7 +139,7 @@ func qmpExecute(ctx context.Context, path, cmd string, args any) (json.RawMessag
 // there was, which made the reboot leg of an OS upgrade begin by inflicting the exact
 // failure the upgrade's snapshot exists to insure against. Measured cost of getting this
 // wrong: power-cutting a guest moments after it rewrote its own bootloader hung the next
-// boot about half the time (V3.17c2-i).
+// boot about half the time.
 //
 // It does NOT escalate on its own. A guest that ignores ACPI is a decision, not a detail --
 // the caller may want to snapshot, alert, or wait longer before resorting to Stop -- so this
@@ -183,7 +183,7 @@ func (g *Guest) WaitStopped(ctx context.Context, grace time.Duration) error {
 }
 
 // SnapshotCreateLive takes the OS-upgrade rollback point on a RUNNING guest's root disk --
-// the switch path's half of what QEMUSpec.SnapshotCreate does for the reboot path (V3.17c2-v).
+// the switch path's half of what QEMUSpec.SnapshotCreate does for the reboot path.
 //
 // Going through QEMU is not a preference here: an in-band activation keeps the VM up, that
 // being the whole definition of switch-only, and qemu-img refuses an image QEMU holds open.
@@ -232,7 +232,7 @@ func (g *Guest) SnapshotDropLive(ctx context.Context) error {
 // Reset forces an immediate VM reset -- the hard reboot for a guest that is wedged past
 // talking to (its agent unreachable, ACPI ignored). It is the fallback path, not the reboot
 // mechanism: a planned reboot shuts down cleanly and relaunches, because only a relaunch can
-// change what the VM boots (the selector is a launch property, V3.17c2-i).
+// change what the VM boots (the selector is a launch property).
 func (g *Guest) Reset(ctx context.Context) error {
 	if g == nil || g.unit == "" {
 		return nil

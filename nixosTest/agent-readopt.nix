@@ -1,5 +1,5 @@
-# V3.4a: an agent restart is TRANSPARENT to the guest (DESIGN §8.8) — the
-# load-bearing prerequisite for host-agent self-update (V3.4). The guest VM runs as
+# an agent restart is TRANSPARENT to the guest — the
+# load-bearing prerequisite for host-agent self-update. The guest VM runs as
 # its own transient systemd service (briard-guest.service), a sibling cgroup of
 # briard-agent.service, so `systemctl restart briard-agent` kills only the agent's
 # cgroup and leaves qemu serving; the restarted agent RE-ADOPTS it over the persisted
@@ -78,7 +78,7 @@ pkgs.testers.runNixOSTest {
     host.wait_until_succeeds("journalctl -u briard-agent | grep -q CONVERGED", timeout=900)
     host.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=90)
 
-    # The guest runs as its OWN transient service, detached from the agent (§8.8).
+    # The guest runs as its OWN transient service, detached from the agent.
     host.succeed("systemctl is-active briard-guest.service")
     qemu_before = host.succeed("pgrep -f guest.qcow2").strip().splitlines()[0]
     print(f"guest qemu pid before restart: {qemu_before}")

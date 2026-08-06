@@ -21,7 +21,7 @@ import (
 	"briard.io/shared/notify"
 )
 
-// certRequester holds the node-side state of the CSR renewal handshake (V2.2b). On a
+// certRequester holds the node-side state of the CSR renewal handshake. On a
 // DirectiveCertRequest it generates a fresh keypair + CSR -- the private key stays home
 // ([[cloud-issues-certs-not-node]]) -- stashing the key until the signed cert returns and
 // queuing the CSR to ride the next report up. On the DirectiveCert it pairs the returned
@@ -67,7 +67,7 @@ func (cr *certRequester) keyFor(name string) string {
 
 // upgrader is the slice of the guest binding the upgrade directives drive -- narrow so the
 // dispatch is unit-testable without a live control channel. UpgradePayload is the payload
-// re-pin (§7.7 primary case), and it pins so a failover converges.
+// re-pin, and it pins so a failover converges.
 //
 // Upgrade and RebootUpgrade are the two methods of a whole-OS upgrade (V3.17c1 decides which),
 // and neither is guest.Manager's: both roll back to a snapshot of the OS disk, which only the
@@ -77,7 +77,7 @@ func (cr *certRequester) keyFor(name string) string {
 // differently.
 //
 // Neither takes a ServiceSpec, and that is load-bearing rather than tidy: an OS upgrade must
-// not touch services ([B.59]), and a signature with nothing to name a service with is a
+// not touch services, and a signature with nothing to name a service with is a
 // separation the compiler keeps rather than one a reader has to.
 type upgrader interface {
 	UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error)
@@ -103,7 +103,7 @@ type selfUpdater interface {
 }
 
 // applyDirective acts on a directive from the controller (V1.1d down-channel). The
-// `upgrade` directive (V1.2) drives guest.Manager.UpgradePayload -- health-gated with
+// `upgrade` directive drives guest.Manager.UpgradePayload -- health-gated with
 // auto-rollback, pinning the image so a failover mid-window converges. `current` is the
 // image the node serves right now (read from the guest by the caller): it's the upgrade
 // baseline, i.e. UpgradePayload's rollback target. The new version isn't tracked
@@ -111,7 +111,7 @@ type selfUpdater interface {
 // v0->v1->v2 and a converged survivor both report ground truth. Runs synchronously in the
 // observe loop: an upgrading node is legitimately "busy" and its status stalls until it
 // finishes (the controller then reads it degraded, which it is). Unknown kinds: logged.
-// applyDirective returns the op's terminal outcome (V2.3): done, rolled-back (an upgrade the
+// applyDirective returns the op's terminal outcome: done, rolled-back (an upgrade the
 // health-gate reverted), or failed (couldn't apply / no clean revert). The caller reports it
 // back so the cloud moves the intent terminal -- the durable answer a post-outage reconcile
 // polls. Re-delivery of an already-applied directive is an idempotent no-op that re-reports done.
@@ -149,7 +149,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		// An OS upgrade needs a TARGET and an UPGRADER -- not a service. The old guard also
 		// required spec.Name, which silently made the SHIPPED node un-upgradable: a fresh
 		// install has the zero ServiceSpec, so every OS update it was ever offered came back
-		// "failed" (B.57). That condition dates from when every anchor carried a payload and
+		// "failed". That condition dates from when every anchor carried a payload and
 		// "no service" meant "nothing to upgrade"; V3.15 made zero services the shipped state
 		// and the two stopped being the same statement. The system closure is a property of
 		// the NODE, so what happens to run on top of it cannot be a precondition for updating it.
@@ -159,7 +159,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		}
 		// The whole-OS switch is heavier than a payload re-pin (activation, service
 		// restarts), so give it a longer bound. The same bound covers staging, which is
-		// the one part that goes to the network (tens of MB, V3.17a).
+		// the one part that goes to the network (tens of MB).
 		//
 		// It is ALSO the wait a node spends degraded when the gate never passes, because
 		// AwaitOSReady polls until this context ends — so the number is a product property
@@ -167,7 +167,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		// bounds on lowering it.
 		uctx, cancel := context.WithTimeout(ctx, upgradeBudget)
 		defer cancel()
-		// Pull the closure in first (V3.17b). This is deliberately OUTSIDE the upgrade:
+		// Pull the closure in first. This is deliberately OUTSIDE the upgrade:
 		// a stage failure means the bytes never arrived, so nothing was quiesced,
 		// snapshotted or switched — the node keeps running what it ran, and the directive
 		// reports failed rather than rolled-back. Folding the fetch into Upgrade would
@@ -179,7 +179,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			escalate(ctx, n, spec.Name, "OS stage", d.Payload, err)
 			return failed(err.Error())
 		}
-		// Decide HOW to activate before touching anything (V3.17c1, §7 flow 3). Committing
+		// Decide HOW to activate before touching anything. Committing
 		// up front is the whole rule: a switch that discovers halfway through that it needed
 		// a boot has already replaced the running services, leaving no honest rollback point
 		// and a health-gate judging a state that is neither generation.
@@ -193,16 +193,16 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			// A kernel/initrd/systemd/params change cannot be applied in band -- doing so
 			// would leave the guest running userland from one generation on a kernel from
 			// another -- so it goes the heavy way: stage the boot, stop cleanly, snapshot
-			// the OS disk, come back up on the target, and gate the fresh boot (V3.17c2).
+			// the OS disk, come back up on the target, and gate the fresh boot.
 			logf("directive kind=upgrade-system: reboot into %s (%s changed)", d.Payload, strings.Join(reasons, ", "))
 			back, err := up.RebootUpgrade(uctx, d.Payload)
 			switch {
 			case errors.Is(err, ErrHandoverRequired):
 				// Not an incident: the node looked, saw a peer that could take the work, and
-				// declined to fail itself over unattended (B.54). Nothing moved, so there is
+				// declined to fail itself over unattended. Nothing moved, so there is
 				// nothing for an owner to do and no alert -- an HA pair would otherwise mail
 				// them on every OS release. The cloud is the audience here: it holds the flock
-				// view and is what schedules the handover (V3.17c2-iv).
+				// view and is what schedules the handover.
 				//
 				// Reported as rolled-back because that is the closest TRUE thing in the existing
 				// outcome set (the node is healthy on its old code) and shared/api is a closed
@@ -226,7 +226,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			return done
 		}
 		logf("directive kind=upgrade-system: switch to %s", d.Payload)
-		// Same three outcomes as the reboot method, for the same reason (V3.17c2-v): since the
+		// Same three outcomes as the reboot method, for the same reason: since the
 		// switch path's rollback also goes through the OS disk, "it failed and the node is back
 		// on its old code" and "it failed and the node needs a human" are once again different
 		// answers, and this used to report both as a rollback.

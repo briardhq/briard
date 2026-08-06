@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// ForwarderSpec configures the anchor-side witness-forwarder (V3.6c, DESIGN §2.1): the host-held
+// ForwarderSpec configures the anchor-side witness-forwarder: the host-held
 // mTLS hop that tunnels the guest's DRBD cloud-witness connection to the cloud witness-proxy, so the
 // DRBD kernel socket speaks only plaintext over the trusted private guest↔host link and never the
 // internet ([[cloud-witness-v3-1d]], [[logic-on-host-by-default]]). Listen is the private address
@@ -25,7 +25,7 @@ type ForwarderSpec struct {
 }
 
 // ForwarderUnit is the transient systemd service the witness-forwarder runs as. Like the guest
-// (DESIGN §8.8), it is detached from the agent's cgroup so an agent restart leaves the witness hop
+// , it is detached from the agent's cgroup so an agent restart leaves the witness hop
 // serving -- dropping it would break the DRBD connection to the cloud witness and cost quorum.
 const ForwarderUnit = "briard-witness-forwarder.service"
 

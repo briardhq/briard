@@ -4,7 +4,7 @@
 // The host half orchestrates the guest and reports status; drbd-reactor inside the
 // guest drives failover. See docs/DESIGN.md §8.7.
 //
-// B.8: the host path lives behind the `!guest` build tag (runHost in main_host.go), so
+// the host path lives behind the `!guest` build tag (runHost in main_host.go), so
 // `go build -tags guest` produces a guest-only binary that never links the host
 // subsystems (platform/QEMU launcher, net/http health probing, the TLS stack they pull
 // in) -- the binary the guest VM actually ships. The default (untagged) build keeps both.
@@ -26,7 +26,7 @@ import (
 )
 
 func main() {
-	// V3.16a: `briard` — the operator CLI, a MODE of this binary rather than a second one.
+	// `briard` — the operator CLI, a MODE of this binary rather than a second one.
 	// A bare first argument (no leading '-') is a subcommand; the daemon modes keep their flags,
 	// so install.sh, the systemd unit and every existing test are untouched by this door opening.
 	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
@@ -39,7 +39,7 @@ func main() {
 	fetchInstall := flag.String("fetch-install", "", "fetch+verify the signed artifact set into <dir> and exit (V3.6a install; env BRIARD_CHANNEL_URL + BRIARD_KEYRING)")
 	flag.Parse()
 
-	// V3.6a: the machine report card -- the free-local installer's first gate (DESIGN §8.4.1).
+	// the machine report card -- the free-local installer's first gate.
 	// Pure host inspection (no host subsystems), so it runs on any build; refuses the unfit with
 	// the fix named before anything is installed.
 	if *reportCard {
@@ -60,7 +60,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	// V3.6a: the installer's signed-artifact fetch (assertion e) -- verify the qemu bundle +
+	// the installer's signed-artifact fetch (assertion e) -- verify the qemu bundle +
 	// guest image against the release keyring before install.sh uses them. Host-only (it pulls
 	// in net/http); runFetchInstall is stubbed out of a `-tags guest` build.
 	if *fetchInstall != "" {
@@ -84,7 +84,7 @@ func main() {
 		}
 		return
 	}
-	// Host path (V1.0): boot the guest, drive bring-up, observe status. runHost is
+	// Host path: boot the guest, drive bring-up, observe status. runHost is
 	// compiled out of a `-tags guest` build (main_guest.go stubs it), so the guest
 	// binary doesn't link the host subsystems.
 	if err := runHost(ctx); err != nil {
@@ -100,7 +100,7 @@ func runGuest(ctx context.Context) error {
 	}
 	defer conn.Close()
 
-	// Make SIGTERM actually stop this process (B.54). Cancelling the context is not enough on
+	// Make SIGTERM actually stop this process. Cancelling the context is not enough on
 	// its own: the serve loop can only observe cancellation BETWEEN frames, and between them it
 	// is parked in a blocking read on the virtio-serial port, which no context can interrupt.
 	// The cost was concrete and load-bearing -- the guest did all its real shutdown work in ~25s

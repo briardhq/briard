@@ -1,15 +1,15 @@
 // Package telemetry holds the node's resource-footprint telemetry -- the numeric input to
-// the soak's *trend* oracle (V1.7b). It lives outside shared/api deliberately (V2.1h): this
+// the soak's *trend* oracle. It lives outside shared/api deliberately: this
 // data does NOT cross the host↔cloud wire (shared/api is the closed, audited allowlist of
 // what leaves the house -- DESIGN §12 / §5's privacy-as-schema). It rides only the internal
 // paths: the host↔guest control channel (the guest returns it to the host) and the
 // host→lab collector file the soak reads out-of-band. Removing it from shared/api is the
 // point -- the cloud stops receiving agent/payload RSS+FDs, load, log/store sizes, guest
 // kernel errors. A product-health subset (volume used/free, crash-loop restarts) is re-added
-// to shared/api *deliberately* if/when the cloud consumes it (V2.1f/V2.5).
+// to shared/api *deliberately* if/when the cloud consumes it.
 package telemetry
 
-// NodeResources is the resource telemetry a node measures each observe cycle (V1.7b) -- the
+// NodeResources is the resource telemetry a node measures each observe cycle -- the
 // numeric input to the soak's *trend* oracle: a leak or unbounded growth shows as
 // a rising post-warmup slope or a crossed ceiling across a run, on a build aged this way. It
 // is a *signal*, never a gate -- every field is best-effort (0 means unread this cycle, never

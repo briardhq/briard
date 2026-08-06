@@ -57,7 +57,7 @@ func TestWireHandlerErrorPropagates(t *testing.T) {
 		t.Errorf("err = %v, want kaboom", err)
 	}
 	// A verb error is NOT a dead channel — the round-trip completed, so the host must
-	// keep the connection (not reconnect, B.22a).
+	// keep the connection (not reconnect).
 	if errors.Is(err, ErrChannelDown) {
 		t.Error("a verb error must not be ErrChannelDown")
 	}
@@ -68,7 +68,7 @@ func TestWireHandlerErrorPropagates(t *testing.T) {
 	}
 }
 
-// A dead transport surfaces as ErrChannelDown so the host re-dials (B.22a), unlike a verb
+// A dead transport surfaces as ErrChannelDown so the host re-dials, unlike a verb
 // error which leaves the channel usable.
 func TestWireChannelDownOnDeadConn(t *testing.T) {
 	cc, _ := net.Pipe()
@@ -126,7 +126,7 @@ func TestCallHonorsContextOnStuckGuest(t *testing.T) {
 			t.Errorf("err = %v, want DeadlineExceeded", err)
 		}
 		// The deadline closed the channel mid-frame, so it's also ErrChannelDown: a
-		// bounded op sees its timeout AND the observe loop reconnects (B.22a).
+		// bounded op sees its timeout AND the observe loop reconnects.
 		if !errors.Is(err, ErrChannelDown) {
 			t.Errorf("a mid-call deadline must also be ErrChannelDown, got %v", err)
 		}

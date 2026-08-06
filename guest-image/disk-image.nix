@@ -1,8 +1,8 @@
 # A standalone bootable qcow2 of the guest image, for the agent's QEMU to boot
-# via -drive (M5.3b). The framework-boot guest (configuration.nix) has no
+# via -drive. The framework-boot guest (configuration.nix) has no
 # bootloader/root device; here we add grub + a partitioned root + virtio drivers
 # and bake it into a disk with make-disk-image. This is the *bootstrap* artifact;
-# field updates are incremental NixOS generation switches, not re-imaging (§8.5).
+# field updates are incremental NixOS generation switches, not re-imaging.
 #
 # The deliberately-broken generation that used to live here (`.brokenSystem`: the payload
 # container run with BRIARD_BROKEN=1) went with managed-upgrade.nix in V3.17(c2-v). It was
@@ -12,7 +12,7 @@
 #
 # stageImages (default none) bakes extra payload image tarballs into the disk and warms
 # them into podman at boot (briard.payload.stagedImages) — warm-standby upgrade targets a
-# rolling update can pin without a pull on the failover path (V1.2/§7.7). Used by the
+# rolling update can pin without a pull on the failover path. Used by the
 # fleet upgrade demo to pre-stage a v1 payload.
 #
 # stageSystemModule (default null) bakes a *second, distinct* guest system generation into
@@ -22,7 +22,7 @@
 # a survivor can switch to the primary's exact closure (converge-at-promotion, §7.7).
 #
 # rebootSystemModule (default null) bakes a THIRD generation, exposed as `.rebootSystem`, whose
-# delta is chosen to make ActivationFor return reboot-only (V3.17c1) — so the reboot path has a
+# delta is chosen to make ActivationFor return reboot-only — so the reboot path has a
 # target to aim at. A separate argument rather than a second entry in one list because the two
 # differ in kind, not degree: the point of one is that it CAN be activated in band and of the
 # other that it cannot, and a proof that mixed them up would still look like it passed. Costs
@@ -34,14 +34,14 @@
 #
 # payloadModule (default null) selects a service into the payload slot. The DEFAULT — none — is
 # the shipped artifact: `install.sh` lays this disk down and the node comes up running no
-# workload at all (V3.15). Tests that need a payload to write checkable data pass the fixture
+# workload at all. Tests that need a payload to write checkable data pass the fixture
 # (nixosTest/dummy-payload.nix), which is why there is a second disk build at all; V3.16's
 # runtime service install removes the need for it, and this argument with it.
 #
 # bakeTargets (default true) decides whether the upgrade-target generations above are also
 # BAKED into the image. False means they are built and exposed as passthrus but the guest must
 # FETCH them — which is what a field node does, and the only way to prove a fetched closure is
-# usable (V3.17e). It is per-import because the two callers want opposite things: the lab
+# usable. It is per-import because the two callers want opposite things: the lab
 # demos exercise real delivery, while `boot-select` deliberately gives its guest no network at
 # all so that a boot-selector proof cannot fail for a delivery reason.
 #
@@ -54,13 +54,13 @@
 { nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null
 , rebootSystemModule ? null, guestAgentEnv ? { }, payloadModule ? null
 , bakeTargets ? true, commonModules ? [ ]
-  # V3.7f: the release id stamped into the guest's agent. Defaulted so every existing caller (the
+  # the release id stamped into the guest's agent. Defaulted so every existing caller (the
   # lab fleet disks, the test variants) keeps building unchanged; flake.nix passes the real one.
 , agentVersion ? "0.0.0-dev" }:
 let
   lib = nixpkgs.lib;
   # The guest VM only ever runs `agent --guest`, so build the trimmed guest-only binary
-  # (B.8): no host subsystems / net/http / TLS in the shipped guest closure.
+  # Guest-only build: no host subsystems / net/http / TLS in the shipped guest closure.
   briardAgent = pkgs.callPackage ../agent/package.nix { tags = [ "guest" ]; version = agentVersion; };
 
   # Common bootable-guest modules, shared by the good and broken generations so the
@@ -73,7 +73,7 @@ let
       boot.loader.grub = {
         enable = lib.mkForce true;
         device = "/dev/vda";
-        # The boot selector (V3.17c2): the host says which generation this launch boots, and
+        # The boot selector: the host says which generation this launch boots, and
         # says it OUTSIDE the disk. A reboot-path OS upgrade parks its target in the
         # `staging` system profile (os.stageboot) WITHOUT moving grub's default; the host
         # then passes `-smbios type=11,value=briard_boot=staging` for exactly the one launch
@@ -152,13 +152,13 @@ let
         ];
         # Restart=always (not on-failure): the guest agent serves ONE host connection
         # then Serve() returns nil on the clean EOF when the host disconnects (wire.go)
-        # -- so `agent --guest` exits 0. The reconnect design (host.go, B.22a) needs it
+        # -- so `agent --guest` exits 0. The reconnect design (host.go) needs it
         # back on the port for the *next* host connection, which a genuine disconnect
         # (host-agent restart -> V3.4 self-update; or a re-adopt) produces. `on-failure`
         # would NOT restart a clean exit, leaving the port dead and the new host's
         # handshake blocked. A virtio-serial read blocks (never EOF-loops) while no host
         # is connected, so a reopened port just waits -- no restart flapping. StartLimit
-        # off so this critical channel never permanently gives up. (V3.4a)
+        # off so this critical channel never permanently gives up.
         startLimitIntervalSec = 0; # [Unit] section: never permanently give up on this channel
         serviceConfig = {
           ExecStart = "${briardAgent}/bin/briard-agent --guest";
@@ -167,11 +167,11 @@ let
         };
       };
 
-      # V3.4d: the host-agent deadman as its OWN long-running service — decoupled from the
+      # the host-agent deadman as its OWN long-running service — decoupled from the
       # per-connection guest agent (which crash-loops while the host is down, so an in-process
       # timer would keep resetting). It watches the contact stamp the guest agent bumps and, once
       # the host agent is silent past T_deadman, reboots the guest — quorum-gated + graceful
-      # (DESIGN §8.7). guestAgentEnv carries a short BRIARD_DEADMAN for the deadman test.
+      #. guestAgentEnv carries a short BRIARD_DEADMAN for the deadman test.
       systemd.services.briard-deadman = {
         description = "Briard host-agent deadman (reboots the guest if the host agent goes silent)";
         wantedBy = [ "multi-user.target" ];
@@ -205,16 +205,16 @@ let
   v1System =
     if stageSystemModule == null then null else (mkGuest [ stageSystemModule ]).config.system.build.toplevel;
 
-  # The reboot-only upgrade target (V3.17c2). Same treatment, different promise: this one must
+  # The reboot-only upgrade target. Same treatment, different promise: this one must
   # NOT be reachable by an in-band switch, which is what makes it a proof rather than a repeat.
   rebootSystem =
     if rebootSystemModule == null then null else (mkGuest [ rebootSystemModule ]).config.system.build.toplevel;
 
   # The good (running) generation, with any staged upgrade-target closures kept in its
   # closure so they're present on the disk for an offline `os.switch`, and any pre-staged
-  # upgrade-target payload images baked in + warmed at boot (V1.2).
+  # upgrade-target payload images baked in + warmed at boot.
   #
-  # BAKING A TARGET IS THE OLD WAY, and it is being unwound (V3.17e). It existed because the
+  # BAKING A TARGET IS THE OLD WAY, and it is being unwound. It existed because the
   # guest had no substituter, so the only way a closure could ever reach it was at image-build
   # time — the very gap V3.17 was filed for. Each baked target is a WHOLE SECOND OS CLOSURE in
   # the image, so this list is what made the fixture disk expensive, not the ~8 MB payload.
@@ -244,7 +244,7 @@ in
 # hand to os.stage / os.switch.
 #
 # `system` is the RUNNING generation's toplevel — the closure a field guest actually
-# boots, and therefore the one the binary cache must serve (V3.17a). It is deliberately
+# boots, and therefore the one the binary cache must serve. It is deliberately
 # not `nixosConfigurations.guest`: that is the framework-boot variant (no bootloader, no
 # briard-agent units), so a cache published from it would omit the agent and ship an
 # initrd/etc no guest runs. Building this attr builds only the toplevel, not the qcow2.

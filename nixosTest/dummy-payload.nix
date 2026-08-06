@@ -8,7 +8,7 @@
 # enforces rather than a claim.
 #
 # The image is built locally (no registry) and baked into whatever disk imports this, which is
-# how a cold standby avoids paying a `podman load` on the failover path (§8.5). V3.16 replaces
+# how a cold standby avoids paying a `podman load` on the failover path. V3.16 replaces
 # that bake with a `podman pull` of a digest, at which point this module and the second guest
 # disk it exists for both go away.
 { pkgs, ... }:

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// LOCAL TIMEZONE DETECTION (V3.17c2-iv-1b) -- what the node tells the cloud at registration so
+// LOCAL TIMEZONE DETECTION -- what the node tells the cloud at registration so
 // its home can be given a local-time update window.
 //
 // It reads the HOST's configuration, which is the right place for it twice over: the host is

@@ -16,15 +16,15 @@ import (
 // GuestManager is the host↔guest boundary and the upgrade/rollback mechanism.
 // The guest is the VM that carries the payload; this seam starts/stops/
 // health-checks it, snapshots/restores its data, and switches its code (the NixOS
-// system closure) — the {code+data} rollback unit (DESIGN §7.4). ("unit" here is
+// system closure) — the {code+data} rollback unit. ("unit" here is
 // the systemd/rollback sense, not the guest.)
 //
-// Scope is asymmetric on purpose (§7.4): payload lifecycle, health and data
+// Scope is asymmetric on purpose: payload lifecycle, health and data
 // snapshot/restore are per-service (contain the data blast radius); the code half
 // (SystemPath/Switch) is whole-VM. So Snapshot/Restore move only data, and it is
 // the payload upgrade sequence (Manager.UpgradePayload) that moves image and data
 // back together on a failed health-gate. The OS upgrade moves neither: it is a
-// property of the node, and it leaves the workload alone ([B.59], V3.17c2-v).
+// property of the node, and it leaves the workload alone.
 type GuestManager interface {
 	Start(ctx context.Context, spec model.ServiceSpec) error
 	Stop(ctx context.Context, spec model.ServiceSpec) error
@@ -42,9 +42,9 @@ type Health struct {
 }
 
 // ReadinessAssessor is an optional *differential* health signal layered above the
-// HTTP-200 liveness floor (DESIGN §7.4, the S1 gate). The floor answers "is the payload
+// HTTP-200 liveness floor. The floor answers "is the payload
 // answering?"; an assessor answers "did the upgrade break something that worked before?"
-// — service-specific (HA config-entry state, V3.2c), so it stays behind this seam and
+// — service-specific (HA config-entry state), so it stays behind this seam and
 // the generic Manager keeps no service knowledge. nil = the floor alone (v0/dummy/
 // non-HA payloads are unaffected).
 //
@@ -120,7 +120,7 @@ type Config struct {
 	// HealthURL is probed for readiness (the payload's /healthz, reached at its VIP).
 	HealthURL string
 	// Resource is the DRBD resource this node serves — what OSReady reads its own role and
-	// disk state from ([B.68]). Empty means the OS gate has no cluster to consult, which it
+	// disk state from. Empty means the OS gate has no cluster to consult, which it
 	// treats as "nothing node-local to certify" rather than as a failure.
 	Resource string
 	// HTTPClient probes HealthURL; nil defaults to a short-timeout client.
@@ -129,31 +129,31 @@ type Config struct {
 	// the caller bounds the total wait via the Upgrade context. Zero defaults.
 	gateInterval time.Duration
 	// healthPollTimeout bounds each individual health poll in awaitReady. The poll runs
-	// on a context *detached* from the upgrade deadline (B.13) so that deadline can never
+	// on a context *detached* from the upgrade deadline so that deadline can never
 	// fire inside a control-channel call and close the channel mid-call — which would
 	// break the rollback that reuses it. This caps the detached poll so a wedged guest
 	// can't stall it. Zero defaults.
 	healthPollTimeout time.Duration
-	// ReactorSnippet enables promoter-coordinated quiesce (M3.4): the payload is
+	// ReactorSnippet enables promoter-coordinated quiesce: the payload is
 	// drbd-reactor-managed, so Upgrade pauses the promoter for this snippet around the
 	// swap and resumes after. Quiesce is a surgical stop (ignore-dependencies), so the
 	// VIP/data stay up and no target re-raise is needed. Empty = no promoter
 	// coordination (unit tests / non-promoter payloads). DESIGN §7.4 (quiesce note).
 	ReactorSnippet string
 	// ReadinessAssessor, if set, layers the differential S1 health-gate above the
-	// HTTP-200 floor (§7.4): Upgrade/UpgradePayload capture its Baseline before quiesce
+	// HTTP-200 floor: Upgrade/UpgradePayload capture its Baseline before quiesce
 	// and consult its verdict after the floor passes. nil = floor-only (the default).
 	ReadinessAssessor ReadinessAssessor
 	// Logf, if set, receives one line per upgrade step (progress/observability).
 	Logf func(format string, args ...any)
-	// SnapshotRetention bounds accumulating pre-upgrade snapshots (V1.2b): after a
+	// SnapshotRetention bounds accumulating pre-upgrade snapshots: after a
 	// successful upgrade, keep this many most-recent snapshots per service and prune the
 	// rest. 0 = no GC (unbounded, the pre-V1.2b behaviour).
 	SnapshotRetention int
-	// RollbackTimeout bounds recovery (B.9). Rollback runs on a detached context (a
+	// RollbackTimeout bounds recovery. Rollback runs on a detached context (a
 	// tripped upgrade deadline must not cancel recovery — M3.2), so it was unbounded: a
 	// wedged guest hung recovery forever, silently. This caps it, so a stuck rollback
-	// returns a deadline error the caller can escalate (the notifier, V1.3) instead of
+	// returns a deadline error the caller can escalate (the notifier) instead of
 	// hanging. Zero defaults; the detached context still means the upgrade deadline
 	// itself never shortens recovery.
 	RollbackTimeout time.Duration
@@ -193,7 +193,7 @@ func NewManager(ctl control, cfg Config) *Manager {
 
 // unitOf is the systemd unit that answers "is this service up?".
 //
-// A runtime-installed service (V3.16d) names it explicitly, because its units come from the
+// A runtime-installed service names it explicitly, because its units come from the
 // quadlet renderer and there are several — the SERVING container is the one whose state is the
 // service's state. An empty Unit means the baked slot, whose unit has always been derived from
 // the name, so nothing on the pre-V3.16 path changes.
@@ -205,10 +205,10 @@ func unitOf(spec model.ServiceSpec) string {
 }
 
 // hasService reports whether this node runs a workload at all. ZERO SERVICES IS THE SHIPPED
-// STATE (V3.15) -- a fresh node serves the front door's own landing page and nothing else --
+// STATE -- a fresh node serves the front door's own landing page and nothing else --
 // so every payload-shaped step in an upgrade has to be a no-op there rather than an error.
 //
-// It exists because the opposite assumption was left behind (B.57): unitOf on an empty spec
+// It exists because the opposite assumption was left behind: unitOf on an empty spec
 // yields the nonexistent `podman-.service`, and asking systemd about it answered "inactive",
 // which the health gate read as "not ready" forever. The node was simultaneously reporting
 // Healthy: true to the cloud (cfg.snapshot probes the front door and takes its answer, with
@@ -232,7 +232,7 @@ func (m *Manager) Stop(ctx context.Context, spec model.ServiceSpec) error {
 // Health is the upgrade gate's floor. With a service it means what it always did: the payload
 // unit is active AND the probe passes. With NO service the probe alone decides, because the
 // front door answers /healthz itself in that state -- 200, "no service installed" -- which is
-// exactly what reverse-proxy was widened to do (V3.15) so that "a node with nothing installed
+// exactly what reverse-proxy was widened to do so that "a node with nothing installed
 // is ready, not sick". Running is vacuously true there: there is no payload that could be down.
 func (m *Manager) Health(ctx context.Context, spec model.ServiceSpec) (Health, error) {
 	if !hasService(spec) {
@@ -248,7 +248,7 @@ func (m *Manager) Health(ctx context.Context, spec model.ServiceSpec) (Health, e
 
 func (m *Manager) SystemPath(ctx context.Context) (string, error) { return m.ctl.SystemPath(ctx) }
 
-// WriteCert lands a renewed cert/key on the guest's DRBD volume (V1.6b): the terminator
+// WriteCert lands a renewed cert/key on the guest's DRBD volume: the terminator
 // hot-reloads it, so a cloud-scheduled renewal applies with no restart, and it replicates
 // so a failover serves the same cert.
 func (m *Manager) WriteCert(ctx context.Context, cert, key string) error {
@@ -259,7 +259,7 @@ func (m *Manager) Switch(ctx context.Context, closure string) error {
 	return m.ctl.Switch(ctx, closure)
 }
 
-// Stage pulls closure into the guest's store before anything needs it there (V3.17b,
+// Stage pulls closure into the guest's store before anything needs it there (
 // DESIGN §8.5). It is separate from Switch — rather than folded into it — because the two
 // have opposite network contracts: staging is the one step that may fetch, and switching
 // (like rollback, and like a promoting peer's converge) must work with no network at all.
@@ -272,7 +272,7 @@ func (m *Manager) Stage(ctx context.Context, closure string, src guestagent.Stag
 	return m.ctl.Stage(ctx, closure, src)
 }
 
-// StageBoot makes a staged closure BOOTABLE without making it the default (V3.17c2): it
+// StageBoot makes a staged closure BOOTABLE without making it the default: it
 // registers the closure in a `staging` system profile and reinstalls the bootloader from
 // the *running* system, so grub gains an entry while its default entry does not move.
 //
@@ -284,7 +284,7 @@ func (m *Manager) StageBoot(ctx context.Context, closure string) error {
 	return m.ctl.StageBoot(ctx, closure)
 }
 
-// CollectGarbage drops old profile generations and collects the guest store (V3.17d).
+// CollectGarbage drops old profile generations and collects the guest store.
 //
 // Its trigger is COMMIT -- the end of a health-green upgrade -- and that placement is the
 // whole safety argument, not a scheduling preference (V3.17c2 phase C). An upgrade is the
@@ -296,7 +296,7 @@ func (m *Manager) CollectGarbage(ctx context.Context) error {
 	return m.ctl.CollectGarbage(ctx)
 }
 
-// Activation is how a staged generation must be brought into service (V3.17c1).
+// Activation is how a staged generation must be brought into service.
 type Activation string
 
 const (
@@ -313,7 +313,7 @@ const (
 // the decision explains itself in a log rather than being a bare verdict.
 //
 // The rule this implements is "commit to ONE method before activating, never
-// switch-then-maybe-reboot" (§7 flow 3). A switch that discovers halfway through that it
+// switch-then-maybe-reboot". A switch that discovers halfway through that it
 // needed a boot has already replaced the running system's services; there is no honest
 // rollback point left, and the health-gate would be judging a state that is neither
 // generation. Deciding first means rollback robustness scales with the change: a cheap
@@ -365,7 +365,7 @@ func (m *Manager) ActivationMethod(ctx context.Context, target string) (Activati
 		// Say what the verdict was READ FROM, not merely which field disagreed. A reboot is a
 		// failover on a serving node, so "why did this node reboot?" has to stay answerable from
 		// the log afterwards, and a reason NAME cannot distinguish a genuine kernel bump from a
-		// misread. [B.65] is exactly that case: this decision was seen flipping to reboot for a
+		// misread. is exactly that case: this decision was seen flipping to reboot for a
 		// pair whose closures have byte-identical kernel-params.
 		m.cfg.Logf("activation: reboot forced by %v; booted %+v; target %+v", reasons, booted, want)
 	}
@@ -377,7 +377,7 @@ func (m *Manager) ActivationMethod(ctx context.Context, target string) (Activati
 // substrate where the host can't reach the VIP (macvtap); it falls back to a direct host-side GET
 // only when that verb errors — an old guest built before it existed, which is always tap-based, so
 // the LAN GET still works there. Any error/non-200 is "not ready" — the health-gate treats a
-// non-answering payload as a rollback trigger (§7.4).
+// non-answering payload as a rollback trigger.
 func (m *Manager) probeReady(ctx context.Context) bool {
 	if ready, err := m.ctl.PayloadHealth(ctx, m.cfg.HealthURL); err == nil {
 		return ready
@@ -406,13 +406,13 @@ func (m *Manager) Snapshot(ctx context.Context, spec model.ServiceSpec) (Snapsho
 		return SnapshotRef{}, err
 	}
 	// With no service there is no data to snapshot, and the rollback point is the code
-	// identity alone -- which is the whole of an OS upgrade on a zero-service node (B.57).
+	// identity alone -- which is the whole of an OS upgrade on a zero-service node.
 	// Returning it rather than erroring is what makes ref.System a usable rollback target.
 	if !hasService(spec) {
 		return SnapshotRef{System: system}, nil
 	}
 	// Snapshots are siblings of the data subvolume under the btrfs root (path.Dir),
-	// never inside it — DataDir is itself the subvolume that restore deletes (§5/§7.4).
+	// never inside it — DataDir is itself the subvolume that restore deletes.
 	dest := path.Join(path.Dir(spec.DataDir), ".snapshots", spec.Name+"-"+m.cfg.idFn())
 	if err := m.ctl.Snapshot(ctx, spec.DataDir, dest); err != nil {
 		return SnapshotRef{}, err
@@ -428,7 +428,7 @@ func (m *Manager) Restore(ctx context.Context, ref SnapshotRef) error {
 }
 
 // gcSnapshots prunes old pre-upgrade snapshots after a kept upgrade, to Config's
-// SnapshotRetention (V1.2b). No-op when retention is 0. Best-effort: a GC failure is
+// SnapshotRetention. No-op when retention is 0. Best-effort: a GC failure is
 // logged, not fatal -- the upgrade already succeeded, snapshots are only disk hygiene.
 func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
 	if m.cfg.SnapshotRetention <= 0 || !hasService(spec) {
@@ -440,11 +440,11 @@ func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
 	}
 }
 
-// THE OS UPGRADE USED TO LIVE HERE, and where it went is worth a sentence (V3.17c2-v).
+// THE OS UPGRADE USED TO LIVE HERE, and where it went is worth a sentence.
 //
 // Manager.Upgrade ran the whole switch-only sequence in the guest: quiesce the payload,
 // snapshot its data, switch, restart it, gate, and on failure switch back and restore the
-// data. Two things retired it. [B.59]: an OS upgrade must not touch services, which removes
+// data. Two things retired it.: an OS upgrade must not touch services, which removes
 // the payload stop/start and the data snapshot/restore -- everything that made the sequence
 // service-shaped. And (c2)'s one-rollback-for-both-methods: the point an OS upgrade rolls
 // back to is the OS DISK, which only the host can snapshot or restore, so the sequence has to
@@ -454,7 +454,7 @@ func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
 // CaptureBaseline/Assess, EnterMaintenance/ExitMaintenance -- called by the host in order, on
 // both paths, rather than composed into a second sequence. UpgradePayload below is unmoved and
 // unchanged: that one IS a service operation, and {image + data} rolling back together is the
-// whole point of it (§7.4/§7.7).
+// whole point of it.
 
 // CollectStore drops the generation this upgrade displaced, at commit (V3.17c2 phase C).
 // Best-effort and deliberately last: the node is healthy on the new code either way, and a
@@ -468,7 +468,7 @@ func (m *Manager) CollectStore(ctx context.Context) {
 	}
 }
 
-// UpgradePayload runs the single-node *payload* upgrade (§7.7): the payload writes the
+// UpgradePayload runs the single-node *payload* upgrade: the payload writes the
 // service data, so a payload version change is an OCI image re-pin, not an OS switch.
 // Same bracketing as Upgrade (maintenance → quiesce → snapshot → apply → start →
 // health-gate → auto-rollback), but the code half is `pin(newImage)` instead of
@@ -517,11 +517,11 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 	return ref, nil
 }
 
-// rollbackPayload reverts {image + data} together to ref (§7.4), detached-context like
+// rollbackPayload reverts {image + data} together to ref, detached-context like
 // rollback: re-pin the old image, restore the data snapshot, re-raise the payload.
 func (m *Manager) rollbackPayload(ctx context.Context, spec model.ServiceSpec, ref SnapshotRef, cause error) error {
 	// Detached from the upgrade deadline (recovery must outlive it) but bounded by its
-	// own RollbackTimeout (B.9), so a wedged guest returns a deadline error to escalate
+	// own RollbackTimeout, so a wedged guest returns a deadline error to escalate
 	// rather than hanging recovery forever.
 	rb, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.cfg.RollbackTimeout)
 	defer cancel()
@@ -562,7 +562,7 @@ func (m *Manager) ExitMaintenance(ctx context.Context) error {
 // awaitReady polls health until Ready, or returns when ctx expires (the health-gate
 // trip). Transient control errors are treated as not-ready until the deadline.
 //
-// The health poll runs on a context *detached* from ctx (B.13): were it on the upgrade
+// The health poll runs on a context *detached* from ctx: were it on the upgrade
 // ctx, a deadline landing *inside* a control-channel call would close the channel
 // mid-call, and the rollback that reuses that channel would then fail to restore. By
 // detaching, the upgrade deadline is observed only in the select below — between polls,
@@ -575,7 +575,7 @@ func (m *Manager) AwaitReady(ctx context.Context, spec model.ServiceSpec) error 
 	})
 }
 
-// AwaitOSReady is the gate an OS UPGRADE waits on ([B.68]). It is a different question from
+// AwaitOSReady is the gate an OS UPGRADE waits on. It is a different question from
 // AwaitReady's and must not be answered by it: see OSReady.
 func (m *Manager) AwaitOSReady(ctx context.Context) error {
 	return m.await(ctx, func(c context.Context) bool {
@@ -603,7 +603,7 @@ func (m *Manager) await(ctx context.Context, ready func(context.Context) bool) e
 }
 
 // OSReady answers "is this node healthy WITH RESPECT TO AN OS UPGRADE?" — one precondition and
-// two implications, each asking the node about the job it actually holds ([B.68], [B.69]):
+// two implications, each asking the node about the job it actually holds:
 //
 //	DRBD ANSWERS AT ALL              (the replication layer came back)
 //	diskful ∧ quorate ⇒ UpToDate     (…and I am a viable failover target)
@@ -612,7 +612,7 @@ func (m *Manager) await(ctx context.Context, ready func(context.Context) bool) e
 // The precondition was always enforced — an unreadable cluster has never been a pass — but only
 // incidentally, as an error propagating out of a read the implications happened to need. It is
 // stated as a condition now because it is the one that catches the heaviest regression an OS
-// update can ship: a generation whose DRBD does not load at all ([B.69]). Nothing below can see
+// update can ship: a generation whose DRBD does not load at all. Nothing below can see
 // that, since both antecedents are read FROM DRBD — no module, no `drbdsetup`, no antecedent,
 // and a gate made only of implications would pass a node with no replication whatsoever.
 //
@@ -634,12 +634,12 @@ func (m *Manager) await(ctx context.Context, ready func(context.Context) bool) e
 // must reach non-quorate nodes (the free tier, every pre-pairing node, and a degraded pair that
 // may need the update to RECOVER — gating on quorum would deadlock exactly the case that needs
 // fixing). What such a node cannot be certified for is deferred to when it takes the job, which
-// is the rolling procedure's to check (V3.17c2-iv): a Secondary's upgrade is not fully verified
+// is the rolling procedure's to check: a Secondary's upgrade is not fully verified
 // until it has served, so a rolling HA upgrade must END with handover-and-verify.
 //
 // Quorum is deliberately NOT a rollback trigger, even differentially. Reverting does not restore
-// quorum — after a reboot the node is stranded on either generation ([V3.18]) — and a rollback is
-// itself a guest restart ([B.62]). A trigger should name something reverting repairs.
+// quorum — after a reboot the node is stranded on either generation — and a rollback is
+// itself a guest restart. A trigger should name something reverting repairs.
 func (m *Manager) OSReady(ctx context.Context) (bool, error) {
 	if m.cfg.Resource == "" {
 		// No cluster to consult: nothing node-local to certify, so the front door alone
@@ -686,7 +686,7 @@ func (m *Manager) CaptureBaseline(ctx context.Context) Readiness {
 	return Readiness{base: base, on: true}
 }
 
-// assess runs the differential S1 gate above the liveness floor (§7.4). It returns a
+// assess runs the differential S1 gate above the liveness floor. It returns a
 // non-nil error only on a Rollback verdict (the caller trips {code+data} rollback); a
 // Hold keeps the upgrade but is surfaced loudly (freeze/notify delivery is V3.5), and a
 // Pass keeps it silently. A nil assessor, uncaptured baseline, or an assess failure is a

@@ -13,13 +13,13 @@ import (
 	"briard.io/shared/model"
 )
 
-// AN OS UPGRADE (V3.17c2), end to end, by both of its methods -- switch and reboot.
+// AN OS UPGRADE, end to end, by both of its methods -- switch and reboot.
 //
 // WHY IT IS HERE AND NOT IN guest.Manager. Both methods roll back to the same thing: a
 // snapshot of the OS DISK, which only the host can take and only the host can restore. The
 // reboot method adds a second reason of its own -- it destroys the control channel a Manager
 // is bound to, and the boot selector deciding which generation comes up is a property of the
-// launch (V3.17c2-i) rather than anything written to the disk. host.go already owns
+// launch rather than anything written to the disk. host.go already owns
 // launch/adopt/reconnect, so this is where both sequences belong. What they do NOT do is keep
 // a second copy of the upgrade bracket: baseline, maintenance, health-gate and assess are the
 // Manager's own phases, called from here in order.
@@ -32,7 +32,7 @@ import (
 //
 // then, identically for both: health-gate -> commit (+ collect, drop the point) or restore.
 //
-// WHAT NEITHER OF THEM TOUCHES: the workload ([B.59], V3.17c2-v). No payload stop, no payload
+// WHAT NEITHER OF THEM TOUCHES: the workload. No payload stop, no payload
 // start, no data snapshot, no data restore. `switch-to-configuration switch` restarts a unit
 // only if that unit changed, which is what makes "the new OS runs the same containers on the
 // same data" a mechanism rather than an aspiration; the reboot method stops everything by
@@ -50,7 +50,7 @@ import (
 // one that was designed, and shorter for a reason worth keeping in view.
 //
 // WHAT THE ROLLBACK POINT COVERS. The qcow2 snapshot, and deliberately no btrfs data snapshot
-// (V3.17c2-iii, decided): an OS upgrade cannot change payload code -- the payload's identity
+// The principle: an OS upgrade cannot change payload code -- the payload's identity
 // is a runtime pin on the replicated volume, re-pointed only by UpgradePayload -- so there is
 // no data migration to undo, and reverting the subvolume would delete real user data written
 // during the gate window. What an OS upgrade *can* disturb (/var/lib/nixos, /var/lib/containers,
@@ -62,7 +62,7 @@ import (
 const shutdownGrace = 90 * time.Second
 
 // ErrHandoverRequired is the refusal: this node is serving, a peer could take the work, and
-// applying the update means a reboot -- which on an HA pair IS a failover (§7). Sequencing a
+// applying the update means a reboot -- which on an HA pair IS a failover. Sequencing a
 // failover is not a decision a node makes about itself, so the node-local path declines and
 // leaves everything exactly as it found it.
 //
@@ -85,7 +85,7 @@ var ErrHandoverRequired = errors.New("reboot needs a handover: a peer can take o
 //
 // It holds the binding rather than a snapshot of it because a reboot REPLACES all three parts
 // at once -- VM, channel and Manager -- and something has to own that swap. Run rebinds it on
-// an ordinary reconnect (B.22a); the reboot path rebinds it from the inside.
+// an ordinary reconnect; the reboot path rebinds it from the inside.
 type osUpgrade struct {
 	*guest.Manager // over client, below; swapped whenever the channel is
 
@@ -122,9 +122,9 @@ func (u *osUpgrade) channel() *guestagent.Client { return u.client }
 // composes them, exactly as RebootUpgrade does below, and reports the same pair: rolledBack
 // says where the NODE ended up, err says what went wrong.
 //
-// It takes no ServiceSpec, and that absence is the point ([B.59]). This path has nothing to
+// It takes no ServiceSpec, and that absence is the point. This path has nothing to
 // say to a workload: it does not stop one, start one, snapshot its data or restore it. The
-// gate it waits on is the OS one (AwaitOSReady, [B.68]) — it asks this node about the job it
+// gate it waits on is the OS one (AwaitOSReady,) — it asks this node about the job it
 // currently holds, so a service that is down for its own reasons no longer reverts an OS
 // upgrade that was fine, and a Secondary is no longer judged by a front door its peer answers.
 //
@@ -146,7 +146,7 @@ func (u *osUpgrade) Upgrade(ctx context.Context, target string) (rolledBack bool
 	}
 	u.logf("switch-upgrade: %s -> %s", prev, target)
 
-	// Sample readiness while the old code still serves (§7.4).
+	// Sample readiness while the old code still serves.
 	rd := mgr.CaptureBaseline(ctx)
 
 	// Hold the promoter across the switch. This is the whole quiesce now: it stops
@@ -166,7 +166,7 @@ func (u *osUpgrade) Upgrade(ctx context.Context, target string) (rolledBack bool
 	}
 
 	// Switch this node, and only this node. There is no whole-OS pin on the replicated volume
-	// any more (B.53): a system closure is a property of the NODE, not of the data, so a peer
+	// any more: a system closure is a property of the NODE, not of the data, so a peer
 	// that promotes mid-window is not wrong to serve on the generation it has. What the data
 	// does pin -- the payload image and the service manifest -- an OS upgrade never touches.
 	if e := mgr.Switch(ctx, target); e != nil {
@@ -224,13 +224,13 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 	if err != nil {
 		return true, fmt.Errorf("read cluster before reboot upgrade: %w", err)
 	}
-	// BOTH halves, and the first one was missing until [B.63]: a handover only exists if this node
+	// BOTH halves, and the first one was missing until: a handover only exists if this node
 	// is actually SERVING. The predicate asked only about peers, so a Secondary -- and even a
 	// diskless witness, which holds nothing whatsoever -- declined its own reboot because some
 	// anchor "could take over". That refused the two ordinary update shapes outright: a lone node,
 	// and the common HA one of rolling the pair by upgrading the SECONDARY first. Both are exactly
 	// where a reboot is safe, since the peer stays up and the returning node sees two storage
-	// nodes ([V3.18]). The doc on ErrHandoverRequired always said "this node is serving"; only the
+	// nodes. The doc on ErrHandoverRequired always said "this node is serving"; only the
 	// code disagreed.
 	if cl.Primary && cl.PeerCanTakeOver() {
 		return true, fmt.Errorf("%w (peers: %s)", ErrHandoverRequired, describePeers(cl))
@@ -246,7 +246,7 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 	}
 	u.logf("reboot-upgrade: %s -> %s", prev, target)
 
-	// Sample readiness while the old code still serves (§7.4).
+	// Sample readiness while the old code still serves.
 	rd := mgr.CaptureBaseline(ctx)
 
 	// Hold the promoter for the shutdown. This is not the switch path's reason -- there the
@@ -264,7 +264,7 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 	// costs nothing but a resume.
 	//
 	// Nothing else is asked of the guest before it goes down. This used to stop the payload
-	// here, which was both a service mutation the OS has no business making ([B.59]) and
+	// here, which was both a service mutation the OS has no business making and
 	// redundant: the machine is about to shut down, and systemd stops its units in order.
 	if e := mgr.StageBoot(ctx, target); e != nil {
 		return false, errors.Join(fmt.Errorf("stage boot %s: %w", target, e), u.resume(ctx))
@@ -272,7 +272,7 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 
 	// From here the node is committed to going down. A failure to stop cleanly is NOT resolved
 	// by stopping dirtily: the guest has just rewritten its bootloader, and power-cutting it at
-	// that moment is what hung the next boot half the time (V3.17c2-i). So a guest that ignores
+	// that moment is what hung the next boot half the time. So a guest that ignores
 	// both routes is left running, on its old generation -- degraded but serving, and loud.
 	if e := stopCleanly(ctx, u.vm, u.client, u.logf); e != nil {
 		if re := u.resume(ctx); re != nil {
@@ -314,11 +314,11 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 	}
 	u.logf("reboot-upgrade: booted %s, health-gating", target)
 
-	// Not the service's question, on either method ([B.59] deletion 5): a spec would AND in "the
+	// Not the service's question, on either method ( deletion 5): a spec would AND in "the
 	// payload unit is active", reverting a perfectly good OS upgrade whenever a service is down
-	// for reasons of its own. It is not the FRONT DOOR's question either, which is what [B.68]
+	// for reasons of its own. It is not the FRONT DOOR's question either, which is what
 	// corrected — the front door lives at the VIP, and a node that comes back Secondary (as this
-	// one legitimately may, [B.54]) would be asking its peer. AwaitOSReady asks this node about
+	// one legitimately may,) would be asking its peer. AwaitOSReady asks this node about
 	// the job it holds: serving ⇒ the door answers, storage ⇒ the replica is UpToDate.
 	if e := mgr.AwaitOSReady(ctx); e != nil {
 		return u.restore(ctx, qspec, prev, e)
@@ -370,8 +370,8 @@ func describePeers(cl model.Cluster) string {
 // resume ends the maintenance bracket on a guest that is still up -- the commit leg of a
 // switch, and either path's failure BEFORE the guest went down. Nothing else needs undoing:
 // os.stageboot is inert (the disk still boots what it booted before), there is no longer a
-// whole-OS pin to restore (B.53), and there is no payload to raise because neither path ever
-// stopped one ([B.59]).
+// whole-OS pin to restore, and there is no payload to raise because neither path ever
+// stopped one.
 //
 // It runs on the CURRENT binding rather than a passed-in Manager, because a caller that has
 // been through the rollback leg is holding a channel that no longer exists.
@@ -394,15 +394,15 @@ func (u *osUpgrade) resume(ctx context.Context) error {
 // rollback point exists is exactly what the fixed snapshot tag was for (snapshot.go): the same
 // question an agent that died mid-upgrade would have to ask.
 //
-// STOPPING IS CLEAN FIRST, FORCED AS THE FALLBACK ([B.62]). It used to be forced outright, on
+// STOPPING IS CLEAN FIRST, FORCED AS THE FALLBACK. It used to be forced outright, on
 // the reasoning that "the disk is about to be reverted wholesale, so nothing the running system
 // might still write is worth waiting for". That is true of the OS DISK and still is -- but it
 // was never an argument about the DATA disk, which the restore does not touch and which is
 // where DRBD keeps its metadata. A clean stop is what lets DRBD record MDF_HAVE_QUORUM +
 // prev_members on the way down, and that record is the difference between a node that comes
-// back quorate and one that does not ([V3.18]: a clean reboot of the survivor restores quorum,
+// back quorate and one that does not (: a clean reboot of the survivor restores quorum,
 // a crash strands it). Forcing here made every rollback the stranding case by choice, in
-// exactly the degraded topology [B.54] steers the reboot method into.
+// exactly the degraded topology steers the reboot method into.
 //
 // The fallback is not a formality. This leg is rare -- a switch has little reason to break the
 // node -- and rarity is precisely why the conditions cannot be assumed: the guest arriving here
@@ -469,12 +469,12 @@ func (u *osUpgrade) restore(ctx context.Context, qspec platform.QEMUSpec, prev s
 }
 
 // stopCleanly takes the guest down without power-cutting it, by two independent routes with
-// the agent first (V3.17c2-ii): ask the guest OS in its own terms over the channel we already
+// the agent first: ask the guest OS in its own terms over the channel we already
 // hold, and fall back to the ACPI power button for the case that route cannot cover -- the
 // agent itself being what died. Neither route's request means the machine stopped, so both
 // end in WaitStopped: the caller's next act is to touch a disk QEMU may still hold open.
 //
-// Both stops in this file go through here now ([B.62]) -- the reboot path's, which needs the
+// Both stops in this file go through here now -- the reboot path's, which needs the
 // guest's bootloader rewrite to survive, and the rollback leg's, which needs DRBD to record
 // its quorum state. They differ in what they do when it fails: the reboot path abandons the
 // upgrade (a guest that will not go down keeps serving its old generation), the rollback leg
@@ -491,13 +491,13 @@ func stopCleanly(ctx context.Context, g *platform.Guest, client *guestagent.Clie
 	logf("os-upgrade: guest agent did not stop the machine (%v); trying the power button", perr)
 	if err := g.Shutdown(ctx, shutdownGrace); err != nil {
 		// A FAILED REQUEST IS NOT A FAILED SHUTDOWN, and reading it as one is what defeated
-		// [B.62] on its first instrumented run: os.poweroff is `systemctl poweroff --no-block`
+		// on its first instrumented run: os.poweroff is `systemctl poweroff --no-block`
 		// exactly so the reply is written before systemd tears the machine down -- a race the
 		// guest can lose. A lost reply then looks identical to a dead agent (both are EOF), so
 		// this escalated to a power button that had nothing left to press: the monitor socket
 		// was already gone (`dial ...: no such file or directory`), that error joined the first,
 		// and the caller force-killed a guest that had ALREADY stopped cleanly -- manufacturing
-		// the very [V3.18] act-2b restart the clean stop exists to avoid.
+		// the very act-2b restart the clean stop exists to avoid.
 		//
 		// Both routes' errors are therefore evidence about a REQUEST, never about the machine.
 		// Only one question settles it, and it is free to ask: is the VM still there? A zero

@@ -189,7 +189,7 @@ func TestInstallOrdersTheBracket(t *testing.T) {
 		t.Fatalf("steps = %v\nwant   %v", f.steps, want)
 	}
 	// The gate probes the SERVICE's own endpoint (manifest port + healthPath, in-guest), NOT the
-	// VIP front door — the front door doesn't reflect a runtime-installed service (V3.16i, B.48).
+	// VIP front door — the front door doesn't reflect a runtime-installed service.
 	if f.healthURL != "http://127.0.0.1:8123/manifest.json" {
 		t.Fatalf("health probe = %q, want the service endpoint (not the VIP front door)", f.healthURL)
 	}
@@ -322,7 +322,7 @@ func TestUpgradeRollsBackDataAndManifest(t *testing.T) {
 		t.Fatalf("resumed %d times, want 2 (switch then revert): %v", n, f.steps)
 	}
 	// The POD is NEVER stopped — only its container. Stopping the pod unmounts the shared DRBD
-	// volume and takes every other service on the node down (V3.16i). This is the invariant the
+	// volume and takes every other service on the node down. This is the invariant the
 	// whole quiesce design turns on, so assert it directly.
 	if strings.Contains(joined, "stop:briard-home-assistant-pod.service") {
 		t.Fatalf("quiesce stopped the POD — that unmounts the shared volume (V3.16i): %v", f.steps)
@@ -424,7 +424,7 @@ func prewarm(cfg Config, f *fakeInstaller) api.DirectiveOutcome {
 	return cfg.applyServicePrewarm(context.Background(), f, d, func(string, ...any) {})
 }
 
-// V3.17b2: prewarm is the warm-standby half ALONE. The assertion is the exact step list, because
+// prewarm is the warm-standby half ALONE. The assertion is the exact step list, because
 // what makes this safe to fan out to every anchor — including the one currently serving — is that
 // it touches nothing else: no provision (that writes the volume), no pause/adjust/resume (that is
 // the promoter), no health gate. An extra step here is a directive that can disturb a serving home.

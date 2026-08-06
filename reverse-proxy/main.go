@@ -130,8 +130,7 @@ func (f *frontDoor) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		f.proxy.ServeHTTP(w, req)
 		return
 	}
-	// Nothing installed. The root is Briard's own page (OSS §10.4's service directory lands
-	// here in v5); any other path is honestly a 404 rather than the page under a wrong URL.
+	// Nothing installed. The root is Briard's own page (a service directory lands here in v5); any other path is honestly a 404 rather than the page under a wrong URL.
 	if req.URL.Path != "/" {
 		http.NotFound(w, req)
 		return

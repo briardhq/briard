@@ -111,7 +111,7 @@ func findChecks(t *testing.T, cs []Check, name string) Check {
 	return Check{}
 }
 
-// The macvtap advisories (§5) NEVER Refuse -- macvtap is never worse than the bridge substrate, so
+// The macvtap advisories NEVER Refuse -- macvtap is never worse than the bridge substrate, so
 // a caveat must not block a host the bridge path admits. On a USB NIC the promiscuous-fallback warns
 // with a fix; on a PCIe NIC that check passes; the MAC/port-security advisory always warns.
 func TestMacvtapAdvisories(t *testing.T) {

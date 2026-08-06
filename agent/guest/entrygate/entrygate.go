@@ -1,5 +1,5 @@
 // Package entrygate is the S1 (stateless) health-gate signal for a Home Assistant
-// payload upgrade (DESIGN §7.4). It turns two samples of HA's per-config-entry setup
+// payload upgrade. It turns two samples of HA's per-config-entry setup
 // state — one taken pre-upgrade at steady state, one taken post-upgrade after the
 // retry backoff has settled — into a Verdict: keep the upgrade, hold for a human, or
 // auto-roll-back the {code+data} snapshot.
@@ -16,7 +16,7 @@
 // This package is pure: no I/O, no HA client, no clock. Fetching the samples and the
 // settle poll live at the Manager seam (guest.ReadinessAssessor); the denoising
 // *doctrine* lives here, unit-tested in isolation. S2 (a cross-boot reliability prior)
-// and S3 (fleet correlation) layer on top later (V3.2e) — they strengthen "was loaded
+// and S3 (fleet correlation) layer on top later — they strengthen "was loaded
 // once" into "reliably loaded" and rule out environmental confounders across homes;
 // neither changes this function's contract.
 package entrygate
@@ -90,7 +90,7 @@ type Result struct {
 type Policy struct {
 	// ClusterThreshold is the count of was-loaded→setup_error regressions at or above
 	// which the gate auto-rolls-back instead of holding. Biased by consequence
-	// (§7.4): a single terminal regression is the ambiguous middle — it might be a
+	// Hold: a single terminal regression is the ambiguous middle — it might be a
 	// genuinely-removed/changed integration, so hold and let the user or the rollback
 	// window decide; two or more independent integrations going terminal at once is
 	// far likelier a version bug than N simultaneous environmental failures (which
@@ -107,7 +107,7 @@ var DefaultPolicy = Policy{ClusterThreshold: 2}
 func Assess(pre, post []Entry) Result { return DefaultPolicy.Assess(pre, post) }
 
 // Assess compares a pre-upgrade steady-state sample against a settled post-upgrade
-// sample and returns the S1 verdict (DESIGN §7.4). It is the whole S1 signal:
+// sample and returns the S1 verdict. It is the whole S1 signal:
 //
 //   - migration_error on any entry            → Rollback   (upgrade-specific, deterministic)
 //   - a cluster of was-loaded→setup_error      → Rollback   (≥ ClusterThreshold; a version bug)

@@ -8,7 +8,7 @@ import (
 	"briard.io/shared/api"
 )
 
-// The planned-handover directive (V3.17c2-iv-6). What is worth asserting here is the MODE
+// The planned-handover directive. What is worth asserting here is the MODE
 // mapping and the refusals -- the eviction itself is a real mechanism and is proven against a
 // real drbd-reactor in nixosTest/reactor-evict.nix, not against a fake that would agree with
 // whatever this file happens to send.

@@ -41,7 +41,7 @@ pkgs.testers.runNixOSTest {
         m.succeed("drbdadm create-md --force r0")
         m.succeed("systemctl start drbd@r0.target")
 
-    # Offline failover (§2): the outage that triggers a takeover often kills WAN
+    # Offline failover: the outage that triggers a takeover often kills WAN
     # too, so failover must need zero internet. Sever any default route and assert
     # it's gone — a local routing fact, not a curl to a public IP (which can fail
     # for unrelated reasons and is vacuous in the WAN-less test sandbox). DRBD + VIP

@@ -229,7 +229,7 @@ func TestReconcileMeshForwardedWitnessFailsWithoutIdentity(t *testing.T) {
 	}
 }
 
-// The diskless cloud witness itself is provisioned out of band (V3.1d), so it never starts a
+// The diskless cloud witness itself is provisioned out of band, so it never starts a
 // forwarder even when the mesh carries a MeshWitness block.
 func TestReconcileMeshForwardedWitnessNodeStartsNoForwarder(t *testing.T) {
 	cfg := Config{Node: "cloud-witness"}

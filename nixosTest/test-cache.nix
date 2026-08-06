@@ -1,8 +1,8 @@
-# A signed binary cache, inside a nixosTest — the stand-in for cache.briard.io (V3.17).
+# A signed binary cache, inside a nixosTest — the stand-in for cache.briard.io.
 #
 # Hermetic tests have no network, so "the guest fetches a closure it does not have" needs a
 # cache the test stands up itself. This is that, factored out of os-stage.nix once a second
-# caller appeared (V3.17e): the nested tests stop baking their upgrade targets into a disk
+# caller appeared: the nested tests stop baking their upgrade targets into a disk
 # variant and stage them from here instead, which is what deletes whole OS closures from the
 # image `system.extraDependencies` was carrying.
 #
@@ -29,7 +29,7 @@
 #   '';
 #
 # The serving node must also let the client reach it — for a nested guest that means
-# `networking.firewall.enable = false` (B.27), which is the caller's topology decision and
+# `networking.firewall.enable = false`, which is the caller's topology decision and
 # deliberately not set here.
 { pkgs }:
 {

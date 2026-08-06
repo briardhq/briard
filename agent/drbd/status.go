@@ -9,7 +9,7 @@ import (
 
 // statusResource is the subset of `drbdsetup status --json` the agent reads.
 // encoding/json ignores the rest. The keys match real drbd-utils 9.x output,
-// captured as the testdata fixtures from the nixosTest (DESIGN §9.1).
+// captured as the testdata fixtures from the nixosTest.
 type statusResource struct {
 	Name    string `json:"name"`
 	Role    string `json:"role"`
@@ -30,7 +30,7 @@ type statusResource struct {
 }
 
 // ParseStatus reads `drbdsetup status --json` output for the named resource into
-// a QuorumState — the ground truth the agent follows (DESIGN §2): is this node the
+// a QuorumState — the ground truth the agent follows: is this node the
 // primary, does it currently have quorum, how many peers are connected. It only
 // reads; it never decides or drives the lifecycle (CONTRIBUTING.md invariant 2).
 func ParseStatus(raw []byte, resource string) (model.QuorumState, error) {
@@ -39,7 +39,7 @@ func ParseStatus(raw []byte, resource string) (model.QuorumState, error) {
 }
 
 // ParseCluster reads the same output into the fuller view: this node's QuorumState
-// plus every peer's role and disk state (B.54), so a node can tell whether anyone
+// plus every peer's role and disk state, so a node can tell whether anyone
 // else could take the workload. One parse of one sample — see model.Cluster for why
 // the two halves must not be read separately.
 func ParseCluster(raw []byte, resource string) (model.Cluster, error) {
@@ -54,7 +54,7 @@ func ParseCluster(raw []byte, resource string) (model.Cluster, error) {
 		// Quorum is per-device; any volume without quorum means this node cannot
 		// write (on-no-quorum=io-error, §2) — treat the whole node as non-quorate.
 		// This node's own storage, folded exactly like the peer fold below and for the
-		// identical reason ([B.68]): a node with no devices at all must not come out
+		// identical reason: a node with no devices at all must not come out
 		// diskful-and-UpToDate by vacuous truth.
 		quorate := len(r.Devices) > 0
 		diskful := len(r.Devices) > 0
@@ -116,7 +116,7 @@ func ParseCluster(raw []byte, resource string) (model.Cluster, error) {
 // PeerCounts reads `drbdsetup status --json` for the first resource and returns how many peers
 // are CONFIGURED (connected or not — DRBD lists every configured connection) and how many are
 // currently CONNECTED. These are the inputs to the deadman's "would the cluster keep quorum
-// without me" gate (V3.4d): total cluster votes = peers + 1 (self). v0 is single-resource, so the
+// without me" gate: total cluster votes = peers + 1 (self). v0 is single-resource, so the
 // first resource is the one; it errors if the status is empty. It only reads (CONTRIBUTING.md invariant 2).
 func PeerCounts(raw []byte) (peers, connected int, err error) {
 	var resources []statusResource

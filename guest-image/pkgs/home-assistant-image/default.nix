@@ -1,4 +1,4 @@
-# Home Assistant as a hermetically-pinned OCI image (M1.1, DESIGN §8.5).
+# Home Assistant as a hermetically-pinned OCI image.
 #
 # The payload is a *pinned* upstream container, not something we build: HA is
 # Python + hundreds of integrations, out of scope to package ourselves. So we

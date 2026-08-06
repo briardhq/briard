@@ -23,8 +23,7 @@
 # drbd-services@r0.target and unmounts the data volume, whereas the product pauses the
 # guest agent's live promoter. That bracket + the health-gated auto-rollback are Manager
 # orchestration — unit-tested (agent/guest/guest_test.go) and proven end-to-end on the
-# dummy under nested KVM until V3.17(c2-v) retired that test (B.28/B.30 maintenance contract
-# still covers the bracket; V3.17(f) rebuilds the upgrade proof); the guest
+# dummy under nested KVM until that test was retired (the maintenance-contract test still covers the bracket); the guest
 # agent is virtio-serial-only, so running the Manager in-node here isn't possible without
 # a product change. What is NEW and untested until now — a real recorder schema migration
 # surviving the upgrade with its data intact — is exactly what this proves. The
@@ -82,7 +81,7 @@ pkgs.testers.runNixOSTest {
     node1.wait_until_succeeds("systemctl is-active briard-data.service", timeout=120)
     node1.succeed("mountpoint -q /var/lib/briard")
 
-    # Both ends warm-staged (§7.7): `from` serves now, `to` is resident and ready to
+    # Both ends warm-staged: `from` serves now, `to` is resident and ready to
     # pin — never a pull on the upgrade path.
     node1.succeed("podman image exists ${fromRef}")
     node1.succeed("podman image exists ${toRef}")
@@ -116,7 +115,7 @@ pkgs.testers.runNixOSTest {
     node1.succeed("findmnt /var/lib/briard")            # still mounted (promoter untouched)
     node1.succeed("btrfs subvolume show /var/lib/briard/ha")  # data dir is a real subvolume
     node1.succeed("mkdir -p /var/lib/briard/.snapshots")
-    # -r read-only, the exact form the guest agent's data.snapshot verb runs (§7.4). Taken
+    # -r read-only, the exact form the guest agent's data.snapshot verb runs. Taken
     # live: btrfs snapshots atomically (crash-consistent; HA recovers its WAL on open), so it
     # is a valid rollback point without quiescing — Manager quiesces first, tested elsewhere.
     node1.succeed("btrfs subvolume snapshot -r /var/lib/briard/ha ${snap}") # the {code,data} rollback point

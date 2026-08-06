@@ -6,8 +6,8 @@ import (
 )
 
 // Peer is one node's placement in a DRBD resource. Address is "ip:port" on the
-// private replication subnet (DESIGN §3); Disk is the backing device, or empty
-// for a diskless witness (DESIGN §2 quorum tiebreaker).
+// private replication subnet; Disk is the backing device, or empty
+// for a diskless witness.
 //
 // WitnessLocal, when set on a disk anchor, is that anchor's own "ip:port" on the
 // private guest↔host witness link (e.g. "10.9.9.2:7789"). Its presence — together
@@ -26,7 +26,7 @@ type Peer struct {
 }
 
 // Resource describes a single-volume DRBD 9 resource. The safety options are
-// fixed, not configurable — they are the mandatory arbiter config (DESIGN §2):
+// fixed, not configurable — they are the mandatory arbiter config:
 // quorum majority, on-no-quorum=io-error, force-secondary on outdated primary,
 // no auto-promote (drbd-reactor promotes). This is the production form of what
 // nixosTest/lib.nix bakes for the nixosTests.
@@ -38,7 +38,7 @@ type Resource struct {
 
 // Config renders the resource as a drbd.d/<name>.res file. A plain resource uses
 // the connection-mesh form (one address per node, DRBD wires the pairs). A
-// forwarded-witness resource (V3.6c) instead uses explicit `connection` stanzas
+// forwarded-witness resource instead uses explicit `connection` stanzas
 // so the anchor↔witness path can carry its own local address — see witnessSplit.
 func (r Resource) Config() string {
 	var b strings.Builder
@@ -91,8 +91,7 @@ func (r Resource) writeMesh(b *strings.Builder) {
 	fmt.Fprintf(b, "\tconnection-mesh {\n\t\thosts %s;\n\t}\n", strings.Join(hosts, " "))
 }
 
-// writeExplicit is the forwarded-witness form (V3.6c iii-a, the nixosTest/
-// witness-proxy.nix shape): addresses live in the connections. The disk anchors
+// writeExplicit is the forwarded-witness form (the witness-proxy shape): addresses live in the connections. The disk anchors
 // interconnect directly on their LAN addresses; each anchor reaches the diskless
 // witness through its OWN host forwarder (WitnessLocal → witness.Address). Targets
 // the 2-anchor home — the anchor interconnect is a single pairwise `connection`.
@@ -113,7 +112,7 @@ func (r Resource) writeExplicit(b *strings.Builder, witness Peer, anchors []Peer
 	}
 }
 
-// witnessSplit recognises a forwarded-witness mesh (V3.6c): exactly one diskless
+// witnessSplit recognises a forwarded-witness mesh: exactly one diskless
 // peer and every disk anchor carrying a WitnessLocal. Returns the witness + the
 // disk anchors so Config renders explicit connections. Otherwise ok=false and the
 // resource renders as a plain connection-mesh — so single-node and the V3.6b
@@ -140,7 +139,7 @@ func (r Resource) witnessSplit() (witness Peer, anchors []Peer, ok bool) {
 
 // ReactorConfig renders the drbd-reactor promoter snippet: the ordered unit that
 // runs on the primary only, in start order (reverse on demote). drbd-reactor —
-// not this code — drives that lifecycle (DESIGN §2). start lists the systemd
+// not this code — drives that lifecycle. start lists the systemd
 // units in the order they must come up (workload → VIP; DESIGN §2, §9.1).
 func ReactorConfig(resource string, start []string) string {
 	quoted := make([]string, len(start))

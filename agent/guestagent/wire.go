@@ -11,7 +11,7 @@ import (
 )
 
 // wire is guestagent's private framing for the host<->guest control channel
-// (DESIGN §8.7): length-prefixed JSON request/response over any io.ReadWriteCloser
+// Wire is the framing: length-prefixed JSON request/response over any io.ReadWriteCloser
 // -- a net.Pipe in tests, a virtio-serial port in the guest. It is the guest
 // link's only transport, so it stays unexported; the public surface is
 // Client / Serve / Executor.
@@ -19,7 +19,7 @@ import (
 const maxFrame = 8 << 20 // 8 MiB cap so a corrupt length prefix can't allocate wildly
 
 // maxResyncSkips bounds how many stale frames Handshake skips to resync a reconnected
-// channel (B.23). The protocol is synchronous (<=1 reply ever in flight), so 1 would do;
+// channel. The protocol is synchronous (<=1 reply ever in flight), so 1 would do;
 // the slack tolerates buffering without letting a genuinely broken stream loop forever.
 const maxResyncSkips = 8
 
@@ -45,7 +45,7 @@ func writeFrame(w io.Writer, v any) error {
 	}
 	// One Write for header+payload: two Writes could tear a frame if the ctx watcher
 	// closes the channel between them, byte-desyncing the peer (which frame-level resync
-	// can't recover, B.23). A single small write lands whole, so a dropped session leaves
+	// can't recover). A single small write lands whole, so a dropped session leaves
 	// at most a *complete* stale frame -- skippable by id.
 	frame := make([]byte, 4+len(b))
 	binary.BigEndian.PutUint32(frame[:4], uint32(len(b)))
@@ -71,7 +71,7 @@ func readFrame(r io.Reader, v any) error {
 }
 
 // conn is the host end: synchronous, serialized calls over the single stream
-// (§8.7's lowest-common-denominator contract).
+// .
 type conn struct {
 	mu     sync.Mutex
 	rw     io.ReadWriteCloser
@@ -82,7 +82,7 @@ func (c *conn) call(ctx context.Context, verb string, arg, reply any) error {
 	return c.callResync(ctx, verb, arg, reply, false)
 }
 
-// callResync is call with an optional resync (B.23): when resync is set, it skips stale
+// callResync is call with an optional resync: when resync is set, it skips stale
 // reply frames -- ones whose id != our request id, left in the stream by a *previous*,
 // dropped session -- up to maxResyncSkips, until the matching reply arrives. Over
 // virtio-serial QEMU keeps the guest port open across a host reconnect, so a re-dial can
@@ -139,8 +139,8 @@ func (c *conn) callResync(ctx context.Context, verb string, arg, reply any, resy
 			return nil
 		}
 		// Reply id doesn't match our request. Without resync (a mid-session call) the
-		// channel is desynced -- single-shot, re-dial (B.22a). With resync (Handshake),
-		// skip a bounded number of stale frames from the dropped session (B.23).
+		// channel is desynced -- single-shot, re-dial. With resync (Handshake),
+		// skip a bounded number of stale frames from the dropped session.
 		if !resync || skips >= maxResyncSkips {
 			return fmt.Errorf("%w: reply id %d != request id %d", ErrChannelDown, resp.ID, id)
 		}
@@ -161,7 +161,7 @@ func ctxOr(ctx context.Context, err error) error {
 // ErrChannelDown marks a transport-level failure of the control channel: a write/read
 // failed, or a per-call deadline closed it mid-frame. The channel is single-shot after
 // any of these (its framing is desynced), so the host re-dials (host.Run's reconnect
-// loop, B.22a). A *verb* error -- the guest ran the request and returned an error string
+// loop). A *verb* error -- the guest ran the request and returned an error string
 // -- is NOT this: the round-trip completed, the channel is fine, so callers see the plain
 // error and keep using the connection. A mid-call deadline wraps *both* ErrChannelDown and
 // context.DeadlineExceeded, so a bounded op still detects its timeout while the observe

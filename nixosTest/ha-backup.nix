@@ -2,8 +2,7 @@
 #
 # The sacred half of a home's data (`.storage` config + YAML; loss = re-pair every
 # device) gets no off-box copy from DRBD replication alone — both replicas share one
-# fate (C4, B.18's cheap half). This proves the durability floor (DESIGN §7.6, the
-# tarball half of DR; the full btrfs-stream cold-restore ladder is B.10): a real HA
+# fate. This proves the durability floor (the tarball half of DR; the full btrfs-stream cold-restore ladder is future work): a real HA
 # home's `.storage` is sealed client-side (age) to an off-box target and restored
 # byte-faithfully, with the sacred config intact and the disposable recorder DB excluded.
 #

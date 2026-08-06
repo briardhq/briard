@@ -1,7 +1,7 @@
 # M5.3b / V1.0: the real product `agent` (host mode) boots the real guest disk under
 # NESTED QEMU and drives DRBD bring-up over the virtio-serial channel, converging to
 # quorate Primary, then holds it in its observe loop. This is the integration test the
-# net.Pipe unit tests stand in for, and (V1.0) the end-to-end proof that the host path
+# net.Pipe unit tests stand in for, and the end-to-end proof that the host path
 # promoted out of the driver actually works. Also covers B.22a+B.23 reconnect: a frozen
 # guest drops the channel and the agent re-dials + resyncs past the stale in-flight reply
 # rather than going blind. Heavy (a nested VM + a multi-GB guest disk), so it rides the
@@ -52,7 +52,7 @@ pkgs.testers.runNixOSTest {
         "--setenv=GUEST_DISK=/tmp/guest.qcow2 --setenv=DATA_DISK=/tmp/data.img "
         "--setenv=CONTROL_SOCK=/run/briard-ctl.sock --setenv=NODE=guest "
         "--setenv=SERVICE_TAP=svc0 --setenv=STATUS_EVERY=2s "
-        # macvtap substrate: the agent launches qemu behind the fd-passing wrapper (§5), which pins
+        # macvtap substrate: the agent launches qemu behind the fd-passing wrapper, which pins
         # svc0's MAC to the agent's derived svc MAC (matching qemu's mac=) and opens /dev/tap<ifindex>.
         "--setenv=NET_MODE=macvtap --setenv=NET_WRAP_BIN=${netWrap}/bin/briard-net-wrap "
         "${agent}/bin/briard-agent"
@@ -84,7 +84,7 @@ pkgs.testers.runNixOSTest {
     # Thaw it: the reconnect loop re-dials and re-handshakes. On thaw the guest flushes the
     # reply it was frozen mid-computing (a stale frame from the dropped session) ahead of
     # the handshake reply, since QEMU keeps the guest port open across the reconnect -- so
-    # the handshake must *resync* past it (B.23), not fail on the id mismatch. Proven by the
+    # the handshake must *resync* past it, not fail on the id mismatch. Proven by the
     # reconnect log, the VIP serving again, and a fresh healthy status line after the thaw.
     host.succeed(f"kill -CONT {qemu}")
     host.wait_until_succeeds("journalctl -u briard-agent | grep -q 'control channel reconnected'", timeout=120)

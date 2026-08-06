@@ -25,7 +25,7 @@ type StateStore interface {
 	Save(Episode) error
 }
 
-// Monitor is the guest-side deadman driver (DESIGN §8.7, V3.4d). It watches the host-agent link
+// Monitor is the guest-side deadman driver. It watches the host-agent link
 // (refreshed by Contact on every served request) and, on prolonged silence, reboots — but only
 // when Decide says it's quorum-safe. Every side-effecting dependency is injected, so Run is
 // exercised in unit tests without DRBD, systemd, or a real reboot.

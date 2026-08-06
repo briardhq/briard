@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Timezone detection (V3.17c2-iv-1b). Every case builds a fake /etc, so these assert what the
+// Timezone detection. Every case builds a fake /etc, so these assert what the
 // agent will read off a real machine rather than what this machine happens to be set to -- a
 // test that read the developer's own zone would pass everywhere and prove nothing.
 

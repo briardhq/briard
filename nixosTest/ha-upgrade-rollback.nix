@@ -4,7 +4,7 @@
 # its data intact. This proves the other half: when the upgrade breaks something that
 # worked before, the V3.2c health-gate (agent/guest/entrygate) TRIPS, and the
 # pre-upgrade {code + data} snapshot is a valid rollback point that still holds the
-# recorder history — the safety the whole update strategy rests on (DESIGN §7.4).
+# recorder history — the safety the whole update strategy rests on.
 #
 # What this proves that nothing else can (it needs REAL HA): (1) a real HA entry
 # regression produces a real `migration_error`, and (2) the real gate returns Rollback on

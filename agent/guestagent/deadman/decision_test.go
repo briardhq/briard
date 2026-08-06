@@ -96,7 +96,7 @@ func TestBackoffScheduleGrowsAndCaps(t *testing.T) {
 	}
 }
 
-// THE invariant (DESIGN §8.8): the base T_deadman — even before jitter, which only adds — must
+// THE invariant: the base T_deadman — even before jitter, which only adds — must
 // exceed the worst-case self-update window, so a trial always converges or reverts first.
 func TestInvariantDeadmanExceedsSelfUpdateWindow(t *testing.T) {
 	if DefaultDeadman <= SelfUpdateWindow {

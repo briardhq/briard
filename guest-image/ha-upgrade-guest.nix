@@ -13,7 +13,7 @@
     dataDir = "/var/lib/briard/ha"; # HA data subvolume on the DRBD volume
     mountPath = "/config"; # HA's data dir inside the container
     # The upgrade target, resident and ready to pin — a pull on the upgrade path would
-    # defeat the warm-standby model (§7.7). `podman load`ed at boot by briard-payload-stage.
+    # defeat the warm-standby model. `podman load`ed at boot by briard-payload-stage.
     stagedImages = [ pkgs.home-assistant-upgrade-pair.to ];
   };
 }

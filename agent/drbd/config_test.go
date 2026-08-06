@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The 2-disk + diskless-witness topology (DESIGN §2; the M0.3 harness shape).
+// The 2-disk + diskless-witness topology.
 func witnessResource() Resource {
 	return Resource{
 		Name:   "r0",

@@ -142,7 +142,7 @@ func (f *fakeControl) ReactorResume(context.Context, string) error {
 	return nil
 }
 
-// Cluster is what OSReady asks about this node ([B.68]). Every pre-existing test leaves
+// Cluster is what OSReady asks about this node. Every pre-existing test leaves
 // Config.Resource empty, so OSReady short-circuits and never reaches this.
 func (f *fakeControl) Cluster(context.Context, string) (model.Cluster, error) {
 	return f.cluster, f.clusterErr
@@ -167,7 +167,7 @@ func codeServer(t *testing.T, status int) *httptest.Server {
 	return srv
 }
 
-// newPromoterManager configures promoter-coordinated quiesce (M3.4).
+// newPromoterManager configures promoter-coordinated quiesce.
 func newPromoterManager(ctl control, healthURL string) *Manager {
 	return NewManager(ctl, Config{
 		HealthURL:      healthURL,
@@ -262,7 +262,7 @@ func TestHealthPrefersInGuestProbe(t *testing.T) {
 	}
 }
 
-// B.13: awaitReady must poll on a context detached from the upgrade deadline. Otherwise a
+// awaitReady must poll on a context detached from the upgrade deadline. Otherwise a
 // deadline that fires *inside* a control-channel call closes the channel mid-call, and the
 // rollback that reuses that channel then fails to restore. Assert the ctx PayloadActive
 // receives does not observe the upgrade ctx's cancellation.
@@ -333,10 +333,10 @@ func TestRestoreUsesRefFields(t *testing.T) {
 	}
 }
 
-// THE OS-UPGRADE SEQUENCE TESTS MOVED OUT (V3.17c2-v), with the sequence itself: it is
+// THE OS-UPGRADE SEQUENCE TESTS MOVED OUT, with the sequence itself: it is
 // agent/host's now, because an OS upgrade rolls back to a snapshot of the OS disk and only the
 // host can take or restore one. Their replacements are TestSwitchUpgrade* in
-// agent/host/osupgrade_test.go, and they assert the shape [B.59] gave the path -- no payload
+// agent/host/osupgrade_test.go, and they assert the shape gave the path -- no payload
 // stop/start, no data snapshot/restore, one activation on a failing run.
 //
 // What stays here is what the guest still owns and this file can still fail on: the health
@@ -435,10 +435,10 @@ func TestUpgradePayloadReadinessRollback(t *testing.T) {
 	}
 }
 
-// A successful payload upgrade prunes old snapshots to the retention bound (V1.2b), passing
+// A successful payload upgrade prunes old snapshots to the retention bound, passing
 // the service's snapshot dir/prefix and keep count. It is asserted on UpgradePayload because
 // that is now the only path that takes a data snapshot at all: pruning them was one of the
-// things the OS path stopped doing ([B.59]).
+// things the OS path stopped doing.
 func TestUpgradePayloadGCsSnapshotsWhenRetentionSet(t *testing.T) {
 	srv := codeServer(t, http.StatusOK)
 	f := &fakeControl{active: true, system: "/nix/store/old"}
@@ -531,7 +531,7 @@ func TestUpgradePayloadPromoterRollbackAlwaysResumes(t *testing.T) {
 }
 
 // A wedged guest (restore never completes) must not hang recovery forever: RollbackTimeout
-// caps the detached rollback context, so UpgradePayload returns instead of blocking (B.9).
+// caps the detached rollback context, so UpgradePayload returns instead of blocking.
 func TestRollbackBoundedByTimeout(t *testing.T) {
 	f := &fakeControl{active: true, system: "/nix/store/old", startErr: errors.New("boom"), restoreHangs: true}
 	m := NewManager(f, Config{RollbackTimeout: 50 * time.Millisecond, idFn: func() string { return "ID" }})
@@ -550,8 +550,8 @@ func TestRollbackBoundedByTimeout(t *testing.T) {
 	}
 }
 
-// V3.17c1: every boot-critical component, one at a time, must force a reboot — the table
-// is exhaustive over the struct on purpose (AGENTS §10: decision logic, enumerated). A
+// every boot-critical component, one at a time, must force a reboot — the table
+// is exhaustive over the struct on purpose. A
 // field added to SystemComponents without a case here is the drift this guards against:
 // it would silently be treated as switch-safe, which is the one wrong answer that cannot
 // be recovered from, since by the time it matters the running system is already replaced.
@@ -642,7 +642,7 @@ func TestActivationMethodDiffsAgainstBooted(t *testing.T) {
 	}
 }
 
-// B.57: a ZERO-SERVICE node -- the shipped state (V3.15) -- must health-gate on the front
+// a ZERO-SERVICE node -- the shipped state -- must health-gate on the front
 // door alone. Before the fix, unitOf on an empty spec named the nonexistent
 // `podman-.service`, systemd said "inactive", and Ready was false forever: every OS upgrade a
 // fresh install was offered rolled back, while the same node reported Healthy: true to the
@@ -694,18 +694,18 @@ func TestHealthWithAServiceStillRequiresTheUnitActive(t *testing.T) {
 }
 
 // B.57's end-to-end half -- a zero-service node must COMMIT an OS upgrade rather than roll it
-// back -- moved to agent/host with the sequence (V3.17c2-v), and got stronger on the way. The
+// back -- moved to agent/host with the sequence, and got stronger on the way. The
 // OS path no longer takes a spec at all, so "no service" is not a case it can get wrong; what
 // the host test asserts instead is the harder version of the same thing, on a node whose units
-// all report INACTIVE: it commits, and it never asks about a unit at all ([B.59] deletion 5).
+// all report INACTIVE: it commits, and it never asks about a unit at all ( deletion 5).
 // The Health-level halves above stay here, where the conjunct they guard lives.
 
-// ── OSReady: the OS-upgrade gate ([B.68]) ───────────────────────────────────────────────────
+// ── OSReady: the OS-upgrade gate ───────────────────────────────────────────────────
 //
 // The defect it fixes, measured live: the OS gate probed HealthURL — the VIP — which a SECONDARY
 // does not own. Its peer answers, so a Secondary health-gated its own upgrade against another
 // machine's front door and committed a broken generation. The table below is the whole predicate,
-// enumerated (AGENTS §10), and the Secondary rows are the ones that were wrong.
+// enumerated, and the Secondary rows are the ones that were wrong.
 func TestOSReadyAsksEachNodeAboutTheJobItHolds(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -778,7 +778,7 @@ func TestOSReadySecondaryNeverProbesTheFrontDoor(t *testing.T) {
 }
 
 // An unreadable cluster is not a pass. Not knowing what this node is responsible for is not the
-// same as knowing it has no obligations — the same reasoning as the [B.54] reboot gate's.
+// same as knowing it has no obligations — the same reasoning as the reboot gate's.
 func TestOSReadyUnreadableClusterIsNotReady(t *testing.T) {
 	f := &fakeControl{clusterErr: errors.New("drbdsetup: boom")}
 	m := NewManager(f, Config{Resource: "r0", HealthURL: "http://unused.invalid/healthz"})

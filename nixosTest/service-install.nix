@@ -7,8 +7,7 @@
 # not v3's: on briard free each node is an isolated island).
 #
 # WHAT IS REAL HERE, because the value of this test is entirely in what it does NOT stub:
-#   - a real OCI registry over TLS, and a real DIGEST-PINNED `podman pull` from it (V3.16h decided
-#     registries; a plain-HTTP registry is not an option — containers/image refuses HTTP for every
+#   - a real OCI registry over TLS, and a real DIGEST-PINNED `podman pull` from it (decided registries; a plain-HTTP registry is not an option — containers/image refuses HTTP for every
 #     address including localhost, which a probe confirmed, so the test runs a real CA);
 #   - the REAL renderer (agent/quadlet via the quadlet-render helper) — the spike deliberately
 #     hand-wrote its quadlet files and so tested the mechanism but not our output; this closes that;
@@ -23,7 +22,7 @@
 #   - the maintenance BRACKET itself. This test writes the chain and starts drbd-reactor after, the
 #     way every other lib.nix test does; it does not rewrite a chain under a live reactor.
 #
-# WITH broken = true (V3.16i), it runs the happy path and then keeps going: it UPGRADES the service
+# WITH broken = true, it runs the happy path and then keeps going: it UPGRADES the service
 # to a manifest whose container never becomes healthy (the dummy's BRIARD_BROKEN mode), proves the
 # health gate WOULD trip (the container stays active but the front door stays 503, and the data is
 # poisoned), and then ROLLS BACK to the prior service with its data intact — the service-level twin
@@ -170,7 +169,7 @@ pkgs.testers.runNixOSTest {
 
     # === 3. install: warm the image, render the units, provision the data ===
     # Warming is a REAL pull over TLS from the registry, digest-pinned, on EVERY node — the shape
-    # the install path uses (DESIGN §8.5: warm everywhere, never pull at promotion).
+    # the install path uses.
     for m in disk_nodes:
         m.succeed("mkdir -p /run/containers/systemd && cp /tmp/rendered/*.pod /tmp/rendered/*.container /tmp/rendered/*.image /run/containers/systemd/")
         m.succeed("systemctl daemon-reload")
@@ -236,7 +235,7 @@ pkgs.testers.runNixOSTest {
     # The service answers on its OWN endpoint (host-networked :8080) — the same thing the health
     # gate probes (agent/host/service.go awaitHealthy), and a REAL 200 from the service, not the
     # front door's "no service installed" 200. Since V3.15 the front door reports NODE readiness and
-    # does not route to a runtime-installed service (per-domain routing is deferred, B.48), so gating
+    # does not route to a runtime-installed service (per-domain routing is deferred), so gating
     # on the VIP /healthz would pass vacuously — which is exactly what V3.16i caught.
     primary.wait_until_succeeds("curl -fsS http://127.0.0.1:8080/healthz", timeout=120)
     assert "ok" in primary.succeed("curl -fsS http://127.0.0.1:8080/healthz"), "service /healthz did not report ready"
@@ -248,7 +247,7 @@ pkgs.testers.runNixOSTest {
     print("service state is on the DRBD subvolume — install -> promote -> serve, on the shipped node")
 
     ${pkgs.lib.optionalString (!broken) ''
-    # --- THE RENDERED UNITS ARE VOLATILE, AND SOMETHING MUST PUT THEM BACK (B.55).
+    # --- THE RENDERED UNITS ARE VOLATILE, AND SOMETHING MUST PUT THEM BACK.
     #
     #     Happy-path run only: this reboots the node, so it cannot precede the broken-upgrade half,
     #     which carries on from here against a live service.
@@ -279,7 +278,7 @@ pkgs.testers.runNixOSTest {
     ${pkgs.lib.optionalString broken ''
 
     # ============================================================================================
-    # (V3.16i) THE FAILURE HALF — upgrade to a broken manifest, gate trips, roll back to v0 + data.
+    # THE FAILURE HALF — upgrade to a broken manifest, gate trips, roll back to v0 + data.
     # Everything below drives the guest PRIMITIVES the way agent/host/service.go's applyServiceInstall
     # drives them over the channel (snapshot -> switch -> health-gate -> restore + revert), because
     # the host agent itself cannot run in this harness (the node IS the guest, no host on the wire).
@@ -292,7 +291,7 @@ pkgs.testers.runNixOSTest {
     print(f"pre-upgrade good tick = {good_tick}")
 
     # --- Snapshot the rollback point (applyServiceInstall's data.snapshot). The .snapshots dir is
-    #     created by briard-data at mount, and the snapshot replicates with the volume (§7.4). ---
+    #     created by briard-data at mount, and the snapshot replicates with the volume. ---
     snap = "/var/lib/briard/.snapshots/fixture-preupgrade"
     primary.succeed("test -d /var/lib/briard/.snapshots")
     primary.succeed(f"btrfs subvolume snapshot -r {dataroot} {snap}")
@@ -353,7 +352,7 @@ pkgs.testers.runNixOSTest {
     #     data.restore), re-render the prior (v0) units, then resume so v0 starts fresh on the
     #     restored data.
     #
-    #     Stop the CONTAINER, NEVER the pod (V3.16i, proven by isolating the two stops): the container
+    #     Stop the CONTAINER, NEVER the pod: the container
     #     holds the data Volume bind, so stopping it releases the bind AND leaves the drbd-reactor
     #     target up — while stopping the pod tears the target down and unmounts the SHARED /var/lib/briard
     #     (which would take every other service on a multi-service node with it). ---

@@ -4,7 +4,7 @@
 # HA image (digest-pinned, §8.5) in the slot: bring r0 up, let drbd-reactor
 # promote and start the ordered unit {promote → data mount → payload → VIP}, then
 # assert HA actually boots and serves at the VIP — and that its recorder SQLite +
-# `.storage` landed on the DRBD btrfs subvolume (DESIGN §5/§7.5). Single node:
+# `.storage` landed on the DRBD btrfs subvolume. Single node:
 # this validates the payload wiring, not failover (that's M1.2), and HA is heavy
 # enough that one instance is the right cost.
 { pkgs, guestModule }:
@@ -57,7 +57,7 @@ pkgs.testers.runNixOSTest {
     # Generous timeout: first boot initializes the recorder DB + onboarding store.
     node1.wait_until_succeeds("curl -fsS -o /dev/null http://192.168.1.100:8123/manifest.json", timeout=300)
 
-    # V3.15: and HA is reachable THROUGH the front door, which is the address a user is given.
+    # and HA is reachable THROUGH the front door, which is the address a user is given.
     # This is the assertion that would have caught the bug the slot's port option fixed — the
     # proxy's backend was hardcoded to :8080, the *fixture's* port, so on an HA guest it pointed
     # at nothing and the front door only ever really served the dummy.
@@ -67,7 +67,7 @@ pkgs.testers.runNixOSTest {
     assert "service healthy" in health, f"/healthz with HA installed said: {health!r}"
 
     # The M1.1 claim: HA's state landed on the DRBD subvolume — the recorder SQLite
-    # (§7.5) and the `.storage` config, so they replicate + snapshot as one unit (§7.4).
+    # and the `.storage` config, so they replicate + snapshot as one unit.
     node1.wait_until_succeeds("test -f /var/lib/briard/ha/home-assistant_v2.db", timeout=60)
     node1.succeed("test -d /var/lib/briard/ha/.storage")
     node1.succeed("test -f /var/lib/briard/ha/configuration.yaml")

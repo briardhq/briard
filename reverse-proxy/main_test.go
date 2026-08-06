@@ -35,7 +35,7 @@ func get(t *testing.T, base, path string) (int, string) {
 }
 
 // The shipped state of a fresh node: nothing installed. The VIP must still ANSWER — Briard's
-// own page at the root — and /healthz must say the node is ready rather than sick (V3.15).
+// own page at the root — and /healthz must say the node is ready rather than sick.
 // A node reporting unhealthy forever because no service was ever installed is the zombie
 // state this replaces.
 func TestZeroServiceFrontDoor(t *testing.T) {
@@ -175,7 +175,7 @@ func servedSerial(t *testing.T, addr string) int64 {
 }
 
 // The proxy terminates TLS and forwards to the backend, and HOT-RELOADS the cert when it
-// changes on disk (no restart) -- the property that makes renewal (V1.6b) gap-free. A
+// changes on disk (no restart) -- the property that makes renewal gap-free. A
 // failed reload keeps serving the last good cert.
 func TestCertHotReloadAndProxy(t *testing.T) {
 	dir := t.TempDir()

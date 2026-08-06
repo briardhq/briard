@@ -150,8 +150,8 @@ func TestRebootUpgradeDeclinesWhenTheClusterIsUnreadable(t *testing.T) {
 	}
 }
 
-// THE SWITCH METHOD (V3.17c2-v). What these two tests are for is less the sequence than the
-// shape [B.59] gave it: an OS upgrade that does not touch the workload, and one rollback for
+// THE SWITCH METHOD. What these two tests are for is less the sequence than the
+// shape gave it: an OS upgrade that does not touch the workload, and one rollback for
 // both methods. Both are things the code can lose silently, so both are asserted directly --
 // no payload verb, no data snapshot, and exactly one activation on the failing run.
 //
@@ -179,7 +179,7 @@ func (e *recExec) Run(_ context.Context, name string, args ...string) ([]byte, e
 		return []byte(e.current + "\n"), nil
 	case name == "systemctl" && len(args) > 0 && args[0] == "is-active":
 		// Any unit asked about is reported DOWN, deliberately. The OS gate must ask the front
-		// door alone (B.57, and [B.59] deletion 5), so a gate that consults a unit cannot pass
+		// door alone (and deletion 5), so a gate that consults a unit cannot pass
 		// here -- which is what stops this from being a test that would survive the regression.
 		return []byte("inactive\n"), nil
 	}
@@ -380,7 +380,7 @@ func TestSwitchUpgradeRollsBackThroughTheDiskNotAnInBandSwitchBack(t *testing.T)
 	assertLeftTheWorkloadAlone(t, x)
 }
 
-// assertLeftTheWorkloadAlone is [B.59] as a check: no payload lifecycle, no service data. It
+// assertLeftTheWorkloadAlone is as a check: no payload lifecycle, no service data. It
 // reads the recorded commands rather than the code because that is where a regression would
 // show up -- a re-added quiesce or data snapshot is a command, whoever calls it.
 func assertLeftTheWorkloadAlone(t *testing.T, x *recExec) {
@@ -395,9 +395,9 @@ func assertLeftTheWorkloadAlone(t *testing.T, x *recExec) {
 	}
 }
 
-// THE CLEAN STOP ([B.62]). Two callers depend on it now -- the reboot path, so the guest's
+// THE CLEAN STOP. Two callers depend on it now -- the reboot path, so the guest's
 // freshly rewritten bootloader survives, and the rollback leg, so DRBD records its quorum state
-// on the way down ([V3.18]) -- and they depend on different halves of the same contract: that
+// on the way down -- and they depend on different halves of the same contract: that
 // the agent route is tried first, and that the power button really is an independent fallback
 // rather than a comment. Both are asserted here, because in the field they fail apart.
 //
@@ -436,7 +436,7 @@ func TestStopCleanlyAsksTheAgentBeforeThePowerButton(t *testing.T) {
 	}
 }
 
-// The case that defeated [B.62] live: `os.poweroff` is `--no-block` so its reply can lose the race
+// The case that defeated live: `os.poweroff` is `--no-block` so its reply can lose the race
 // with systemd tearing the machine down, and the host then sees EOF — indistinguishable from a dead
 // agent. Escalating found no monitor socket either (the guest was already gone), the two errors
 // joined, and the caller force-killed a guest that had ALREADY stopped cleanly. Both errors are
@@ -475,14 +475,14 @@ func TestStopCleanlyFallsBackToThePowerButton(t *testing.T) {
 	}
 }
 
-// A node that is NOT SERVING has nothing to hand over, so the [B.54] gate must let it through.
+// A node that is NOT SERVING has nothing to hand over, so the gate must let it through.
 // The gate's own doc says the refusal is for "this node is serving, a peer could take the work" —
 // but the predicate only ever asked about PEERS, never about this node's own role, so a Secondary
 // (and even the diskless witness, which holds nothing at all) was declined too.
 //
 // That matters for the two ordinary update shapes: a single node, and — the common one — rolling
 // an HA pair by upgrading the SECONDARY first. Both are exactly where a reboot is safe: the peer
-// stays up, so the rebooting node comes back to two visible storage nodes and re-quorates ([V3.18]).
+// stays up, so the rebooting node comes back to two visible storage nodes and re-quorates.
 func TestRebootUpgradeProceedsWhenThisNodeIsNotServing(t *testing.T) {
 	// status-witness.json: this node is Secondary (a diskless witness), with a healthy anchor peer
 	// that "can take over" — the condition that used to decline the upgrade.

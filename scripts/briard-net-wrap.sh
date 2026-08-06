@@ -1,5 +1,5 @@
 #!/bin/sh
-# briard macvtap launch wrapper (V3.6d, DESIGN §3).
+# briard macvtap launch wrapper.
 #
 # The agent launches the guest via `systemd-run`, i.e. through PID 1 -- so it cannot hand
 # qemu an inherited fd. A macvtap NIC has no ifname qemu can open; its datapath is the
@@ -12,7 +12,7 @@
 #
 # Triples are separate argv words (a MAC's colons never need escaping). The witness NIC is
 # NOT passed here: it stays a plain tap qemu opens by name (macvtap would isolate the
-# private guest<->host link the witness-forwarder answers, V3.6c).
+# private guest<->host link the witness-forwarder answers).
 set -eu
 
 # Run under systemd (the guest unit), whose PATH is minimal -- pin one that finds `ip`/`cat`
@@ -28,7 +28,7 @@ while [ "${1:-}" != "--" ]; do
 	ip link set "$dev" down
 	[ -n "$mac" ] && ip link set "$dev" address "$mac"
 	ip link set "$dev" up
-	# The tap chardev minor IS the device ifindex (§5). eval expands $fd into the redirection
+	# The tap chardev minor IS the device ifindex. eval expands $fd into the redirection
 	# operator position (POSIX sh can't take a variable fd number literally). A missing device
 	# makes $(cat ...) empty -> `exec N<>/dev/tap` fails -> set -e aborts (fail fast).
 	eval "exec ${fd}<>/dev/tap$(cat "/sys/class/net/${dev}/ifindex")"

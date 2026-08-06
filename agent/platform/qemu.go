@@ -26,7 +26,7 @@ type QEMUSpec struct {
 	DataDisk    string // backing block device for the DRBD volume -> guest /dev/vdb
 	ControlSock string // host end of the virtio-serial control channel (§8.7)
 	// QMPSock is the host end of QEMU's own control channel -- the VM, not the guest OS
-	// inside it (V3.17c2). Empty = no monitor, which is what every path that never needs to
+	// inside it. Empty = no monitor, which is what every path that never needs to
 	// stop or reset a VM should pass. It buys a clean ACPI shutdown (Guest.Shutdown) where
 	// the only alternative is killing QEMU, i.e. a power cut, and a forced reset for a
 	// wedged guest. Launch creates its parent directory 0700 root: QMP is unrestricted
@@ -38,18 +38,18 @@ type QEMUSpec struct {
 	SystemMAC  string // MAC for that NIC; empty = QEMU default
 	WitnessTap string // host tap for the guest's private witness NIC (guest<->host cloud-witness reach, V3.6c; -> eth3); empty = none
 	WitnessMAC string // MAC for that NIC; empty = QEMU default
-	// NetMode selects the substrate for the *service + system* NICs (V3.6d, DESIGN §3):
+	// NetMode selects the substrate for the *service + system* NICs:
 	// NetBridge (default) = host taps qemu opens by name (`ifname=`, the install.sh bridge-
 	// enslave substrate); NetMacvtap = macvtap chardevs qemu attaches to via an inherited fd
 	// (`fd=N` on /dev/tap<ifindex>), which gives the guest L2 citizenship without a host bridge
-	// (§5). The witness NIC is ALWAYS a plain tap regardless -- macvtap isolates guest<->host,
-	// which is exactly the private link the witness-forwarder needs (V3.6c).
+	//. The witness NIC is ALWAYS a plain tap regardless -- macvtap isolates guest<->host,
+	// which is exactly the private link the witness-forwarder needs.
 	NetMode string
 	// NetWrapBin is the bundled fd-passing launch wrapper (briard-net-wrap) required by
 	// NetMacvtap: systemd-run starts the guest via PID 1, so the agent cannot hand qemu an
-	// inherited macvtap fd (§5). Empty in NetBridge mode (qemu opens taps by name).
+	// inherited macvtap fd. Empty in NetBridge mode (qemu opens taps by name).
 	NetWrapBin string
-	// BootStaging arms the boot selector for THIS launch (V3.17c2): it hands the guest's
+	// BootStaging arms the boot selector for THIS launch: it hands the guest's
 	// firmware an SMBIOS type-11 OEM string that the guest's grub reads and, on a match,
 	// uses to boot the `staging` profile instead of its default entry (see
 	// guest-image/disk-image.nix and guestagent's os.stageboot).
@@ -79,7 +79,7 @@ const (
 	RootDriveID = "briard-root"
 )
 
-// Net substrate modes for QEMUSpec.NetMode (V3.6d, §5).
+// Net substrate modes for QEMUSpec.NetMode.
 const (
 	NetBridge  = ""        // default: qemu opens the host tap by name (ifname=), the bridge substrate
 	NetMacvtap = "macvtap" // qemu attaches to /dev/tap<ifindex> via an inherited fd (§5)
@@ -102,7 +102,7 @@ func qemuArgs(s QEMUSpec) []string {
 		"-smp", strconv.Itoa(s.Cores),
 		"-no-reboot",
 		"-display", "none",
-		// The host<->guest control channel (§8.7): a virtio-serial port named
+		// The host<->guest control channel: a virtio-serial port named
 		// guestagent.ControlPort, backed by a host unix socket QEMU serves.
 		"-device", "virtio-serial-pci",
 		"-chardev", "socket,id=briardctl,path=" + s.ControlSock + ",server=on,wait=off",
@@ -110,12 +110,12 @@ func qemuArgs(s QEMUSpec) []string {
 	}
 	if s.QMPSock != "" {
 		// wait=off so a guest never blocks on the monitor being connected: the agent dials
-		// it only for the rare deliberate operations (V3.17c2), and a VM that cannot boot
+		// it only for the rare deliberate operations, and a VM that cannot boot
 		// without a supervisor attached would be a worse dependency than the one it fixes.
 		args = append(args, "-qmp", "unix:"+s.QMPSock+",server=on,wait=off")
 	}
 	if s.DataDir != "" {
-		// Point qemu at the bundled firmware dir (V3.6a): its compiled-in datadir is a
+		// Point qemu at the bundled firmware dir: its compiled-in datadir is a
 		// /nix/store path that does not exist on a stock host, so SeaBIOS/vgabios must be
 		// found here or the guest never boots.
 		args = append(args, "-L", s.DataDir)
@@ -125,7 +125,7 @@ func qemuArgs(s QEMUSpec) []string {
 		args = append(args, "-serial", "file:"+s.SerialLog)
 	}
 	if s.BootStaging {
-		// The boot selector (V3.17c2). QEMU emits this as an SMBIOS type-11 (OEM Strings)
+		// The boot selector. QEMU emits this as an SMBIOS type-11 (OEM Strings)
 		// structure; the guest's grub reads it back with `smbios --type 11 --get-string 4`
 		// -- offset 4 is type 11's Count byte, and grub interprets the byte at the given
 		// offset as a string NUMBER, so it resolves to the last (here: only) OEM string.
@@ -147,7 +147,7 @@ func qemuArgs(s QEMUSpec) []string {
 	// so it earns the low index and a witness needs no placeholder. The service NIC
 	// (the VIP, on the LAN) comes second -> eth2 on a data node -- the two-subnet
 	// model, DESIGN §3. The witness NIC (a private guest<->host link the host's
-	// witness-forwarder answers, V3.6c) comes third -> eth3: uniform on a
+	// witness-forwarder answers) comes third -> eth3: uniform on a
 	// managed/pair-capable guest, idle until a pairing addresses it (no hotplug, no
 	// reboot -- extends c-ii's uniform layout). eth3 assumes the uniform layout
 	// (system + service present, as the pairing path always sets them). A
@@ -180,7 +180,7 @@ func qemuArgs(s QEMUSpec) []string {
 
 // netdevArg renders a tapped NIC's -netdev value. In NetBridge mode qemu opens the
 // host tap by name (ifname=). In NetMacvtap mode the device is a macvtap chardev
-// /dev/tap<ifindex> qemu cannot open by name (§5); the launch wrapper opens it on
+// /dev/tap<ifindex> qemu cannot open by name; the launch wrapper opens it on
 // fd and qemu attaches to the inherited fd. dev is unused in macvtap mode here (the
 // wrapper resolves the /dev/tap node from it), but naming it keeps the call sites uniform.
 func netdevArg(id, dev, mode string, fd int) string {
@@ -192,7 +192,7 @@ func netdevArg(id, dev, mode string, fd int) string {
 
 // launchExec assembles the ExecStart argv (everything after systemd-run's `--`). Pure;
 // unit-tested. In NetBridge mode qemu runs directly. In NetMacvtap mode qemu runs behind
-// the bundled fd-passing wrapper (§5): `briard-net-wrap <dev> <mac> <fd> [<dev> <mac> <fd>]
+// the bundled fd-passing wrapper: `briard-net-wrap <dev> <mac> <fd> [<dev> <mac> <fd>]
 // -- qemu ...`. The wrapper pins each macvtap's MAC (matching qemu's mac=), brings it up,
 // opens its /dev/tap<ifindex> chardev on the given fd, then execs qemu, which inherits the
 // fds referenced by the `fd=` netdevs. The witness NIC is never listed here -- it is a plain
@@ -227,7 +227,7 @@ func macArg(mac string) string {
 // GuestUnit is the transient systemd service the guest VM runs as. The guest is
 // launched *by the systemd manager* (via systemd-run), so it lands in its own
 // cgroup, a sibling of briard-agent.service — a `systemctl restart briard-agent`
-// kills only the agent's cgroup and leaves the guest serving (DESIGN §8.8). The
+// kills only the agent's cgroup and leaves the guest serving. The
 // agent stays the guest's sole *policy* supervisor (`-p Restart=no`), re-adopts
 // the running guest over the persisted control socket after a restart, and stops
 // it only for the §2 self-fence VM-destroy backstop. (A `systemd-run --scope` was
@@ -251,7 +251,7 @@ func (s QEMUSpec) unit() string {
 
 // Launch boots the guest as a transient systemd service (systemd-run) and waits
 // until QEMU has created the control socket. The unit is detached from the agent's
-// cgroup (DESIGN §8.8), so it outlives an agent restart. Note the socket exists
+// cgroup, so it outlives an agent restart. Note the socket exists
 // before the guest OS boots, so readiness of the *guest agent* is established later,
 // when a call over the channel first succeeds (guestagent.BringUp). ctx bounds only
 // the brief systemd-run start call + the socket wait, NOT qemu's lifetime — binding
@@ -303,7 +303,7 @@ func secureQMPDir(sock string) error {
 
 // Adopt returns a handle to an already-running guest (re-adopt after an agent
 // restart, DESIGN §8.8) without launching QEMU. The caller reconnects over the
-// persisted control socket; the guest's bring-up is idempotent (B.22b), so
+// persisted control socket; the guest's bring-up is idempotent, so
 // re-driving it is a no-op on an already-converged node.
 func Adopt(s QEMUSpec) *Guest {
 	return &Guest{ControlSock: s.ControlSock, QMPSock: s.QMPSock, unit: s.unit()}
@@ -323,7 +323,7 @@ func unitActive(unit string) bool {
 
 // Stop terminates the guest VM by stopping its transient service (the §2 self-fence
 // VM-destroy backstop). It is NOT called on a normal agent shutdown — an agent
-// restart must be transparent to the guest (DESIGN §8.8). No-op-safe if gone.
+// restart must be transparent to the guest. No-op-safe if gone.
 func (g *Guest) Stop() error {
 	if g == nil || g.unit == "" {
 		return nil

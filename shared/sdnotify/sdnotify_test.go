@@ -19,7 +19,7 @@ func TestNoSocketIsNoOp(t *testing.T) {
 }
 
 // With a real datagram socket, Ready() delivers exactly "READY=1" — the message that gates the
-// self-update commit (DESIGN §8.8).
+// self-update commit.
 func TestReadyDeliversReadyDatagram(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "notify.sock")
 	laddr := &net.UnixAddr{Name: sock, Net: "unixgram"}

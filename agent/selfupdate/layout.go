@@ -1,5 +1,5 @@
 // Package selfupdate holds the on-disk half of the host-agent self-update mechanism
-// (DESIGN §8.8): a flat two-binary layout the frozen systemd wrappers act on.
+// : a flat two-binary layout the frozen systemd wrappers act on.
 //
 //	<base>/briard-agent       the COMMITTED binary — what ExecStart runs (mutable state, seeded
 //	                          on install, since a /nix/store path can't be overwritten in place)
@@ -68,7 +68,7 @@ func (l Layout) TrialMarkerPath() string { return filepath.Join(l.RunDir, trialF
 
 // StageNext atomically writes the candidate binary to agent.next (temp file in the same
 // directory, fsync, rename), mode 0755 — durable on disk BEFORE it can ever be committed, so
-// the briard-commit rename is safe against a power loss (DESIGN §8.8). It does NOT arm the
+// the briard-commit rename is safe against a power loss. It does NOT arm the
 // trial: a staged agent.next is inert until Arm() + a restart. Idempotent (overwrites).
 func (l Layout) StageNext(src io.Reader) error {
 	dst := l.NextPath()

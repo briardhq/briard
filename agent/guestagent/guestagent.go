@@ -26,7 +26,7 @@ import (
 	"briard.io/shared/telemetry"
 )
 
-// ControlPort is the virtio-serial port name for the host<->guest channel (§8.7);
+// ControlPort is the virtio-serial port name for the host<->guest channel;
 // the guest device is ControlPortDev. The host launches QEMU with a virtserialport
 // of this name; the guest agent opens ControlPortDev.
 const (
@@ -37,7 +37,7 @@ const (
 // DefaultPollInterval is how often BringUpGuest polls for convergence.
 const DefaultPollInterval = 500 * time.Millisecond
 
-// Control verbs on the channel. The host owns bring-up (DESIGN §8.2): it renders
+// Control verbs on the channel. The host owns bring-up: it renders
 // the DRBD config and drives create-md / target / reactor through these; the
 // guest just executes. None of them promote/demote -- drbd-reactor does that.
 const (
@@ -50,7 +50,7 @@ const (
 )
 
 // net.configure sets a static address on a guest NIC -- the system/DRBD NIC on the
-// private subnet (§3), so DRBD can bind/connect there. Host-driven: the agent knows
+// private subnet, so DRBD can bind/connect there. Host-driven: the agent knows
 // the per-node address (it renders the same into the .res). Idempotent (addr replace),
 // since bring-up may retry.
 const verbNetConfigure = "net.configure"
@@ -62,7 +62,7 @@ const verbNetConfigure = "net.configure"
 // uniformly at bring-up (a no-op rename to "guest" on the single-node/legacy path).
 const verbSetHostname = "sys.hostname"
 
-// Upgrade/rollback verbs (DESIGN §7.4), driven by the host's guest.Manager. Data
+// Upgrade/rollback verbs, driven by the host's guest.Manager. Data
 // snapshot/restore cut at the payload's btrfs subvolume (per-service scope, not the
 // whole volume). os.system reads the code identity (the closure store path, node-
 // independent -- NOT a generation number); os.switch is the whole-VM code half.
@@ -95,7 +95,7 @@ const (
 // available rather than enabled, and DRBD metadata version is fixed at create-md. Format
 // migrations, if one ever lands, are a manual procedure with their own gating.
 
-// Runtime service install (V3.16d). Two verbs, not one, because the halves live in DIFFERENT
+// Runtime service install. Two verbs, not one, because the halves live in DIFFERENT
 // DURABILITY DOMAINS and folding them together would hide that:
 //
 //   - service.render writes quadlet source to /run (node-local, tmpfs) and reloads systemd so the
@@ -115,7 +115,7 @@ const (
 )
 
 // manifestPinPath is the installed service's identity on the replicated volume — the manifest's
-// own bytes, whose content hash IS that identity (V3.16c). It supersedes payloadPinPath's single
+// own bytes, whose content hash IS that identity. It supersedes payloadPinPath's single
 // OCI digest for runtime-installed services: one manifest transitively pins the whole container
 // set. The VOLUME holds the manifest, never the rendered units — a survivor re-renders rather
 // than replaying units that a different podman version may have produced.
@@ -125,25 +125,25 @@ const manifestPinPath = "/var/lib/briard/.service-manifest"
 // guest is told the filenames but not the directory, so this path is the guest's own.
 const quadletDir = "/run/containers/systemd"
 
-// Payload-image identity (§7.7 per-service OCI digest), the primary code↔data pin: the
+// Payload-image identity, the primary code↔data pin: the
 // payload writes the service data, so its image is the data-format identity. payload.pin
 // records the image on the replicated volume (so a failover converges to it) AND points
 // the serve tag at it (so this node runs it). Content-addressed => node-independent; the
 // image must be pre-staged (select, never pull on the hot path). These two consts PAIR with
 // the guest image's `serveImage`/`imagePinFile` (guest-image/configuration.nix) —
 // different languages, so no shared import; TestPayloadConstantsMatchGuestImage fails the build
-// if either side drifts (V3.16j).
+// if either side drifts.
 const (
 	payloadServeTag = "briard-payload:serve"
 	payloadPinPath  = "/var/lib/briard/.payload-image"
-	// TLS cert/key on the DRBD volume (V1.6): replicated, so a failover serves the same
+	// TLS cert/key on the DRBD volume: replicated, so a failover serves the same
 	// cert; the terminator hot-reloads them. Pairs with the guest image's tlsDir.
 	tlsDir      = "/var/lib/briard/tls"
 	tlsCertPath = tlsDir + "/fullchain.pem"
 	tlsKeyPath  = tlsDir + "/key.pem"
 )
 
-// Maintenance-mode verbs (M3.4): a planned upgrade must hold drbd-reactor's promoter
+// Maintenance-mode verbs: a planned upgrade must hold drbd-reactor's promoter
 // so it doesn't treat a deliberate payload stop as a failure (demote/re-promote). Pause
 // stops the drbd-reactor daemon (stop-services-on-exit defaults false -> DRBD Primary +
 // services stay up); Resume restarts it (re-adopts, no restart/demote). The payload is
@@ -183,11 +183,11 @@ const (
 	currentSystem = "/run/current-system"
 	// bootedSystem is the generation this kernel actually booted -- NOT currentSystem, which a
 	// switch-only update moves out from under it. It is the honest reference for "would this
-	// take a reboot?" (V3.17c1): the kernel in the machine is the booted one.
+	// take a reboot?": the kernel in the machine is the booted one.
 	bootedSystem = "/run/booted-system"
 	// systemProfile is the profile os.switch repoints to roll the whole-VM generation.
 	systemProfile = "/nix/var/nix/profiles/system"
-	// stagingProfile is where a REBOOT-path upgrade parks its target (V3.17c2). It is a
+	// stagingProfile is where a REBOOT-path upgrade parks its target. It is a
 	// second system profile, NOT the system one: install-grub.pl globs
 	// /nix/var/nix/profiles/system-profiles/* at run time and gives each a submenu of its
 	// own, so registering here makes the closure bootable WITHOUT touching the default
@@ -198,12 +198,12 @@ const (
 	stagingProfileDir = "/nix/var/nix/profiles/system-profiles"
 	stagingProfile    = stagingProfileDir + "/staging"
 	// journalDir + containerStore are the appliance growth surfaces the resource telemetry
-	// measures (V1.7b): the systemd journal and the podman code/layer store. Both are the
+	// measures: the systemd journal and the podman code/layer store. Both are the
 	// unmanaged-growth suspects the soak's disk trend names.
 	journalDir     = "/var/log/journal"
 	containerStore = "/var/lib/containers"
 	// kmsgCursorPath tracks how far the kernel-error report has read, so each poll returns only
-	// NEW warning+ lines (V1.7b). In /run so a guest reboot re-baselines cleanly.
+	// NEW warning+ lines. In /run so a guest reboot re-baselines cleanly.
 	kmsgCursorPath = "/run/briard/.kmsg-cursor"
 )
 
@@ -217,7 +217,7 @@ type ProvisionRequest struct {
 	Diskless      bool   `json:"diskless,omitempty"` // witness: no metadata, so no create-md
 }
 
-// ProvisionResult reports whether Provision created fresh DRBD metadata (B.22b). It is false
+// ProvisionResult reports whether Provision created fresh DRBD metadata. It is false
 // when the data disk already held a valid replica (a node returning from a reboot) -- so the
 // caller knows NOT to declare the node UpToDate (skip-initial-sync), which is only ever correct
 // on a true first init. False for a diskless witness too (it has no metadata).
@@ -267,7 +267,7 @@ type systemRequest struct {
 // cannot widen that. What it must never do is *weaken* the check, so `require-sigs` is
 // never relaxed — an override swaps the trusted key, it does not remove the gate. The
 // nixosTest harness uses this to point a guest at a cache served inside the test
-// (V3.17b), and the deferred flock peer-cache (A′, DESIGN §7.6 "substitute from the
+// , and the deferred flock peer-cache (A′, DESIGN §7.6 "substitute from the
 // peer's binary cache") is the same shape.
 type stageRequest struct {
 	Path    string `json:"path"`
@@ -277,7 +277,7 @@ type stageRequest struct {
 
 // SystemComponents are the parts of a system closure that a running kernel cannot be
 // talked out of: swapping them takes a boot, not a `switch-to-configuration switch`
-// (V3.17c1). Every field is a resolved store path except KernelParams, which is the
+// . Every field is a resolved store path except KernelParams, which is the
 // literal command line — a params change is invisible in the store paths and still needs a
 // boot to take effect.
 //
@@ -331,8 +331,7 @@ type certWriteRequest struct {
 	Key  string `json:"key"`
 }
 
-// backupSaveRequest seals the home's sacred config to an off-site path (backup.save,
-// V3.3). Base is the payload's data-dir mount (== /config in the container); Includes are
+// backupSaveRequest seals the home's sacred config to an off-site path (backup.save). Base is the payload's data-dir mount (== /config in the container); Includes are
 // paths under it (".storage", "configuration.yaml", …); Recipient is the household's age
 // public key (seal only — the private key never reaches the guest); Dest is where the
 // encrypted blob lands (a mounted off-site target).
@@ -344,7 +343,7 @@ type backupSaveRequest struct {
 }
 
 // backupRestoreRequest decrypts a backup blob and extracts it into the data dir
-// (backup.restore, V3.3). Identity is the household's age private key (restore only, a
+// (backup.restore). Identity is the household's age private key (restore only, a
 // rare recovery op; the blob at rest stays encrypted).
 type backupRestoreRequest struct {
 	Base     string `json:"base"`
@@ -364,7 +363,7 @@ type reactorRequest struct {
 	Snippet string `json:"snippet"`
 }
 
-// evictRequest asks this node to give the work to a peer (reactor.evict, V3.17c2-iv-6).
+// evictRequest asks this node to give the work to a peer (reactor.evict).
 // KeepMasked leaves the node ineligible afterwards -- the reboot path, so it cannot reclaim the
 // resource before its new generation has been verified. Unmask is the release, and runs no
 // eviction of its own. Both false = a plain evict, which unmasks on its way out and is what
@@ -390,7 +389,7 @@ type hostnameRequest struct {
 	Name string `json:"name"`
 }
 
-// resourcesRequest is what the host must tell the guest to measure the appliance (V1.7b):
+// resourcesRequest is what the host must tell the guest to measure the appliance:
 // the payload's systemd unit (for its pid -> RSS/fds) and the data volume (for used space +
 // snapshot count). Both empty on a witness -> only the volume-independent metrics come back.
 type resourcesRequest struct {
@@ -425,7 +424,7 @@ func dispatch(x Executor) dispatchFunc {
 		switch verb {
 		case verbHello:
 			// Report our protocol version + capabilities so the host can negotiate/refuse
-			// (B.8). No side effects; safe to call before anything else.
+			//. No side effects; safe to call before anything else.
 			return api.GuestHello{Version: api.GuestProtocol, Capabilities: guestCapabilities}, nil
 		case verbSetHostname:
 			var req hostnameRequest
@@ -449,7 +448,7 @@ func dispatch(x Executor) dispatchFunc {
 			if req.Diskless {
 				return ProvisionResult{}, nil // a diskless witness has no metadata to create
 			}
-			// Idempotent bring-up (B.22b): `create-md` WITHOUT --force is itself the metadata
+			// Idempotent bring-up: `create-md` WITHOUT --force is itself the metadata
 			// probe. A node returning from a reboot already holds its replica on the persisted
 			// data disk -- a blind create-md --force would WIPE it and re-seed, split-braining
 			// against the peer that kept serving. On a fresh/blank disk create-md writes new
@@ -470,7 +469,7 @@ func dispatch(x Executor) dispatchFunc {
 			if err := json.Unmarshal(payload, &req); err != nil {
 				return nil, err
 			}
-			// Runtime mesh growth (V3.6b): rewrite the resource config with the new peer set and
+			// Runtime mesh growth: rewrite the resource config with the new peer set and
 			// apply the delta to the ALREADY-RUNNING resource -- `drbdadm adjust` brings up the
 			// connection(s) to the joining node(s) with no restart and no create-md, so the serving
 			// primary's local disk stays attached and UpToDate. The joining anchor/witness themselves
@@ -515,7 +514,7 @@ func dispatch(x Executor) dispatchFunc {
 			if err != nil {
 				return nil, err
 			}
-			// The fuller view (B.54). QuorumState is embedded, so a host that only knows
+			// The fuller view. QuorumState is embedded, so a host that only knows
 			// the three summary fields reads this response unchanged.
 			return drbd.ParseCluster(out, req.Resource)
 		case verbPayloadPin:
@@ -527,7 +526,7 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, fmt.Errorf("payload.pin: empty image ref")
 			}
 			// The image must already be staged (warm-standby / pre-pull); pinning is a
-			// selector, never a pull on the failover path (§7.7).
+			// selector, never a pull on the failover path.
 			if err := run("podman", "image", "exists", req.Ref); err != nil {
 				return nil, fmt.Errorf("payload.pin: image %s not staged: %w", req.Ref, err)
 			}
@@ -546,7 +545,7 @@ func dispatch(x Executor) dispatchFunc {
 			_, err := x.Run(ctx, "sync", "-f", payloadPinPath)
 			return nil, err
 		case verbPayloadImage:
-			// The served identity is the replicated pin (§7.7), read from the guest so it's
+			// The served identity is the replicated pin, read from the guest so it's
 			// ground truth across a failover: a survivor that converged-at-promotion reports
 			// the pinned image though it never applied the upgrade itself. Absent pin => "";
 			// the host falls back to the baked default. `cat` errors (no file) => "".
@@ -631,7 +630,7 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			// Surgical stop: --job-mode=ignore-dependencies stops ONLY this unit, so a
 			// planned payload quiesce can't cascade to the promoter target / data mount /
-			// VIP (the promoter is separately paused, M3.4). Correct by construction --
+			// VIP (the promoter is separately paused). Correct by construction --
 			// no dependence on drbd-reactor's exact systemd dependency directives.
 			return nil, run("systemctl", "--job-mode=ignore-dependencies", "stop", req.Unit)
 		case verbPayloadActive:
@@ -652,7 +651,7 @@ func dispatch(x Executor) dispatchFunc {
 			// the guest owns the VIP on its own NIC, so this works regardless of the host
 			// networking substrate (macvtap blocks host->guest, but not guest->itself). A raw
 			// net.Dial HTTP/1.0 GET keeps the guest binary free of net/http + the TLS stack the
-			// -tags guest build deliberately trims (B.8). 200 == healthy; any error == not.
+			// -tags guest build deliberately trims. 200 == healthy; any error == not.
 			return probeHTTPOK(ctx, req.URL), nil
 		case verbPayloadSince:
 			req, err := unitReq(payload)
@@ -682,7 +681,7 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			// Precondition: the host has stopped the payload (bind released). Swap the
-			// live rw subvolume for a fresh rw snapshot of the RO restore point (§7.4).
+			// live rw subvolume for a fresh rw snapshot of the RO restore point.
 			if err := run("btrfs", "subvolume", "delete", req.DataDir); err != nil {
 				return nil, err
 			}
@@ -706,7 +705,7 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			return nil, provisionService(ctx, x, run, req)
 		case verbServiceManifest:
-			// "" when nothing is installed -- the zero-service node (V3.15) is a legitimate
+			// "" when nothing is installed -- the zero-service node is a legitimate
 			// state, not an error, so an absent file must not read as a failure.
 			out, err := x.Run(ctx, "cat", manifestPinPath)
 			if err != nil {
@@ -731,7 +730,7 @@ func dispatch(x Executor) dispatchFunc {
 			// closure into the local store, substituting whatever is missing. Everything
 			// downstream (os.switch and os.stageboot's staged checks, a promoting peer's converge)
 			// assumes the closure is ALREADY local -- the failover path must never fetch
-			// (§7.7) -- so this is what makes that assumption true ahead of time.
+			// -- so this is what makes that assumption true ahead of time.
 			//
 			// Idempotent: a closure already present realises to a no-op, so re-staging the
 			// running system costs nothing and a retry after a partial fetch resumes.
@@ -787,7 +786,7 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, err
 			}
 			// The closure must ALREADY be staged, and this guard is load-bearing rather
-			// than defensive: with substituters configured (V3.17a) `nix-env --set` will
+			// than defensive: with substituters configured `nix-env --set` will
 			// happily substitute a missing closure, so without it a switch could silently
 			// fetch -- breaking §7.7's "converge is select, never build" in the one place
 			// that cannot afford to wait on a network. os.stage is what puts it there, and
@@ -812,7 +811,7 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, fmt.Errorf("os.stageboot: empty system closure")
 			}
 			// Same warm-standby rule as os.switch: the closure must ALREADY be local. This verb
-			// arms a boot; it never fetches (§7.7). os.stage is what puts it there.
+			// arms a boot; it never fetches. os.stage is what puts it there.
 			if err := run("test", "-e", req.Path); err != nil {
 				return nil, fmt.Errorf("os.stageboot: system %s not staged: %w", req.Path, err)
 			}
@@ -886,7 +885,7 @@ func dispatch(x Executor) dispatchFunc {
 			}
 			return strings.TrimSpace(string(out)) == "active", nil
 		case verbReactorEvict:
-			// A PLANNED HANDOVER (V3.17c2-iv-6): give the work to a peer while perfectly
+			// A PLANNED HANDOVER: give the work to a peer while perfectly
 			// healthy, so this node can reboot into a new generation without taking the house
 			// down with it. drbd-reactor's own `evict` runtime-masks the promoter target, stops
 			// it so a peer promotes, and unmasks -- writing our own stop-and-hope against the
@@ -926,7 +925,7 @@ func dispatch(x Executor) dispatchFunc {
 			// `drbd-reactorctl disable` is deferred -- its systemctl reload proved flaky.
 			// The snippet arg is reserved for that future per-resource path.)
 			//
-			// B.28: FIRST defuse the promote-vs-stop deadlock. On stop, drbd-reactor tears down
+			// FIRST defuse the promote-vs-stop deadlock. On stop, drbd-reactor tears down
 			// its `drbdsetup events2` feed, restarts it, and fires one last `systemctl start
 			// drbd-services@r0.target`. drbd-reactor also drops a `Before=drbd-reactor.service`
 			// override on that target (reactor-50-before.conf), so systemd sequences that start
@@ -959,7 +958,7 @@ func dispatch(x Executor) dispatchFunc {
 			// take an explicit `dev` (portable across iproute2 versions). A SINGLE node
 			// replicates over loopback and has no DRBD address yet -- it only needs its VIP
 			// device recorded -- so an empty Dev/CIDR skips addressing (the unified NIC layout:
-			// eth1 is the idle DRBD NIC until pairing addresses it, V3.6c).
+			// eth1 is the idle DRBD NIC until pairing addresses it).
 			if req.Dev != "" && req.CIDR != "" {
 				if err := run("ip", "addr", "replace", req.CIDR, "dev", req.Dev); err != nil {
 					return nil, err
@@ -1032,11 +1031,11 @@ func StampMtime(path string) time.Time {
 
 // deadmanStatePath holds the deadman's backoff episode — a NODE-LOCAL path (a sibling of the DRBD
 // mount at /var/lib/briard, NOT on the replicated volume), so it survives a reboot without being
-// shared/overwritten across nodes (V3.4d).
+// shared/overwritten across nodes.
 const deadmanStatePath = "/var/lib/briard-deadman/episode.json"
 
 // RunDeadman runs the host-agent deadman as its OWN long-running process — the briard-deadman
-// guest service (DESIGN §8.7, V3.4d). It watches the contact stamp ServeStamped bumps and, once
+// guest service. It watches the contact stamp ServeStamped bumps and, once
 // the host agent has been silent past T_deadman, reboots the guest — gracefully (so the promoter
 // teardown demotes cleanly and the reboot IS the failover trigger), and ONLY when the cluster
 // keeps quorum without this node (a lone node holds, never self-outages). It is a separate
@@ -1076,7 +1075,7 @@ const reactorPath = "/etc/drbd-reactor.d/briard.toml"
 
 // reactorBeforeOverride is the drop-in drbd-reactor writes to order drbd-services@r0.target
 // Before= the reactor daemon. Removing it around reactor.pause defuses the promote-vs-stop
-// deadlock (B.28). Path is fixed for v0's single resource (r0); drbd-reactor recreates it in
+// deadlock. Path is fixed for v0's single resource (r0); drbd-reactor recreates it in
 // Promoter::new on the next reactor start (resume), so the pause defuse is self-restoring.
 const reactorBeforeOverride = "/run/systemd/system/drbd-services@r0.target.d/reactor-50-before.conf"
 
@@ -1095,7 +1094,7 @@ func durationEnv(k string, def time.Duration) time.Duration {
 }
 
 // gcSnapshots deletes all but the newest Keep snapshots matching Dir/Prefix* -- the
-// retention bound for accumulating pre-upgrade data snapshots (V1.2b). Names are
+// retention bound for accumulating pre-upgrade data snapshots. Names are
 // <prefix><unixnano> (fixed width in this era), so a lexicographic sort is chronological.
 func gcSnapshots(ctx context.Context, x Executor, req gcRequest) error {
 	out, err := x.Run(ctx, "ls", "-1", req.Dir) // coreutils; entries as names
@@ -1205,7 +1204,7 @@ func provisionService(ctx context.Context, x Executor, run func(string, ...strin
 }
 
 // gatherResources measures the appliance's resource footprint for the soak trend oracle
-// (V1.7b). Every sub-metric is best-effort: a failed read leaves its field zero (the host
+// . Every sub-metric is best-effort: a failed read leaves its field zero (the host
 // reads 0 as "unread this cycle"), so a hiccup in one probe never sinks the whole report or
 // the observe loop. It fills only the appliance (guest) fields; the host adds its own
 // Agent* footprint on top. Zero DataDir/Unit (a witness) simply skips the volume/payload
@@ -1307,7 +1306,7 @@ func parseUint(b []byte) uint64 {
 
 // probeHTTPOK does a minimal plaintext HTTP/1.0 GET of rawURL and reports whether the response
 // status is 200. It is deliberately net/http-free (raw net.Dial + a hand-written request) so the
-// `-tags guest` binary stays clear of net/http and the TLS stack that trim removed (B.8). Plaintext
+// `-tags guest` binary stays clear of net/http and the TLS stack that trim removed. Plaintext
 // is all the local /healthz needs. Any parse/dial/read error, non-http scheme, or non-200 status is
 // "not healthy" — the same fail-closed semantics as the old host-side probe.
 func probeHTTPOK(ctx context.Context, rawURL string) bool {
@@ -1434,7 +1433,7 @@ type Client struct {
 // NewClient wraps a connection to the guest (virtio-serial in prod, net.Pipe in tests).
 func NewClient(rw io.ReadWriteCloser) *Client { return &Client{c: &conn{rw: rw}} }
 
-// Handshake negotiates the host<->guest protocol (B.8): it reads the guest's version +
+// Handshake negotiates the host<->guest protocol: it reads the guest's version +
 // capabilities and refuses a guest the host can't drive (version outside
 // [MinGuestProtocol, GuestProtocol]) -- a safe deferral, since bring-up/upgrade then
 // fails rather than the host sending verbs a skewed guest might misinterpret. On success
@@ -1443,7 +1442,7 @@ func NewClient(rw io.ReadWriteCloser) *Client { return &Client{c: &conn{rw: rw}}
 func (g *Client) Handshake(ctx context.Context) (api.GuestHello, error) {
 	var h api.GuestHello
 	// resync=true: on a reconnect, a stale in-flight reply from the dropped session can sit
-	// ahead of ours in the still-open virtio-serial stream (B.23) -- skip it, don't fail.
+	// ahead of ours in the still-open virtio-serial stream -- skip it, don't fail.
 	if err := g.c.callResync(ctx, verbHello, nil, &h, true); err != nil {
 		return h, fmt.Errorf("guestagent: handshake: %w", err)
 	}
@@ -1460,7 +1459,7 @@ func (g *Client) Handshake(ctx context.Context) (api.GuestHello, error) {
 }
 
 // compatibleGuest reports whether the host can drive a guest speaking protocol v. Newer
-// than the host knows, or older than it still supports, is refused (B.8).
+// than the host knows, or older than it still supports, is refused.
 func compatibleGuest(v int) bool {
 	return v >= api.MinGuestProtocol && v <= api.GuestProtocol
 }
@@ -1493,7 +1492,7 @@ func (g *Client) ConfigureNet(ctx context.Context, dev, cidr, vipDev string) err
 }
 
 // Provision drops the rendered DRBD + reactor configs and create-md's the resource -- but only
-// if it has no valid metadata yet (B.22b): it returns whether it created fresh metadata, so the
+// if it has no valid metadata yet: it returns whether it created fresh metadata, so the
 // caller declares UpToDate only on a true first init (never on a reboot, which would wipe the
 // persisted replica). ReactorConfig is dropped regardless (idempotent).
 func (g *Client) Provision(ctx context.Context, req ProvisionRequest) (ProvisionResult, error) {
@@ -1508,7 +1507,7 @@ func (g *Client) Up(ctx context.Context, resource string) error {
 }
 
 // Adjust rewrites the resource config and runs `drbdadm adjust` -- apply a peer-set change to the
-// already-running resource without a restart (runtime mesh growth, V3.6b). Called on the serving
+// already-running resource without a restart (runtime mesh growth). Called on the serving
 // primary to add a joining anchor/witness; the joining nodes come up via Provision+Up
 // (FreshInit=false) and resync. No create-md here, so the primary's disk is never touched.
 func (g *Client) Adjust(ctx context.Context, req ProvisionRequest) error {
@@ -1534,7 +1533,7 @@ func (g *Client) Status(ctx context.Context, resource string) (model.QuorumState
 }
 
 // Cluster reads the same sample whole: this node's QuorumState plus its peers'
-// roles and disk states (B.54), the input to "could someone else take over?".
+// roles and disk states, the input to "could someone else take over?".
 // Stays home — the peer half never rides the cloud wire.
 func (g *Client) Cluster(ctx context.Context, resource string) (model.Cluster, error) {
 	var c model.Cluster
@@ -1547,7 +1546,7 @@ func (g *Client) PayloadStart(ctx context.Context, unit string) error {
 	return g.c.call(ctx, verbPayloadStart, unitRequest{Unit: unit}, nil)
 }
 
-// PayloadPin pins the payload OCI image ref (§7.7): records it on the replicated volume
+// PayloadPin pins the payload OCI image ref: records it on the replicated volume
 // and points the serve tag at it, so a subsequent (re)start of the payload runs it and
 // a failover converges to it. The image must be pre-staged.
 func (g *Client) PayloadPin(ctx context.Context, ref string) error {
@@ -1555,7 +1554,7 @@ func (g *Client) PayloadPin(ctx context.Context, ref string) error {
 }
 
 // ServiceRender writes the host-rendered quadlet source into the guest's /run and reloads
-// systemd, so the generated units exist (V3.16d). Node-local: run this on EVERY node, or a
+// systemd, so the generated units exist. Node-local: run this on EVERY node, or a
 // survivor has nothing to start. Stale names the outgoing service's files, removed first.
 func (g *Client) ServiceRender(ctx context.Context, files map[string]string, stale []string) error {
 	return g.c.call(ctx, verbServiceRender, serviceRenderRequest{Files: files, Stale: stale}, nil)
@@ -1578,7 +1577,7 @@ func (g *Client) ServiceManifest(ctx context.Context) (string, error) {
 }
 
 // PayloadImage reports the payload image this node currently serves -- the replicated pin
-// (§7.7), or "" when none is set (the node serves the baked default). Read from the guest
+// , or "" when none is set (the node serves the baked default). Read from the guest
 // so it's ground truth across a failover: a survivor that converged to the pin reports it
 // even though it never applied the upgrade directive itself.
 func (g *Client) PayloadImage(ctx context.Context) (string, error) {
@@ -1587,7 +1586,7 @@ func (g *Client) PayloadImage(ctx context.Context) (string, error) {
 	return image, err
 }
 
-// Resources reads the appliance's resource telemetry (V1.7b) -- payload RSS/fds, load, and
+// Resources reads the appliance's resource telemetry -- payload RSS/fds, load, and
 // the disk sub-series -- for the soak's trend oracle. unit is the payload's systemd unit
 // (for its pid) and dataDir the DRBD volume; both empty on a witness. Best-effort on the
 // guest, so a partial read comes back as a struct with the unread fields zero, not an error.
@@ -1597,7 +1596,7 @@ func (g *Client) Resources(ctx context.Context, unit, dataDir string) (telemetry
 	return r, err
 }
 
-// WriteCert lands a renewed cert/key on the DRBD volume (V1.6b), where the TLS terminator
+// WriteCert lands a renewed cert/key on the DRBD volume, where the TLS terminator
 // hot-reloads it -- so a cloud-scheduled renewal is applied with no restart. Replicated +
 // synced, so a failover serves the same cert.
 func (g *Client) WriteCert(ctx context.Context, cert, key string) error {
@@ -1605,14 +1604,14 @@ func (g *Client) WriteCert(ctx context.Context, cert, key string) error {
 }
 
 // BackupSave has the guest seal the home's sacred config (base/includes) to an
-// encrypted blob at dest, using the household's age public recipient (V3.3). The guest
+// encrypted blob at dest, using the household's age public recipient. The guest
 // does the tar+encrypt locally and writes the blob itself — no bulk over the channel.
 func (g *Client) BackupSave(ctx context.Context, base string, includes []string, recipient, dest string) error {
 	return g.c.call(ctx, verbBackupSave, backupSaveRequest{Base: base, Includes: includes, Recipient: recipient, Dest: dest}, nil)
 }
 
 // BackupRestore has the guest decrypt the blob at src with the household identity and
-// extract it into base (V3.3). A recovery op; the caller supplies the private key.
+// extract it into base. A recovery op; the caller supplies the private key.
 func (g *Client) BackupRestore(ctx context.Context, base, src, identity string) error {
 	return g.c.call(ctx, verbBackupRestore, backupRestoreRequest{Base: base, Src: src, Identity: identity}, nil)
 }
@@ -1623,7 +1622,7 @@ func (g *Client) GCSnapshots(ctx context.Context, dir, prefix string, keep int) 
 	return g.c.call(ctx, verbDataGC, gcRequest{Dir: dir, Prefix: prefix, Keep: keep}, nil)
 }
 
-// PayloadStop stops the payload's unit -- the quiesce step before a snapshot (§7.4).
+// PayloadStop stops the payload's unit -- the quiesce step before a snapshot.
 func (g *Client) PayloadStop(ctx context.Context, unit string) error {
 	return g.c.call(ctx, verbPayloadStop, unitRequest{Unit: unit}, nil)
 }
@@ -1671,7 +1670,7 @@ func (g *Client) Restore(ctx context.Context, dataDir, src string) error {
 
 // SystemPath reads the guest's current system closure store path -- the code identity
 // recorded on a snapshot (node-independent, unlike a generation number) so code and
-// data roll back together (§7.4).
+// data roll back together.
 func (g *Client) SystemPath(ctx context.Context) (string, error) {
 	var path string
 	err := g.c.call(ctx, verbOSSystem, nil, &path)
@@ -1679,9 +1678,9 @@ func (g *Client) SystemPath(ctx context.Context) (string, error) {
 }
 
 // Stage realises closure into the guest's nix store, substituting whatever is missing --
-// the delivery half of §8.5 (V3.17b), and the ONLY call that pulls bytes. Everything after
+// the delivery half of §8.5, and the ONLY call that pulls bytes. Everything after
 // it (Switch's and StageBoot's staged checks, a promoting peer's converge) requires the closure
-// to be local already, because the failover path must never fetch (§7.7).
+// to be local already, because the failover path must never fetch.
 //
 // src is the zero StageSource in production, where the guest uses the caches baked into
 // its image; a caller sets it to override that for one call (see StageSource).
@@ -1689,7 +1688,7 @@ func (g *Client) Stage(ctx context.Context, closure string, src StageSource) err
 	return g.c.call(ctx, verbOSStage, stageRequest{Path: closure, From: src.URL, FromKey: src.Key}, nil)
 }
 
-// Components reads a closure's boot-critical parts (V3.17c1). An empty closure reads the
+// Components reads a closure's boot-critical parts. An empty closure reads the
 // BOOTED generation -- the reference to diff a staged target against, since that is the
 // kernel actually running. The host compares the two and picks the activation method;
 // this call has no opinion.
@@ -1700,7 +1699,7 @@ func (g *Client) Components(ctx context.Context, closure string) (SystemComponen
 }
 
 // Switch points the system profile at closure (a store path) and activates it -- the
-// whole-VM code half of an upgrade/rollback (§7.4). Reverting is the same call with an
+// whole-VM code half of an upgrade/rollback. Reverting is the same call with an
 // earlier closure (a roll-forward). The closure must already be in the store -- Stage
 // is what puts it there.
 func (g *Client) Switch(ctx context.Context, closure string) error {
@@ -1710,7 +1709,7 @@ func (g *Client) Switch(ctx context.Context, closure string) error {
 // StageBoot makes closure bootable without making it the default: it registers the closure
 // as a generation of the `staging` system profile and reinstalls the bootloader from the
 // RUNNING system, so grub gains a staging submenu while its default entry does not move
-// (V3.17c2). Nothing on the guest's disk then decides which of the two boots -- the host
+// . Nothing on the guest's disk then decides which of the two boots -- the host
 // does, per launch, with the SMBIOS selector (platform.QEMUSpec.BootStaging).
 //
 // That split is deliberate: the arming lives OUTSIDE the disk, so an OS-disk snapshot taken
@@ -1738,7 +1737,7 @@ func (g *Client) PowerOff(ctx context.Context) error {
 }
 
 // CollectGarbage drops old generations of the guest's profiles and collects the store
-// (V3.17d) -- the counterweight to incremental updates, which add a closure per release and
+// -- the counterweight to incremental updates, which add a closure per release and
 // never removed one. Host-scheduled and never inside a maintenance bracket; see the observe
 // loop, where being on the same goroutine as the upgrade dispatch makes that structural.
 func (g *Client) CollectGarbage(ctx context.Context) error {
@@ -1747,13 +1746,13 @@ func (g *Client) CollectGarbage(ctx context.Context) error {
 
 // ReactorPause suspends drbd-reactor's promoter for a snippet (maintenance mode):
 // the resource stays Primary and its services keep running, but the promoter stops
-// reacting -- so a planned payload stop isn't mistaken for a failure (M3.4, §7.4).
+// reacting -- so a planned payload stop isn't mistaken for a failure.
 func (g *Client) ReactorPause(ctx context.Context, snippet string) error {
 	return g.c.call(ctx, verbReactorPause, reactorRequest{Snippet: snippet}, nil)
 }
 
 // ReactorEvict hands this node's work to a peer -- a PLANNED handover, the thing an upgrade
-// needs so a healthy node can reboot while its peer serves (V3.17c2-iv-6). keepMasked leaves
+// needs so a healthy node can reboot while its peer serves. keepMasked leaves
 // the node ineligible to take it back (the reboot path); unmask releases that and evicts
 // nothing. It reports only that the eviction RAN: which peer took over is drbd-reactor's
 // election, so a caller that cares must read the roles afterwards.
@@ -1784,7 +1783,7 @@ type BringUpSpec struct {
 	FreshInit bool     // first-ever bring-up of this resource: declare it UpToDate (skip initial sync)
 	Promoter  []string // drbd-reactor promoter units in start order; nil on a witness
 	// ServiceUnits re-materialises a runtime-installed service's quadlet files before the
-	// promoter is started (B.55). They live on tmpfs inside the guest, so a reboot erases them
+	// promoter is started. They live on tmpfs inside the guest, so a reboot erases them
 	// while the host's manifest cache survives — and Promoter above then names units that do not
 	// exist. Empty on a node with no runtime-installed service, which is the shipped state.
 	//
@@ -1800,7 +1799,7 @@ type BringUpSpec struct {
 	ServiceImages []string
 }
 
-// BringUp performs the agent-owned bring-up (DESIGN §8.2): render + drop the DRBD
+// BringUp performs the agent-owned bring-up: render + drop the DRBD
 // config and (on a data node) create-md, start drbd@<res>.target, then -- on a data
 // node -- start drbd-reactor. Promotion is drbd-reactor's, done asynchronously once
 // quorum forms; the caller observes convergence via Status. A witness (Diskless,
@@ -1828,13 +1827,13 @@ func (g *Client) BringUp(ctx context.Context, spec BringUpSpec) error {
 	// Declare UpToDate (skip-initial-sync) only on a TRUE first init: the designated seed AND a
 	// disk we actually just created metadata on. On a reboot the metadata already existed, so
 	// Provision skipped create-md and we attach + resync from peers instead of re-declaring
-	// UpToDate -- which would split-brain against the replica that kept serving (B.22b).
+	// UpToDate -- which would split-brain against the replica that kept serving.
 	if spec.FreshInit && prov.CreatedMetadata {
 		if err := g.InitUpToDate(ctx, res.Name); err != nil {
 			return err
 		}
 	}
-	// Put the service's units back before the promoter can look for them (B.55). A failure here
+	// Put the service's units back before the promoter can look for them. A failure here
 	// fails bring-up, like every other step: the alternative is a node that comes up with a
 	// promoter chain naming units that do not exist, which fails later and less legibly. (The
 	// soft-failure rule lives one level up, in reading the cache at all — an unusable cache means

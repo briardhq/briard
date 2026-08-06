@@ -17,7 +17,7 @@ import (
 //
 // The tree was clean when this was written, so the guard is purely prospective.
 //
-// It replaced a wider "leak gate" (V3.7c) that also banned references to the private
+// It replaced a wider "leak gate" that also banned references to the private
 // design docs and to maintainer identifiers. Both were dropped once the repo split
 // landed: a confidentiality check that runs *in* the public repo fires after the
 // content is already published, so it could never do the job it was named for, and

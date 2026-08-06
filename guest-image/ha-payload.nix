@@ -1,12 +1,12 @@
-# Selects Home Assistant as the unit payload (M1.1).
+# Selects Home Assistant as the unit payload.
 #
 # Imported alongside configuration.nix (see ./ha-guest.nix) by the HA guest
 # variant and the HA tests. The default guest stays on the dummy, so the DRBD /
 # upgrade *mechanism* tests keep running on the deterministic fixture; HA rides
 # the identical promoter/VIP/snapshot slot, only its image + data location differ.
 #
-# Data placement (DESIGN §5/§7.4): HA's /config — `.storage` + the recorder
-# SQLite (§7.5) + YAML — lives on the DRBD btrfs subvolume, so it replicates and
+# Data placement: HA's /config — `.storage` + the recorder
+# SQLite + YAML — lives on the DRBD btrfs subvolume, so it replicates and
 # snapshots as one unit. HA's image sets WorkingDir /config and Entrypoint /init
 # (s6-overlay), so the slot needs no cmd override.
 { pkgs, ... }:

@@ -1,6 +1,6 @@
 # M0.3 — 2 disk nodes + 1 diskless witness (M0b): DRBD-9 diskless quorum.
 #
-# The product's primary topology (DESIGN §2): two real nodes plus a cloud
+# The product's primary topology: two real nodes plus a cloud
 # tiebreaker. The witness runs DRBD *diskless* (a quorum voter with no data copy)
 # and does NOT run drbd-reactor — it never holds the service. Kill the primary
 # disk node and the lone survivor still fails over, because survivor + witness =

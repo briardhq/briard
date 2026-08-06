@@ -3,7 +3,7 @@
 # The workload + DRBD 9 + drbd-reactor run *inside* this VM; the host agent runs
 # outside it (the host/payload boundary, V0 §5). drbd-reactor's promoter
 # drives the ordered failover unit {DRBD-primary → data mount → payload → VIP}
-# on whichever node holds the DRBD primary role (DESIGN §2). The per-resource
+# on whichever node holds the DRBD primary role. The per-resource
 # promoter rules are supplied per-deployment as a snippet in /etc/drbd-reactor.d
 # (the agent writes them in prod, V0 §6; the harness writes them in tests),
 # so this image stays generic and the daemon is idle until one appears.
@@ -13,7 +13,7 @@ let
   snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume (§7.4)
   tlsDir = "${btrfsRoot}/tls"; # cert/key on the DRBD volume (replicated, survive failover — V1.6a)
   # The code identity the data was written by, stored on the replicated volume so it travels
-  # with the data (§7.7), and read by a promoting node before it serves: imagePinFile, the
+  # with the data, and read by a promoting node before it serves: imagePinFile, the
   # *payload* OCI image ref. The payload is what writes the service data, so its image is the
   # data-format identity — §7.7's "per-service OCI digest". Converging it is re-creating the
   # container from the pinned image, no OS switch; content-addressed, so node-independent.
@@ -28,7 +28,7 @@ let
   # imagePinFile/serveImage PAIR with the host agent's Go consts payloadPinPath/
   # payloadServeTag (agent/guestagent/guestagent.go). Different languages, so no shared
   # import; TestPayloadConstantsMatchGuestImage fails the build if either side is renamed
-  # (V3.16j).
+  #.
   imagePinFile = "${btrfsRoot}/.payload-image";
   # The local tag the payload container actually runs. Warm-load points it at the baked
   # default; converge re-points it at the data's pinned image (or refuses). So "which
@@ -44,7 +44,7 @@ let
 
   cfg = config.briard.payload;
 
-  # Whether this guest carries a service at all. Zero is the SHIPPED state (V3.15): a node is
+  # Whether this guest carries a service at all. Zero is the SHIPPED state: a node is
   # installed first and given something to run afterwards, so the image a stranger downloads
   # must not arrive with a workload they never chose. Everything payload-shaped below is
   # conditional on this, and what remains at zero — the volume, the promoter, the VIP, the
@@ -123,7 +123,7 @@ in
     # has it: stock nixpkgs comes from the public CDN at 40, and only our overlaid
     # paths (drbd/drbd-reactor/reverse-proxy/briard-agent) + this guest's own
     # `toplevel` come from cache.briard.io at 100 — measured 74 MB of a 1611 MB
-    # closure, the closure-*diff* effect, not a re-image (DESIGN §8.5). Our cache
+    # closure, the closure-*diff* effect, not a re-image. Our cache
     # actually HOLDS the whole closure (nix refuses to write a cache whose
     # references it does not have — see scripts/publish-cache.sh); priority, not
     # content, is what keeps the guest off it for stock paths. The upside of that
@@ -142,11 +142,11 @@ in
     # the bucket serves content that will not verify), but together they are arbitrary code into
     # every guest. Accepted for the alpha because no guest exists in the field yet, so the blast
     # radius is zero and rotation costs one line plus a rebuild — and it stops being cheap the
-    # moment a stranger has installed. **[B.74] is the item that retires it; its gate is
+    # moment a stranger has installed. ** is the item that retires it; its gate is
     # advertising a beta in any way, not any particular version.**
     # Rotating is a THREE-release roll, not an edit to this line: the list is baked into the
     # closure, so the OLD key is what authorises the update that installs the new one (see
-    # [B.74](3) for the N / N+1 / N+2 sequence). The `-1` suffix is nix's own generation counter
+    #(3) for the N / N+1 / N+2 sequence). The `-1` suffix is nix's own generation counter
     # — it matches signatures by name, so the successor is `cache.briard.io-2`.
     # cache.nixos.org + its key are the stock NixOS defaults (these lists merge),
     # so we add only our cache and its key — the guest ends up trusting both.
@@ -157,7 +157,7 @@ in
       ];
     };
 
-    # Answer the ACPI power button (V3.17c2-ii). systemd-logind is what listens for it, and
+    # Answer the ACPI power button. systemd-logind is what listens for it, and
     # nothing on this appliance was starting it: it ships with no [Install] section and only
     # a dbus alias, so on a box with no logins nothing ever touches login1 and it stays down.
     # The guest therefore ignored QEMU's `system_powerdown` outright — measured, 60 s of
@@ -193,7 +193,7 @@ in
     '';
     systemd.tmpfiles.rules = [
       "d /etc/drbd-reactor.d 0755 root root -"
-      # NIX'S CACHE DIR NEVER SURVIVES A BOOT ([B.67]). A crash-consistent guest disk can hand
+      # NIX'S CACHE DIR NEVER SURVIVES A BOOT. A crash-consistent guest disk can hand
       # nix a torn `binary-cache-v7.sqlite` -- its narinfo lookup cache, opened `synchronous = off`
       # precisely because it is disposable, which is exactly what removes SQLite's write-ordering
       # guarantees. Nix does not self-heal it: it warns, drops the substituter, and reports
@@ -201,7 +201,7 @@ in
       # DELIVERY failure and the node silently cannot take another update. Upstream has no fix
       # (NixOS/nix#8647 open, nixpkgs#3958 older still); the canonical remedy is to delete it.
       #
-      # We produce crash-consistent disks deliberately (the switch path's live snapshot, V3.17c2-v)
+      # We produce crash-consistent disks deliberately (the switch path's live snapshot)
       # and the field produces them anyway (a power cut), so this must not be tied to the rollback
       # leg. Clearing at boot covers every producer, and the whole directory rather than the one
       # file we happened to catch: XDG defines it as non-essential data deletable at any time, and
@@ -229,7 +229,7 @@ in
 
     # Stock DRBD systemd integration: drbd-reactor's promoter drives drbd-utils'
     # own drbd-promote@ / drbd-services@ units and the drbd@.target bring-up chain
-    # (DESIGN §2, §15) — the tested upstream units, not hand-rolled ones (the
+    # — the tested upstream units, not hand-rolled ones (the
     # overlay patches nixpkgs' drbd to install them; see flake.nix). NixOS loads
     # them but starts nothing until the agent (or, in tests, the harness) writes a
     # .res and fires drbd@<res>.target; promotion is then drbd-reactor's.
@@ -254,7 +254,7 @@ in
           mkdir -p ${btrfsRoot}
           # Format on first use only: a blank DRBD device has no fs signature.
           # btrfs for CoW snapshots -- the atomic {data} half of rollback, and they
-          # replicate with the volume (DESIGN §5 / §7.4).
+          # replicate with the volume.
           if ! blkid /dev/drbd0 >/dev/null 2>&1; then
             mkfs.btrfs -f /dev/drbd0
           fi
@@ -272,7 +272,7 @@ in
       };
     };
 
-    # 2. payload — the workload as a pinned OCI container (§8.5), Podman-managed,
+    # 2. payload — the workload as a pinned OCI container, Podman-managed,
     #    its data dir bind-mounted from the DRBD mount and host-networked so it
     #    answers at the VIP. Promoter-driven (podman-briard-payload.service) → runs
     #    only on the primary. The dummy and HA share this slot; only briard.payload
@@ -296,14 +296,14 @@ in
     # and briard-converge (which retags the serve image) would have nothing to talk to.
     virtualisation.podman.enable = true;
 
-    # Warm standby (§8.5): keep the pinned payload image resident in *every* node's
+    # Warm standby: keep the pinned payload image resident in *every* node's
     # local podman storage, not just wherever the primary currently runs. A standby
     # is cold by default — the primary can hold the role for months — so without
     # this, promotion pays a cold multi-GB `podman load` *on the failover-critical
     # path*, defeating the point of synchronous HA (a fast takeover). This oneshot
     # runs at boot on all nodes (not promoter-gated), is idempotent, and re-fires
     # when a new generation pins a different image (restartTriggers). The image is
-    # per-node *code* (§7.4), so it lives in node-local storage, never on the DRBD
+    # per-node *code*, so it lives in node-local storage, never on the DRBD
     # volume. (v0 loads it from the closure-baked tar; the §13 registry-pull model
     # warms the same way — `podman pull` the digest on every node.)
     systemd.services.briard-payload-warm = lib.mkIf havePayload {
@@ -317,13 +317,13 @@ in
         ExecStart = pkgs.writeShellScript "briard-payload-warm" ''
           set -eu
           podman image exists ${cfg.image} || podman load -i ${cfg.imageFile}
-          # Point the serve tag at the baked default; converge may re-point it (§7.7).
+          # Point the serve tag at the baked default; converge may re-point it.
           podman tag ${cfg.image} ${serveImage}
         '';
       };
     };
 
-    # Pre-stage upgrade-target images (V1.2/§7.7): a rolling update pins an image the
+    # Pre-stage upgrade-target images: a rolling update pins an image the
     # data was written by, and converge/UpgradePayload only ever *select* (retag) —
     # never build/pull — on the failover path. So the target must already be resident.
     # This oneshot warms every briard.payload.stagedImages tarball into local podman
@@ -344,7 +344,7 @@ in
       };
     };
 
-    # Converge-at-promotion (§7.7): before the payload serves, reconcile this node's running
+    # Converge-at-promotion: before the payload serves, reconcile this node's running
     # code to the code identity the data carries (imagePinFile, replicated). The data is
     # ground truth for "what code should run here" — same reconcile-from-DRBD pattern as the
     # reactor reading role. Ordered after the volume mount (must read the file) and required
@@ -377,14 +377,14 @@ in
           # construction). The V2.0b /run/briard-maintenance defer marker is therefore gone
           # — with nothing autonomous to coordinate, there is nothing to hold off.
 
-          # Payload image (§7.7 per-service OCI digest) — the data-format identity: the
+          # Payload image — the data-format identity: the
           # payload writes the service data, so a promoting node must run the image the data
           # was written by. Content-addressed, pre-staged on every node by the warm-load, so
           # this is a select (a local retag), never a build/pull on the failover path.
           # Re-point the serve tag, or refuse.
           #
           # This is the whole gate now. The whole-OS check that used to follow it went with
-          # the .code-system pin (B.53): a system closure is a property of the node, not of
+          # the .code-system pin: a system closure is a property of the node, not of
           # the data, so refusing to serve over it deferred a node for no data-safety reason
           # — at promotion, which is the worst possible moment to withhold service.
           pin=$(cat ${imagePinFile} 2>/dev/null || true)
@@ -405,7 +405,7 @@ in
     # a promotion can't race it into a cold load — on an already-warm survivor this
     # is instant, so it costs nothing at failover; on a node's first-ever boot it
     # waits for the one load that has to happen sometime anyway. Also gated on
-    # briard-converge: the payload must not serve until the code matches the data (§7.7).
+    # briard-converge: the payload must not serve until the code matches the data.
     systemd.services.podman-briard-payload = lib.mkIf havePayload {
       wantedBy = lib.mkForce [ ];
       after = [ "briard-payload-warm.service" "briard-converge.service" ];
@@ -416,7 +416,7 @@ in
     # 3. vip — claim the service address and gratuitous-ARP it so the L2 segment
     #    learns its (new) home. v0 uses a fixed VIP address; the *device* is
     #    agent-determined (net.configure writes VIP_DEV to ${vipEnvPath}). Under the
-    #    unified NIC layout (V3.6c) eth1 is always the DRBD NIC and the VIP lives on
+    #    unified NIC layout eth1 is always the DRBD NIC and the VIP lives on
     #    eth2 — the installer sets VIP_DEV=eth2 even single-node (eth1 sits idle until
     #    a pairing addresses it), so a second anchor can join without a guest reboot.
     #    The baked eth1 default is only the fallback for agent-less harnesses (the
@@ -445,7 +445,7 @@ in
     #    so it tracks the primary role (up on promote, down on demote) without touching the
     #    reactor snippet, leaving the six DRBD mechanism tests untouched (same trick as
     #    briard-converge). Cert/key live on the DRBD volume (${tlsDir}) so they replicate +
-    #    survive failover; the proxy hot-reloads them, so a renewal (V1.6b) is gap-free.
+    #    survive failover; the proxy hot-reloads them, so a renewal is gap-free.
     #    wantedBy (not requires) => a missing cert never fails the VIP: :443 just doesn't
     #    answer until a cert exists, while :80 keeps serving — which is the *shipped* state of
     #    a free node, since a cert needs a domain.

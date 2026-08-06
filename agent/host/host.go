@@ -2,7 +2,7 @@
 // boots the guest VM, drives the agent-owned DRBD bring-up over the control
 // channel, and then continuously observes the node's state into an api.NodeStatus.
 //
-// This is the real host path the M5.3b test `driver` prototyped (DESIGN §8.2). The
+// This is the real host path the M5.3b test `driver` prototyped. The
 // difference from the driver is the standing observe loop: the driver brings up and
 // then just holds the guest alive, whereas the agent keeps reading the node's status.
 // Config comes from the environment for now (host.ConfigFromEnv); reporting the
@@ -40,7 +40,7 @@ import (
 
 // readyOnce fires the systemd readiness signal (sd_notify READY=1) exactly once per agent
 // process, the first time the node is observed healthy. Under Type=notify this is the
-// self-update commit gate (DESIGN §8.8): a trialed agent that never gets healthy never sends
+// self-update commit gate: a trialed agent that never gets healthy never sends
 // READY, so its ExecStartPost/commit never runs and the update reverts. Process-global because
 // there is one agent per process and READY is a service-manager-global fact.
 var readyOnce sync.Once
@@ -71,12 +71,12 @@ type Config struct {
 	DataDisk    string
 	ControlSock string
 	// QMPSock is the host end of QEMU's monitor -- the channel to the VM itself, as opposed
-	// to ControlSock, which reaches the guest OS inside it (V3.17c2). It is what makes a
+	// to ControlSock, which reaches the guest OS inside it. It is what makes a
 	// clean shutdown possible when the guest agent cannot be reached, and what a forced reset
 	// goes through. Empty = launch with no monitor (the pre-V3.17 behaviour, and what every
 	// test that never stops a VM passes).
 	QMPSock string
-	// AdminSock is the local admin door `briard` submits directives to (V3.16b); "" disables it.
+	// AdminSock is the local admin door `briard` submits directives to; "" disables it.
 	// Distinct from ControlSock in both direction and peer: that one is the agent DIALING the
 	// guest, this one is the agent LISTENING for an operator.
 	AdminSock  string
@@ -84,14 +84,14 @@ type Config struct {
 	SystemTap  string
 	WitnessTap string // host tap for the guest's private witness NIC (eth3, V3.6c); "" = no witness link
 	SerialLog  string
-	// Net substrate for the service + system NICs (V3.6d, §5). NetMode "" (NetBridge) = host
+	// Net substrate for the service + system NICs. NetMode "" (NetBridge) = host
 	// taps on a bridge, opened by name (today's install.sh substrate); "macvtap" (NetMacvtap) =
 	// macvtap chardevs, which the NetWrapBin fd-passing wrapper attaches to qemu. NetWrapBin is
 	// required in macvtap mode and unused otherwise.
 	NetMode    string
 	NetWrapBin string
 
-	// Host-side cloud-witness forwarder (V3.6c). A managed pairing directive (MeshSpec.Witness)
+	// Host-side cloud-witness forwarder. A managed pairing directive (MeshSpec.Witness)
 	// starts the witness-forwarder here -- host-side, so the mTLS identity + WAN hop stay off the
 	// guest ([[logic-on-host-by-default]]). ForwarderBin is the witness-forwarder binary; the
 	// Cert/Key/CA are the anchor's mTLS identity (the V2.2 cert path on the replicated volume).
@@ -109,7 +109,7 @@ type Config struct {
 	Promoter []string      // drbd-reactor units in start order; nil on a witness
 	// ServiceRendered is the runtime-installed service's units, re-derived from the node-local
 	// manifest cache at start-up and handed to bring-up so they exist before the promoter looks
-	// for them (B.55). Set alongside Promoter by installedService, for the same reason and from
+	// for them. Set alongside Promoter by installedService, for the same reason and from
 	// the same source; zero when no service is installed.
 	ServiceRendered quadlet.Rendered
 	Diskless        bool // this node is a diskless witness (M5.2c)
@@ -122,7 +122,7 @@ type Config struct {
 	SystemCIDR string // its address/prefix, e.g. "10.0.0.2/24"
 	VIPDev     string // guest NIC the promoter claims the VIP on; "" = the guest's baked default
 
-	// Observability + north-bound control (V1.1d).
+	// Observability + north-bound control.
 	HealthURL       string        // payload /healthz at the VIP; "" -> health follows quorum
 	StatusEvery     time.Duration // observe cadence
 	BringUpBudget   time.Duration // bounds the launch -> converge phase
@@ -149,29 +149,29 @@ type Config struct {
 	// turns a broken-generation test into a timeout test that passes for the wrong reason.
 	UpgradeBudget time.Duration
 
-	// Payload upgrade (V1.2): what an `upgrade` directive acts on. Service names the
+	// Payload upgrade: what an `upgrade` directive acts on. Service names the
 	// payload + its data subvolume; ReactorSnippet enables promoter-coordinated quiesce
-	// (M3.4); SnapshotRetention bounds pre-upgrade snapshots (V1.2b). Empty Service.Name
+	//; SnapshotRetention bounds pre-upgrade snapshots. Empty Service.Name
 	// -> the node doesn't drive upgrades (witness / no payload).
 	Service           model.ServiceSpec
 	ReactorSnippet    string
 	SnapshotRetention int
 
-	// Runtime service install (V3.16d). CatalogURL is the signed catalog root (OSS §10.1);
+	// Runtime service install. CatalogURL is the signed catalog root;
 	// ServiceCache is where the installed manifest is kept NODE-LOCALLY so the agent can rebuild
 	// the promoter chain at bring-up, before promotion, when the replicated copy on the volume is
 	// not yet mountable. "" disables either.
 	CatalogURL   string
 	ServiceCache string
 
-	// Overlay remote-reach (V1.5); nil = LAN-only/standalone (the default). The agent
+	// Overlay remote-reach; nil = LAN-only/standalone (the default). The agent
 	// brings it up *after* the guest converges -- it's parallel to the failover path, so
 	// a failure warns but never fails bring-up -- and reports its health through
 	// NodeStatus.Overlay. Enrollment is coordinator-mediated: the setup key lives in the
 	// provider's own config, minted by the controller (the node never holds the token).
 	Overlay overlay.OverlayProvider
 
-	// Host-agent self-update (V3.4c). UpdateKeyring is the PEM bundle of trusted Ed25519
+	// Host-agent self-update. UpdateKeyring is the PEM bundle of trusted Ed25519
 	// release public keys the agent verifies an agent-update artifact against -- empty means
 	// self-update is OFF (an agent-update directive refuses, fail-closed). UpdateBase /
 	// UpdateRunDir locate the flat V3.4b slots (default selfupdate.Default*); UpdateUnit is the
@@ -212,7 +212,7 @@ type guestReader interface {
 // The guest is always stopped on return.
 func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	logf("%s", versionBanner(cfg.Version)) // B.43: name the running build before anything else
-	// V3.16d: a service installed at RUNTIME is not described by the environment, so rebuild it
+	// a service installed at RUNTIME is not described by the environment, so rebuild it
 	// from the node-local manifest cache before anything derives from cfg. Without this an agent
 	// restart would re-derive the chain from env alone and silently drop the installed service
 	// out of the promoter — the node would come back serving nothing.
@@ -229,11 +229,11 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	}
 	defer client.Close()
 	// NOTE: no `defer g.Stop()` — an agent shutdown/restart must be transparent to the
-	// guest (DESIGN §8.8). g.Stop() is the explicit §2 self-fence VM-destroy backstop,
+	// guest. g.Stop() is the explicit §2 self-fence VM-destroy backstop,
 	// invoked only on a wedged guest (the B.22b host-side reboot ladder) or by the reboot
 	// path's rollback, which is about to revert the disk out from under it anyway.
 
-	// Remote reach (V1.5): bring the overlay up after convergence. It's off the
+	// Remote reach: bring the overlay up after convergence. It's off the
 	// failover-critical path, so a failure warns but never fails bring-up -- LAN
 	// operation is unaffected. Enrollment is idempotent (netbird `up` on an already-
 	// enrolled node just reconnects).
@@ -246,9 +246,9 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	}
 
 	// The guest binding an `upgrade` directive drives: a guest.Manager for the health-gated
-	// payload/system upgrades (V1.2), plus the VM handle the reboot path needs (V3.17c2).
+	// payload/system upgrades, plus the VM handle the reboot path needs.
 	// nil-safe: a witness / payload-less node just won't act on those directives. guestCfg is
-	// hoisted so the reconnect loop can rebuild the Manager on a fresh connection (B.22a).
+	// hoisted so the reconnect loop can rebuild the Manager on a fresh connection.
 	guestCfg := guest.Config{
 		HealthURL:         cfg.HealthURL,
 		Resource:          cfg.Resource.Name, // what OSReady asks about this node ([B.68])
@@ -257,21 +257,21 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		// The Manager's own step-by-step lines went NOWHERE until now: with no Logf, NewManager
 		// installs a no-op, so every "enter maintenance / quiesce / pin image / health-gate
 		// tripped" line has been discarded in the field since V1.2 while looking, in the source,
-		// like observability. Found while instrumenting the activation verdict ([B.65]) and
-		// wondering why the new line never appeared. ([B.66])
+		// like observability. Found while instrumenting the activation verdict and
+		// wondering why the new line never appeared.
 		Logf: logf,
 	}
-	// EVERY node with a guest gets this, not only one running a service ([B.66]). The condition
+	// EVERY node with a guest gets this, not only one running a service. The condition
 	// here used to be `cfg.Service.Name != ""`, which contradicted the comment directly above it
 	// and left `up == nil` on a zero-service node — so applyDirective refused every OS upgrade
-	// with "no target/upgrader on this node". That is the same defect [B.57] fixed one layer up:
+	// with "no target/upgrader on this node". That is the same defect fixed one layer up:
 	// it corrected the GUARD that read the service spec, but the upgrader's CONSTRUCTION was
-	// gated on the service too, so the shipped state [V3.15] made normal — and the free tier
-	// [V3.7] is about to publish — still could not take an OS update. A system closure is a
+	// gated on the service too, so the shipped state made normal — and the free tier
+	// is about to publish — still could not take an OS update. A system closure is a
 	// property of the NODE; what happens to run on top of it cannot decide whether the node can
 	// be updated. Payload directives stay correctly refused: their own guard still reads spec.Name.
 	mgr := newOSUpgrade(cfg, g, client, guestCfg, logf)
-	// Redundancy alerting (V1.3): a data node warns when it loses a replica connection
+	// Redundancy alerting: a data node warns when it loses a replica connection
 	// while still serving. Ntfy if a topic URL is configured, else a log-only notifier
 	// (the standalone fallback). A witness / single-node cluster has no redundancy signal.
 	var n notify.Notifier
@@ -286,7 +286,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 			alerter = newRedundancyAlerter(n, cfg.Node, peers, logf)
 		}
 	}
-	// V2.0f: resolve this node's identity once at boot -- register with the cloud and
+	// resolve this node's identity once at boot -- register with the cloud and
 	// cache the Assignment, or cold-boot from the cache during a cloud/WAN outage
 	// (degrade-to-local; identity is never a boot dependency). The client is built once
 	// here (nil = standalone) and the resolved tenant is tagged onto every report.
@@ -294,13 +294,13 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	if cfg.ControllerURL != "" {
 		rep = cloud.NewHTTP(cfg.ControllerURL, cfg.ControllerToken)
 	}
-	// V3.17c2-iv-1b: the node tells the cloud its IANA zone at registration, so its home can be
+	// the node tells the cloud its IANA zone at registration, so its home can be
 	// given an update window in LOCAL time. "" when the host does not say -- the cloud then
 	// cannot schedule this home and treats that as a fault, which is the honest outcome.
 	assignment := cloud.Resolve(ctx, rep, cfg.AssignmentCache,
 		api.NodeInfo{NodeName: cfg.Node, Role: cfg.Role, Timezone: localTimezone("/")}, logf)
 
-	// V2.1f: roll this node's per-cycle resource samples into hourly aggregates and upload
+	// roll this node's per-cycle resource samples into hourly aggregates and upload
 	// them up the cloud seam (never raw). Only a payload node reporting to a cloud has
 	// dashboard metrics (volume/load); a witness or standalone node has none, so the
 	// aggregator stays nil and observe skips the upload. Built once here so it survives the
@@ -310,13 +310,13 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		agg = newMetricsAggregator(cfg.MetricsWindow, logf)
 	}
 
-	// V3.16b: the local admin door. Started ONCE, outside the re-dial loop below, so a bounced
+	// the local admin door. Started ONCE, outside the re-dial loop below, so a bounced
 	// guest channel doesn't take the operator's CLI down with it — the socket outlives any
 	// single observe() call, which is the whole point of an out-of-band admin surface.
 	local := make(chan localRequest)
 	go serveLocal(ctx, cfg.AdminSock, local, logf)
 
-	// Observe with reconnect (B.22a). The guest agent serves one connection then exits
+	// Observe with reconnect. The guest agent serves one connection then exits
 	// (systemd restarts it), and a per-call deadline also closes the channel — either way
 	// observe returns ErrChannelDown, and we re-dial + re-handshake rather than go blind
 	// forever (the pre-B.22a behaviour: one drop and the host never sees the guest again).
@@ -324,12 +324,12 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// keeps us retrying (escalating to a VM reboot is B.22b). A cancelled ctx is a clean
 	// shutdown.
 	//
-	// TERMINAL OUTCOMES LIVE HERE, NOT IN observe, and [B.65] is why. observe returns on a dead
+	// TERMINAL OUTCOMES LIVE HERE, NOT IN observe, and is why. observe returns on a dead
 	// channel, so anything held in its frame goes with it — and an OS upgrade ALWAYS bounces the
 	// channel, since both of its methods restart the guest. So the directive whose outcome most
 	// needed reporting was the one guaranteed to lose it: the next observe reported no outcomes,
 	// the controller still saw the directive in flight, and re-delivered it. The observed-state
-	// backstop (V2.3b) cannot cover the gap either — it closes a directive when the reported
+	// backstop cannot cover the gap either — it closes a directive when the reported
 	// system MATCHES the target, which is precisely what a rolled-back upgrade does not do. Both
 	// closure mechanisms failing on the same case is what made this a deterministic loop on a
 	// broken release rather than an occasional retry.
@@ -344,7 +344,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		}
 		logf("control channel down (%v); reconnecting", err)
 		_ = client.Close()
-		// An OS upgrade that rebooted the guest (V3.17c2) has already re-established the
+		// An OS upgrade that rebooted the guest has already re-established the
 		// channel on its way through, so adopt that one rather than dial. Dialling would not
 		// merely duplicate it: the guest agent serves a single connection at a time, so a
 		// second dial would block until this one was dropped.
@@ -364,7 +364,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 }
 
 // guestSpec describes this node's guest VM. It is derived from cfg alone, so any launch can
-// rebuild it identically — which is what the reboot path needs (V3.17c2): it relaunches the
+// rebuild it identically — which is what the reboot path needs: it relaunches the
 // same guest with the boot selector armed, and arming the selector must be the *only*
 // difference between the two launches.
 func (cfg Config) guestSpec() platform.QEMUSpec {
@@ -402,11 +402,11 @@ var errNoChannel = errors.New("host: control channel never came up")
 // outlived an agent restart), establish the control channel, apply the runtime identity the
 // image does not carry, and converge DRBD.
 //
-// It is ONE call because a reboot has to redo ALL of it (V3.17c2). A guest that comes back
+// It is ONE call because a reboot has to redo ALL of it. A guest that comes back
 // from a reboot is the image's baked `guest` again, with unaddressed NICs: SetHostname and
 // ConfigureNet are applied at runtime and never baked, so a relaunch that re-established
 // only the control channel would leave DRBD unable to match its `on <name>` stanzas. Every
-// step here is idempotent (B.22b) precisely so it can be re-driven — which is also why
+// step here is idempotent precisely so it can be re-driven — which is also why
 // re-adopting an already-converged guest costs nothing.
 //
 // On success the client is live and the caller owns closing it. On any error it is closed
@@ -414,8 +414,8 @@ var errNoChannel = errors.New("host: control channel never came up")
 // self-fence is a separate, explicit decision).
 func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf func(string, ...any)) (*platform.Guest, *guestagent.Client, error) {
 	// Launch the guest as a transient systemd service, or RE-ADOPT one already
-	// running (DESIGN §8.8). The guest's lifecycle is decoupled from the agent's, so a
-	// `systemctl restart briard-agent` (e.g. an agent self-update, V3.4) leaves qemu
+	// running. The guest's lifecycle is decoupled from the agent's, so a
+	// `systemctl restart briard-agent` (e.g. an agent self-update) leaves qemu
 	// serving; the restarted agent finds it active and re-adopts over the persisted
 	// control socket instead of booting a second VM.
 	var g *platform.Guest
@@ -437,7 +437,7 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 		Promoter:  cfg.Promoter,
 		// The guest's /run is tmpfs, so a reboot took these with it while the host's cache kept
 		// the manifest. Re-rendered here, before ReactorStart, or the promoter starts a chain
-		// whose units are gone (B.55).
+		// whose units are gone.
 		ServiceUnits:  cfg.ServiceRendered.Files,
 		ServiceImages: cfg.ServiceRendered.ImageUnits,
 	}
@@ -446,10 +446,10 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 	bringup, cancel := context.WithTimeout(ctx, cfg.BringUpBudget)
 	defer cancel()
 	// Establish the control channel. On a fresh launch, wait patiently for qemu to bind the
-	// socket rather than exiting on the first "connection refused" (B.22b): exiting crash-loops
+	// socket rather than exiting on the first "connection refused": exiting crash-loops
 	// the agent -- systemd restarts it, the guest-disk reformat (briard-fleet-pre) re-runs, and
 	// the guest never boots, so the node stays down. The mid-run channel is already this
-	// resilient (B.22a); the initial connection must be too. On a RE-ADOPT (V3.4a), the prior
+	// resilient; the initial connection must be too. On a RE-ADOPT, the prior
 	// host's disconnect bounced the in-guest agent (it serves one connection then exits,
 	// systemd restarts it), so the handshake must RETRY with a bounded per-attempt deadline
 	// until the guest re-serves — a single blocking handshake would eat the whole bring-up
@@ -467,7 +467,7 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 			return nil, nil, fmt.Errorf("%w: %w", errNoChannel, derr)
 		}
 		client = guestagent.NewClient(conn)
-		// Handshake first (B.8): learn the guest's protocol version + capabilities and refuse
+		// Handshake first: learn the guest's protocol version + capabilities and refuse
 		// a guest this host can't drive, before sending any real verb -- a skewed guest (e.g.
 		// a survivor on a newer OS generation after a rolling update) is a safe deferral, not
 		// silent misbehaviour.
@@ -511,7 +511,7 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 }
 
 // reconnect re-dials the control socket and re-handshakes, retrying with backoff until it
-// succeeds or ctx is cancelled (B.22a). It recovers a bounced guest agent (it serves one
+// succeeds or ctx is cancelled. It recovers a bounced guest agent (it serves one
 // connection then exits, and systemd restarts it) without disturbing a warm guest — the
 // host just re-attaches. The first attempt waits one backoff so systemd has a moment to
 // restart the agent. A guest that stays unreachable keeps us here; escalating to a VM
@@ -537,10 +537,10 @@ func reconnect(ctx context.Context, sock string, logf func(string, ...any)) (*gu
 }
 
 // dialControl connects to the guest control socket, retrying until qemu binds it or ctx ends.
-// The initial connection must be as patient as the mid-run reconnect (B.22a): on a container
+// The initial connection must be as patient as the mid-run reconnect: on a container
 // restart qemu may not have bound the socket when the host agent starts, and returning on the
 // first "connection refused" exits the agent -> systemd restarts it -> the guest-disk reformat
-// re-runs -> the guest never boots (a crash-loop that leaves the node down, B.22b). Staying in
+// re-runs -> the guest never boots (a crash-loop that leaves the node down). Staying in
 // this loop keeps the agent process alive so the qemu it just launched can finish binding.
 func dialControl(ctx context.Context, sock string) (net.Conn, error) {
 	backoff := 200 * time.Millisecond
@@ -560,7 +560,7 @@ func dialControl(ctx context.Context, sock string) (net.Conn, error) {
 	}
 }
 
-// connectAndHandshake dials the control socket and negotiates the protocol (B.8) — the
+// connectAndHandshake dials the control socket and negotiates the protocol — the
 // handshake both proves the channel is live and re-learns the (possibly restarted) guest's
 // capabilities. Bounded so a mute guest doesn't hang the dial.
 func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, error) {
@@ -580,9 +580,9 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 
 // observe reads the node's status on a fixed cadence until ctx is cancelled or the control
 // channel drops. A cancelled ctx is a clean shutdown (nil); a dropped channel returns
-// ErrChannelDown so Run reconnects (B.22a).
+// ErrChannelDown so Run reconnects.
 // pending is OWNED BY Run, not by this call: an outcome collected here must survive the channel
-// re-dial that an OS upgrade always causes, and a local would not ([B.65]).
+// re-dial that an OS upgrade always causes, and a local would not.
 func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, agg *metricsAggregator, tenant string, local <-chan localRequest, pending *[]api.DirectiveOutcome, logf func(string, ...any)) error {
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
@@ -601,13 +601,13 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		st.Overlay = cfg.overlayStatus(ctx) // V1.5: remote-reach signal (nil when no overlay)
 		st.Tenant = tenant                  // V2.0f: tag the report with the assigned tenant
 		// Resource telemetry is a soak leak-instrument, not product-health: it does NOT ride
-		// the report (V2.1h). Measured each cycle and written to the out-of-band collector
+		// the report. Measured each cycle and written to the out-of-band collector
 		// file the soak reads L0-side; best-effort, never gates the observe loop.
 		res := cfg.resources(ctx, r)
 		cfg.writeTelemetry(res, logf)
-		// V2.1f: fold this cycle's sample into the hourly rollup and upload the aggregates
+		// fold this cycle's sample into the hourly rollup and upload the aggregates
 		// (never raw) up the cloud seam -- the product-health subset re-added deliberately
-		// (§5). Best-effort like the rest of telemetry: a failed upload keeps the buckets and
+		//. Best-effort like the rest of telemetry: a failed upload keeps the buckets and
 		// retries next cycle; only a success prunes the completed ones.
 		if agg != nil && rep != nil {
 			agg.add(time.Now(), res)
@@ -622,8 +622,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image,
 			resourceLog(res))
-		// V3.4b: signal systemd readiness the first time this node is healthy — the self-update
-		// commit gate (DESIGN §8.8). Until READY, a trialed agent hasn't proven itself, so its
+		// signal systemd readiness the first time this node is healthy — the self-update
+		// commit gate. Until READY, a trialed agent hasn't proven itself, so its
 		// ExecStartPost/commit never runs and a bad update reverts. No-op when not under Type=notify.
 		if st.Healthy {
 			readyOnce.Do(func() {
@@ -653,10 +653,10 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 						*pending = append(*pending, o)
 					}
 				}
-				// V3.4c: once a staged agent-update's outcome has drained (this report acked the
+				// once a staged agent-update's outcome has drained (this report acked the
 				// prior cycle's outcomes and none are pending), restart the unit so the V3.4b
 				// pivot trials the new binary. Deferring past the outcome ack keeps announce-
-				// before-act intact; the restart is detached, so the guest is undisturbed (V3.4a).
+				// before-act intact; the restart is detached, so the guest is undisturbed.
 				if su != nil && su.Armed() && len(*pending) == 0 {
 					logf("agent-update: armed and acked -- restarting to trial the staged binary")
 					if err := su.Restart(ctx); err != nil {
@@ -669,14 +669,14 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		case <-ctx.Done():
 			return nil
 		case rq := <-local:
-			// V3.16b: a directive submitted through the local admin door. Applied HERE, in the
+			// a directive submitted through the local admin door. Applied HERE, in the
 			// observe loop, for exactly the reason cloud directives are: the agent owns the guest
 			// control channel, so an admin op must never run concurrently with a cycle. Arriving
 			// on the select also WAKES the loop, so the CLI isn't left waiting out a StatusEvery
 			// tick before anything happens.
 			//
 			// Its outcome goes back to the CLI and NOWHERE ELSE — deliberately not appended to
-			// pendingOutcomes. Outcomes close the loop on an intent the cloud announced (V2.3);
+			// pendingOutcomes. Outcomes close the loop on an intent the cloud announced;
 			// reporting one for an ID the cloud never issued would be, at best, noise in a ledger
 			// whose whole value is that every row answers a question someone asked.
 			rq.resp <- cfg.dispatch(ctx, rq.d, r, up, img, n, cr, su, logf)
@@ -686,7 +686,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 }
 
 // dispatch routes one directive to the subsystem that can act on it, and is the single place
-// that decision is made — the local door (V3.16b) and the cloud's down-channel both come
+// that decision is made — the local door and the cloud's down-channel both come
 // through here, so "what does this node do with a directive" cannot drift between them.
 func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, up upgrader, img string, n notify.Notifier, cr *certRequester, su selfUpdater, logf func(string, ...any)) api.DirectiveOutcome {
 	if d.Kind == api.DirectiveServiceInstall || d.Kind == api.DirectiveServicePrewarm {
@@ -701,7 +701,7 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, 
 		return cfg.applyServiceInstall(ctx, i, d, logf)
 	}
 	if d.Kind == api.DirectiveHandover {
-		// V3.17c2-iv-6: a planned handover needs the guest's promoter verb, not the upgrader.
+		// a planned handover needs the guest's promoter verb, not the upgrader.
 		e, ok := r.(guestEvictor)
 		if !ok {
 			return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot hand over"}
@@ -748,7 +748,7 @@ func resourceLog(r *telemetry.NodeResources) string {
 		r.PayloadRestarts, len(r.KernelErrors))
 }
 
-// resources gathers the node's resource telemetry for the soak trend oracle (V1.7b): the
+// resources gathers the node's resource telemetry for the soak trend oracle: the
 // host agent's own footprint (measured in-process, so it's present on every node -- witness
 // included -- as the "does the product daemon leak" surface) plus the appliance's, read from
 // the guest via the sys.resources verb. Best-effort throughout: a witness or payload-less
@@ -769,7 +769,7 @@ func (cfg Config) resources(ctx context.Context, r guestReader) *telemetry.NodeR
 }
 
 // writeTelemetry publishes this cycle's resource sample to the out-of-band collector file
-// (V2.1h) the soak reads L0-side -- the internal host→lab channel that replaces putting
+// the soak reads L0-side -- the internal host→lab channel that replaces putting
 // telemetry on the cloud report. Latest-wins via atomic write-rename (a reader never sees a
 // torn sample); no history is kept (the soak samples at rest each cycle). Best-effort: a
 // disabled path (standalone / no soak) or a write miss just logs, never touching the observe

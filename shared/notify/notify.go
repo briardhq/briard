@@ -1,4 +1,4 @@
-// Package notify is the v1 alerting seam (V1.3): the one signal that leaves the home.
+// Package notify is the v1 alerting seam: the one signal that leaves the home.
 //
 // v0/v1 has no product cloud, so the agent delivers alerts out of the household itself
 // (the "v1 shortcut") -- primarily the degraded-redundancy warning ("you've lost your
@@ -39,8 +39,7 @@ type Notifier interface {
 	Notify(ctx context.Context, a Alert) error
 }
 
-// Tee fans an Alert out to every notifier (V3.5b: the operator's copy plus the home owner's
-// email). Best-effort -- it delivers to all channels, then returns the joined errors (nil if all
+// Tee fans an Alert out to every notifier (the operator's copy plus the home owner's email). Best-effort -- it delivers to all channels, then returns the joined errors (nil if all
 // succeeded), so one failed channel never suppresses the others. A nil/empty Tee is a no-op.
 func Tee(notifiers ...Notifier) Notifier { return teeNotifier(notifiers) }
 

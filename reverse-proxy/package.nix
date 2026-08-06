@@ -1,4 +1,4 @@
-# Briard's front door at the VIP (V1.6a, widened in V3.15), built from the repo's Go module.
+# Briard's front door at the VIP, built from the repo's Go module.
 # Pure stdlib (crypto/tls + net/http/httputil), but buildGoModule vendors the whole module --
 # which since M2.2 pulls in lego -- so this shares the agent's vendorHash. Regenerate together
 # on go.mod/go.sum changes. Runs in the guest, promoter-owned, serving :80 + :443 at the VIP.

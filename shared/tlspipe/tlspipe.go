@@ -1,5 +1,5 @@
 // Package tlspipe is the generic byte-stream transport under the cloud witness's TLS auth proxy
-// (DESIGN §2.1): a bidirectional relay (Pipe) and the anchor-side Forwarder (listen localhost ->
+// : a bidirectional relay (Pipe) and the anchor-side Forwarder (listen localhost ->
 // mTLS dial-out -> Pipe). It is the public, on-node half -- the server-side auth / one-connection
 // gate / cert->flock policy stays closed in cloud/witness, which reuses only Pipe from here.
 //

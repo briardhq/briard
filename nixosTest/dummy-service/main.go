@@ -27,7 +27,7 @@ const (
 	listenAddr   = ":8080"
 	startupDelay = 3 * time.Second // "slow start" — enough to exercise the health-gate; kept short for test speed
 	tickInterval = 1 * time.Second
-	// poisonTicks marks a broken upgrade's write (BRIARD_BROKEN, M3.3). It is far above
+	// poisonTicks marks a broken upgrade's write (BRIARD_BROKEN). It is far above
 	// any value the good payload reaches, so if it survives a rollback the data was NOT
 	// restored from the pre-upgrade snapshot.
 	poisonTicks = 999_999_999
@@ -67,10 +67,10 @@ func main() {
 		}
 	}()
 
-	// Broken mode (BRIARD_BROKEN, M3.3): the deliberately-bad upgrade. Stamp a poison
+	// Broken mode (BRIARD_BROKEN): the deliberately-bad upgrade. Stamp a poison
 	// tick into the persisted state and never become ready, so a managed upgrade's
 	// health-gate trips. A correct rollback restores the pre-upgrade snapshot, erasing
-	// the poison — the data half of {code+data} recovery (DESIGN §7.4).
+	// the poison — the data half of {code+data} recovery.
 	if os.Getenv("BRIARD_BROKEN") == "1" {
 		ticks.Store(poisonTicks)
 		if err := saveState(dataDir, state{Ticks: poisonTicks}); err != nil {
@@ -114,7 +114,7 @@ func loadState(dir string) (state, error) {
 
 // saveState writes the counter durably: temp file, fsync, atomic rename, then
 // fsync the directory. The fsync is what makes "the last record survives" hold
-// under real power loss (DESIGN §9.4) and across the DRBD link on failover.
+// under real power loss and across the DRBD link on failover.
 func saveState(dir string, s state) error {
 	b, err := json.Marshal(s)
 	if err != nil {

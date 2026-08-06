@@ -4,7 +4,7 @@
 // hermetically, without a full nested-VM guest bring-up.
 //
 // It has two roles. As the TRIAL binary it stands in for the one piece of *agent* code in the
-// update loop — deciding whether to signal systemd readiness (DESIGN §8.8):
+// update loop — deciding whether to signal systemd readiness:
 //
 //	ready [id]  send READY=1 (from THIS pid, so NotifyAccess=main accepts it, exactly as the real
 //	            agent does on healthy convergence) then block → systemd considers the unit started

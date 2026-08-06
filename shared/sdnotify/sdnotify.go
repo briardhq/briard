@@ -1,7 +1,7 @@
 // Package sdnotify sends systemd service-manager notifications (sd_notify(3)) over the
 // $NOTIFY_SOCKET datagram socket — no cgo, no dependency, just the documented protocol.
 //
-// The host agent runs under `Type=notify` (DESIGN §8.8): systemd considers the unit
+// The host agent runs under `Type=notify`: systemd considers the unit
 // "started" only once it receives READY=1, and self-update hangs the whole commit decision
 // off that — ExecStartPost (the commit) runs only after READY, and a trial that never gets
 // healthy never sends it, so TimeoutStartSec trips and the update reverts. So Ready() is the

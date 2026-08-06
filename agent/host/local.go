@@ -1,4 +1,4 @@
-// V3.16(b): the local admin door — the surface `briard` (the operator CLI, V3.16a) talks to.
+// V3.16(b): the local admin door — the surface `briard` (the operator CLI) talks to.
 //
 // Nothing in the host agent listened before this. It dials OUT to the cloud (the long-poll) and
 // IN to the guest's virtio-serial socket, so an operator standing on the box had no way to ask it

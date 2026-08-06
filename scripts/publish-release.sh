@@ -20,7 +20,7 @@
 # credential; `publish` needs the credential and no key. Either secret alone is inert — a
 # forged signature has nowhere to be served, and the bucket serves what will not verify —
 # while together they are arbitrary code on every installed machine. Keeping them apart from
-# day one means the split [B.74] wants is a matter of WHERE each runs, not a rewrite.
+# day one means the split wants is a matter of WHERE each runs, not a rewrite.
 #
 # A DIRTY TREE IS REFUSED. The version is derived from the tree (flake.nix: epoch + commit
 # date + short rev) and a dirty tree has no rev, so it stamps `v3.dirty`. A build nobody can

@@ -67,7 +67,7 @@ pkgs.testers.runNixOSTest {
     # three commands with no decision in it, while reaching it needs a nested guest plus a host
     # on the far side of a virtio-serial channel. What that gives up is coverage of the verb's
     # own plumbing — the class of defect where the unit's PATH lacks a binary, which bit us once
-    # (V3.17c2-iv-6) — and that is carried by the lab fleet demos, which run the real agent.
+    # — and that is carried by the lab fleet demos, which run the real agent.
     # Keep this sequence in step with the verb.
     start = time.monotonic()
     node1.succeed("rm -f ${beforeOverride}")

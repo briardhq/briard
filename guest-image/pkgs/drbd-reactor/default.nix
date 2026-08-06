@@ -1,8 +1,8 @@
 { lib, rustPlatform, fetchFromGitHub, drbd }:
 
-# drbd-reactor is not in nixpkgs (DESIGN §8.2), so we package it ourselves.
+# drbd-reactor is not in nixpkgs, so we package it ourselves.
 # It is the failover orchestrator: its promoter plugin runs the ordered
-# {DRBD-primary → workload → VIP} unit (DESIGN §2).
+# {DRBD-primary → workload → VIP} unit.
 rustPlatform.buildRustPackage rec {
   pname = "drbd-reactor";
   version = "1.11.0";

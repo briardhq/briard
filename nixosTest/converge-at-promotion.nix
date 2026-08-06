@@ -1,4 +1,4 @@
-# V1.2a — converge-at-promotion + code-identity-as-replicated-data (DESIGN §7.7).
+# V1.2a — converge-at-promotion + code-identity-as-replicated-data.
 #
 # The cluster hazard: code is per-node but the DRBD volume replicates. A single-node
 # upgrade leaves peers code-stale with the new data, so a failover onto an old-code
@@ -6,7 +6,7 @@
 # carries the *code identity* it was written by, and a promoting node reconciles to it
 # before serving.
 #
-# This proves the fail-safe half — "the real prize" (§7.7): a node that cannot satisfy the
+# This proves the fail-safe half — "the real prize": a node that cannot satisfy the
 # identity its data demands REFUSES to serve rather than serve stale code against new-format
 # data, turning a silent skew-break into a safe deferral. The refusal is terminal here: there
 # is no host agent in this hermetic test to resolve it, which is exactly the safe deferral.
@@ -86,7 +86,7 @@ pkgs.testers.runNixOSTest {
     primary.crash()
 
     # REFUSE: the gate reads an image the node does not hold and refuses. It never fetches —
-    # the failover path must not wait on a registry (§7.7) — so the survivor defers instead
+    # the failover path must not wait on a registry — so the survivor defers instead
     # of serving old code against data written by code it cannot run.
     survivor.wait_until_succeeds("journalctl -u briard-converge.service | grep -q 'refusing to promote'")
     survivor.fail("systemctl is-active podman-briard-payload.service") # payload never came up

@@ -7,7 +7,7 @@ import (
 	"briard.io/shared/api"
 )
 
-// A PLANNED HANDOVER (V3.17c2-iv-6) -- give this node's work to a peer while it is perfectly
+// A PLANNED HANDOVER -- give this node's work to a peer while it is perfectly
 // healthy, which is what lets it reboot into a new generation without taking the house down.
 //
 // It is the deliberate counterpart to everything else in the failover story. A real failover is

@@ -50,7 +50,7 @@ func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec,
 	return guest.SnapshotRef{}, f.err
 }
 
-// Neither OS-upgrade method takes a ServiceSpec (V3.17c2-v): there is nothing an OS upgrade
+// Neither OS-upgrade method takes a ServiceSpec: there is nothing an OS upgrade
 // has to say to a workload, so there is nothing here for the fake to record.
 func (f *fakeUpgrader) Upgrade(_ context.Context, target string) (bool, error) {
 	f.sysCalled, f.target = true, target
@@ -87,7 +87,7 @@ func (f *fakeUpgrader) WriteCert(_ context.Context, cert, key string) error {
 	return f.err
 }
 
-// fakeSelfUpdater records the agent-update the dispatch drives (V3.4c), without a real binary,
+// fakeSelfUpdater records the agent-update the dispatch drives, without a real binary,
 // keyring, or systemd. staged records the offered update; armed/current are configurable.
 type fakeSelfUpdater struct {
 	staged    *api.AgentUpdate
@@ -159,7 +159,7 @@ func TestApplyDirectiveUpgradeSystem(t *testing.T) {
 	}
 }
 
-// V3.17b: the OS switch stages the closure first, and stages the SAME closure it is about
+// the OS switch stages the closure first, and stages the SAME closure it is about
 // to switch to. Production passes no source, so the guest uses the caches baked into its
 // image — a non-zero StageSource here would mean a test-shaped override leaked into the
 // product path.
@@ -176,7 +176,7 @@ func TestApplyDirectiveUpgradeSystemStagesFirst(t *testing.T) {
 	}
 }
 
-// V3.17b: if the bytes never arrive, nothing switches. The node is left exactly as it was
+// if the bytes never arrive, nothing switches. The node is left exactly as it was
 // -- so this reports FAILED, not rolled-back: no snapshot was taken and no generation was
 // touched, and calling it a rollback would claim a recovery that never ran.
 func TestApplyDirectiveUpgradeSystemStageFailureDoesNotSwitch(t *testing.T) {
@@ -195,7 +195,7 @@ func TestApplyDirectiveUpgradeSystemStageFailureDoesNotSwitch(t *testing.T) {
 	}
 }
 
-// V3.17c1: the activation method is decided BEFORE anything is touched, and against the
+// the activation method is decided BEFORE anything is touched, and against the
 // closure about to be activated. Ordering matters as much as the verdict — deciding after
 // the switch would be deciding after the point of no return.
 func TestApplyDirectiveUpgradeSystemDecidesActivationFirst(t *testing.T) {
@@ -228,7 +228,7 @@ func TestApplyDirectiveUpgradeSystemRebootTarget(t *testing.T) {
 		{name: "booted and gated", want: api.OutcomeDone},
 		{name: "gate tripped, node recovered", err: fmt.Errorf("health-gate"), back: true, want: api.OutcomeRolledBack, wantAlert: 1},
 		{name: "no clean rollback", err: fmt.Errorf("disk not restored"), want: api.OutcomeFailed, wantAlert: 1},
-		// B.54: a peer can take over, so the reboot would be a failover and the node declines.
+		// a peer can take over, so the reboot would be a failover and the node declines.
 		// wantAlert is 0, and that zero IS the assertion rather than an omission -- an HA pair
 		// would otherwise mail its owner on every OS release, about a node serving perfectly.
 		{name: "declined, needs a scheduled handover", err: fmt.Errorf("gate: %w", ErrHandoverRequired),
@@ -260,7 +260,7 @@ func TestApplyDirectiveUpgradeSystemRebootTarget(t *testing.T) {
 
 // The staging half must still gate the reboot path: a closure that never arrived cannot be
 // booted into, and reporting a rollback for bytes that never landed would claim a recovery
-// that never ran (V3.17b).
+// that never ran.
 func TestApplyDirectiveUpgradeSystemRebootNeedsStagingFirst(t *testing.T) {
 	up := &fakeUpgrader{
 		activation: guest.ActivateReboot, activationReasons: []string{"kernel"},
@@ -288,7 +288,7 @@ func TestApplyDirectiveUpgradeSystemRefusesOnActivationError(t *testing.T) {
 }
 
 // A failed upgrade (rolled back — including a wedged, timed-out rollback) escalates via
-// the notifier (B.9): upgrades are rare, so this is a real signal, not fatigue.
+// the notifier: upgrades are rare, so this is a real signal, not fatigue.
 func TestApplyDirectiveUpgradeEscalates(t *testing.T) {
 	up := &fakeUpgrader{err: fmt.Errorf("health-gate tripped -> rolled back")}
 	fn := &fakeNotifier{}
@@ -338,7 +338,7 @@ func TestApplyDirectiveCertNoKeySkips(t *testing.T) {
 	}
 }
 
-// V3.4c: an agent-update directive drives the self-updater to fetch+verify+stage a signed
+// an agent-update directive drives the self-updater to fetch+verify+stage a signed
 // binary. A staged update reports done (the host loop then restarts to trial it); convergence
 // is confirmed later via NodeStatus.AgentVersion, not this outcome.
 func TestApplyDirectiveAgentUpdateStages(t *testing.T) {
@@ -398,7 +398,7 @@ func TestApplyDirectiveAgentUpdateNoUpdaterRefuses(t *testing.T) {
 	}
 }
 
-// V2.3: applyDirective returns the terminal outcome the node reports back -- done on success,
+// applyDirective returns the terminal outcome the node reports back -- done on success,
 // rolled-back on an upgrade the health-gate reverts, failed when it can't apply.
 func TestApplyDirectiveOutcome(t *testing.T) {
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/d"}
@@ -429,7 +429,7 @@ func TestApplyDirectiveUpgradeIgnoredWithoutTarget(t *testing.T) {
 	}
 }
 
-// B.57: the SHIPPED node -- a fresh install with nothing on it -- must accept an OS upgrade.
+// the SHIPPED node -- a fresh install with nothing on it -- must accept an OS upgrade.
 // The old guard also required spec.Name, so a zero ServiceSpec made the directive come back
 // "failed" without the node ever staging or switching anything. That is the state install.sh
 // leaves every free-tier island in, which makes it the population the guard broke for.

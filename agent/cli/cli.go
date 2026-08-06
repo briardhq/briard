@@ -1,4 +1,4 @@
-// Package cli is `briard` — the operator front (V3.16a).
+// Package cli is `briard` — the operator front.
 //
 // It is a MODE of the agent binary, not a second one. The binary was already a multitool
 // (--guest, --deadman, --report-card, --fetch-install), and the decisive argument against a
@@ -13,7 +13,7 @@
 // name — docker, podman, nix, gh, and most closely tailscaled/tailscale, which is our exact
 // shape: a daemon plus a CLI, for a managed service with an agent on user hardware.
 //
-// Every verb here is an INJECTOR (V3.16b): it submits an api.Directive to the running agent over
+// Every verb here is an INJECTOR: it submits an api.Directive to the running agent over
 // its admin socket and prints the terminal outcome. The agent does the work, through the same
 // path the cloud's directives take.
 package cli
@@ -165,7 +165,7 @@ func runService(ctx context.Context, args []string, stdout, stderr io.Writer) in
 }
 
 // runHandover is `briard handover` — give this node's work to a peer, on purpose, while it is
-// perfectly healthy (V3.17c2-iv-9). Sugar over `directive handover`, the shape `service install`
+// perfectly healthy. Sugar over `directive handover`, the shape `service install`
 // established.
 //
 // WHY A HUMAN WANTS THIS. Failover is the claim this product is bought for, and it is the one
@@ -173,7 +173,7 @@ func runService(ctx context.Context, args []string, stdout, stderr io.Writer) in
 // pairing a second anchor, swapping hardware, moving the machine to a different switch — turns
 // "it should work" into "it worked, on Tuesday, and here is the log". It is also cheaper than the
 // upgrade it borrows from: no reboot, so it never opens the window where a degraded pair is one
-// power cut from trouble (V3.18).
+// power cut from trouble.
 //
 // ONE STEP, NO ORCHESTRATION, deliberately. Sequencing a pair of these — hand over, verify, hand
 // back — belongs to whatever can see every node (the cloud, or a lab script driving both). This
@@ -227,7 +227,7 @@ func runHandover(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	return 0
 }
 
-// runOS is `briard os upgrade <closure>` — move THIS node to a system closure (V3.17c2-iv-8).
+// runOS is `briard os upgrade <closure>` — move THIS node to a system closure.
 // Sugar over `directive upgrade-system`, which already worked: the admin socket carries no kind
 // allowlist, so the mechanism was reachable before this verb existed. What the verb adds is a
 // name a human would guess and an honest description of what happens.
@@ -235,7 +235,7 @@ func runHandover(ctx context.Context, args []string, stdout, stderr io.Writer) i
 // WHO IT IS FOR. A cloudless node — the free tier's single-anchor island — receives no directives
 // at all, so this is its ONLY route to a new OS. It is also the operator's escape hatch on a
 // managed node: the per-home upgrade window binds the cloud's pusher, never a human standing at
-// the machine (V3.17c2-iv-3), so this runs at any hour by design.
+// the machine, so this runs at any hour by design.
 //
 // SINGLE STEP, NO ORCHESTRATION. It upgrades the node it runs on. On an HA pair a serving node
 // will DECLINE — going down would hand the house to a peer, which is a failover to sequence and

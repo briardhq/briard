@@ -54,7 +54,7 @@ func TestRenderShape(t *testing.T) {
 
 // TestPromotionNeverPulls is the failover-critical trap. A .container that names its image as
 // `Image=foo.image` gains an AUTOMATIC dependency on the pull unit, which turns promotion into a
-// multi-GB cold load on exactly the path warm-standby exists to protect (DESIGN §8.5). The
+// multi-GB cold load on exactly the path warm-standby exists to protect. The
 // container must name the digest and set Pull=never, so a cold node fails fast instead of
 // fetching — the same refusal briard-converge already makes.
 func TestPromotionNeverPulls(t *testing.T) {
@@ -69,7 +69,7 @@ func TestPromotionNeverPulls(t *testing.T) {
 }
 
 // TestNoAutoUpdate: podman must never change image identity behind our back — it would break
-// announce-before-act (V2.3) and the health gate. Our upgrade path owns image identity.
+// announce-before-act and the health gate. Our upgrade path owns image identity.
 func TestNoAutoUpdate(t *testing.T) {
 	r := mustRender(t, ha())
 	if strings.Contains(r.String(), "AutoUpdate") {

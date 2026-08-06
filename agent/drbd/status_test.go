@@ -42,7 +42,7 @@ func TestParseStatus(t *testing.T) {
 	}
 }
 
-// ParseCluster adds the peer half (B.54): can anyone else take the workload?
+// ParseCluster adds the peer half: can anyone else take the workload?
 // The fixtures carry all three answers — a real successor, a diskless witness that
 // only looks like one, and a partitioned peer that reports no devices at all.
 func TestParseCluster(t *testing.T) {
@@ -203,14 +203,14 @@ func TestPeerCounts(t *testing.T) {
 	}
 }
 
-// This node's OWN disk, read from the same sample as everyone else's ([B.68]). The gap it closes
+// This node's OWN disk, read from the same sample as everyone else's. The gap it closes
 // is not cosmetic: without these fields a node could say whether a PEER was a viable failover
 // target but not whether IT was — so a Secondary's OS-upgrade gate had nothing node-local to ask
 // and probed the VIP, which its peer answers.
 //
 // The witness row is the one that makes the fold matter. A diskless node reports disk-state
 // "Diskless", so a `!= "UpToDate"` test alone would call it not-UpToDate AND leave Diskful true —
-// and `diskful ∧ quorate ⇒ UpToDate` would then fail every witness upgrade, undoing [B.63].
+// and `diskful ∧ quorate ⇒ UpToDate` would then fail every witness upgrade, undoing.
 func TestParseClusterReadsThisNodesOwnDisk(t *testing.T) {
 	for _, tc := range []struct {
 		fixture           string

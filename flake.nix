@@ -35,7 +35,7 @@
         pkgs = pkgsX;
         overlay = self.overlays.default;
       };
-      # V3.7b: the cloud-coupled tests + the cloud operator apps, layered in ONLY when the
+      # the cloud-coupled tests + the cloud operator apps, layered in ONLY when the
       # private half is present. The public tree (extracted per V3.7a) simply does not carry
       # `outputs-private.nix`, so `.#store`, `.#witness-*` and `nix run .#regen-schema` cease
       # to exist rather than break — the whole point of the delete-and-build assertion.
@@ -57,7 +57,7 @@
       mkTag = name: group:
         pkgsX.linkFarm "briard-tests-${name}"
           (lib.mapAttrsToList (n: p: { name = n; path = p; }) group);
-      # V3.7b: the lab rig's flake outputs (fleet module + containers, the demo/soak guest
+      # the lab rig's flake outputs (fleet module + containers, the demo/soak guest
       # disks, the self-hosted runner), layered in ONLY when `lab/` is present. `lab/` runs on
       # our L0 box and never in a user's home, so OSS §1's property line puts the whole of it
       # private; the public tree then has no `nixosModules` / `fleetContainers` / `fleet-demo*`
@@ -74,19 +74,19 @@
       labTopLevel = removeAttrs labOutputs [ "nixosConfigurations" "artifacts" ];
     in
     # One `.#<tag>` aggregate per test group, generated from the merged tags so a group that
-    # arrives or departs with the private half (`.#store`, V3.7b) needs no edit below. Spliced
+    # arrives or departs with the private half (`.#store`) needs no edit below. Spliced
     # first, so anything named explicitly in the main attrset would win — nothing does.
     lib.mapAttrs mkTag testTags //
     labTopLevel //
     {
-      # In-repo packages not in nixpkgs (DESIGN §8.2), surfaced as an overlay so
+      # In-repo packages not in nixpkgs, surfaced as an overlay so
       # the unit image can reference them as pkgs.<name>.
       overlays.default = final: prev: {
         # nixpkgs builds drbd-utils but installs none of its systemd units
         # (systemd isn't a real build input, so configure can't detect the unit
         # dir). Enable them so drbd-reactor's promoter drives the *stock*
-        # drbd-promote@ / drbd-services@ + bring-up (drbd@.target) units (DESIGN
-        # §2). The units bake an absolute /lib/drbd/scripts shim path (so does
+        # drbd-promote@ / drbd-services@ + bring-up (drbd@.target) units
+        #. The units bake an absolute /lib/drbd/scripts shim path (so does
         # drbd-reactor), which the unit image provides via a tmpfiles symlink.
         drbd = prev.drbd.overrideAttrs (old: {
           configureFlags = (old.configureFlags or [ ]) ++ [ "--with-initscripttype=systemd" ];
@@ -98,7 +98,7 @@
         drbd-reactor = final.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = final.callPackage ./nixosTest/dummy-service/package.nix { };
         reverse-proxy = final.callPackage ./reverse-proxy/package.nix { }; # V1.6a/V3.15 front door at the VIP
-        # HA as a digest-pinned upstream OCI image — the real payload (M1.1).
+        # HA as a digest-pinned upstream OCI image — the real payload.
         home-assistant-image = final.callPackage ./guest-image/pkgs/home-assistant-image { };
         # V3.2a — the upgrade-pair fixture: {from = 2025.11.0 (schema 51); to =
         # 2025.12.0 (schema 53)}, straddling the recorder v52 `unit_class` migration.
@@ -120,9 +120,9 @@
         postgresql = pkgs.postgresql;
       });
 
-      # The guest VM image (S0.5): NixOS + DRBD 9 + drbd-reactor + payload slot.
-      # `guest` runs the default (dummy) payload; `guest-ha` selects HA (M1.1). The lab's
-      # `fleet-demo*` / `runner-host` hosts join these when `lab/` is present (V3.7b).
+      # The guest VM image: NixOS + DRBD 9 + drbd-reactor + payload slot.
+      # `guest` runs the default (dummy) payload; `guest-ha` selects HA. The lab's
+      # `fleet-demo*` / `runner-host` hosts join these when `lab/` is present.
       nixosConfigurations = {
         guest = nixpkgs.lib.nixosSystem {
           system = "x86_64-linux";
@@ -143,12 +143,12 @@
       # Hermetic nixosTest mechanism tests (nixosTest/outputs.nix), exposed as tags you
       # build on demand:
       #   nix build .#drbd | .#upgrade | .#ha | .#integration   (a slice)
-      #   nix build .#all                                        (every test — the nightly, B.16)
+      #   nix build .#all                                        (every test — the nightly)
       #   nix build .#tests.<name> -L                            (one test, e.g. drbd-fence)
       # `nix flake check` stays light: it evaluates the flake + builds the config
       # closures, but boots no VM tests — use a tag for that. These are Tier-1 hermetic
       # tests, NOT the lab/ soak fleet (cmd/soak, never `nix build`). DESIGN §9.2.
-      # The per-tag aggregates themselves are generated above the attrset (V3.7b); `.#store`
+      # The per-tag aggregates themselves are generated above the attrset; `.#store`
       # is there only when the private half is.
       all = mkTag "all" allTests;
       # Flat `.#tests.<name>` includes debug harnesses (reactor-pause-deadlock); `.#all`
@@ -157,7 +157,7 @@
 
       # The cloud operator apps (`nix run .#regen-schema` / `.#backup-store` / `.#migrate-store`
       # / `.#provision-tenant`) — all four drive cloud/store, so they arrive with the private
-      # half and are absent from the public tree (V3.7b). x86_64-linux only, like the tests.
+      # half and are absent from the public tree. x86_64-linux only, like the tests.
       apps.x86_64-linux = private.apps;
       # The product build artifacts, plus the V1.2 demo guest disks when `lab/` is present
       # (they exist only to feed the fleet + lab/scripts demos).

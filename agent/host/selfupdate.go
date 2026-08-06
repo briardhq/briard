@@ -10,7 +10,7 @@ import (
 	"briard.io/shared/api"
 )
 
-// hostSelfUpdater is the production selfUpdater (V3.4c): it fetches + verifies + arms a signed
+// hostSelfUpdater is the production selfUpdater: it fetches + verifies + arms a signed
 // agent binary via the selfupdate package, and restarts the systemd unit -- DETACHED -- to trial
 // the staged binary through the V3.4b Type=notify pivot. Constructed only when a release keyring
 // is provisioned; otherwise self-update is off and an agent-update directive refuses.

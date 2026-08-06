@@ -98,7 +98,7 @@ pkgs.testers.runNixOSTest {
             # qemu. So the driver waits, reports, and falls back to the power cut -- and it is
             # that quiet wait that stabilises this sequence. Both mechanisms are unit-tested
             # and hand-verified live; restoring the end-to-end assertion needs a non-nested
-            # rig (B.51).
+            # rig.
             host.wait_until_fails(f"systemctl is-active --quiet {unit}", timeout=180)
         finally:
             # Always dump the guest console -- grub speaks on ttyS0 too, so a launch that

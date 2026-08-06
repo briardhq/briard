@@ -78,7 +78,7 @@ pkgs.testers.runNixOSTest {
     host.succeed("qemu-img create -f qcow2 -b ${guestDisk}/nixos.qcow2 -F qcow2 /tmp/guest.qcow2")
     host.succeed("truncate -s 512M /tmp/data.img")
 
-    # Boot + bring up (M5.3b), then drive the staging run (STAGE_SYSTEM set).
+    # Boot + bring up, then drive the staging run (STAGE_SYSTEM set).
     host.succeed(
         "systemd-run --unit=briard-driver --collect "
         "--setenv=QEMU=${pkgs.qemu}/bin/qemu-system-x86_64 --setenv=ACCEL=kvm:tcg "
@@ -103,7 +103,7 @@ pkgs.testers.runNixOSTest {
     # only: journalctl prefixes every line with a timestamp/unit, so '^STAGED$' would never
     # match, and an unanchored 'STAGED' would be satisfied by STAGED_SYSTEM.
     host.wait_until_succeeds("journalctl -u briard-driver | grep -qE 'STAGED$'", timeout=900)
-    # V3.17c1: the activation method was decided from a REAL toplevel's boot components,
+    # the activation method was decided from a REAL toplevel's boot components,
     # before activating. A userland-only delta must read as `switch`; `reboot` here would
     # mean every routine update costs a boot.
     host.wait_until_succeeds("journalctl -u briard-driver | grep -q 'ACTIVATION method=switch'", timeout=900)

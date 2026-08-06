@@ -75,7 +75,7 @@ let
       patchelf --set-rpath '$ORIGIN' "$l" 2>/dev/null || true
     done
 
-    # Firmware/BIOS blobs (V3.6a, assertion b): --version needs none of these, but BOOTING a
+    # Firmware/BIOS blobs: --version needs none of these, but BOOTING a
     # disk does -- qemu's compiled-in datadir is a /nix/store path absent on a stock host, so
     # SeaBIOS/vgabios/option-ROMs must travel in the bundle and the launcher points `-L` here
     # (QEMU_DATADIR -> platform.qemuArgs). baseQemu's share/qemu is ~300 MB (every arch's

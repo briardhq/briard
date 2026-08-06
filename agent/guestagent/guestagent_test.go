@@ -114,7 +114,7 @@ func TestProvisionAttachesWhenMetadataExists(t *testing.T) {
 	}
 }
 
-// Adjust (runtime mesh growth, V3.6b) rewrites the .res with the new peer set and runs
+// Adjust (runtime mesh growth) rewrites the .res with the new peer set and runs
 // `drbdadm adjust` -- and CRUCIALLY never create-md's: the serving primary's disk is never
 // touched when a second anchor joins, so its UpToDate replica can't be wiped or re-seeded.
 func TestAdjustRewritesConfigAndAdjustsNeverCreatesMD(t *testing.T) {
@@ -140,7 +140,7 @@ func TestAdjustRewritesConfigAndAdjustsNeverCreatesMD(t *testing.T) {
 
 // A single node has no DRBD address yet (it replicates over loopback) -- ConfigureNet with an
 // empty dev/CIDR must skip addressing entirely and ONLY record the VIP device (the unified layout:
-// eth1 is the idle DRBD NIC, the VIP lives on eth2, V3.6c). Failable: any `ip` call would be wrong.
+// eth1 is the idle DRBD NIC, the VIP lives on eth2). Failable: any `ip` call would be wrong.
 func TestConfigureNetVIPOnlySkipsAddressing(t *testing.T) {
 	f := &fakeExec{}
 	g := dial(t, f)
@@ -291,7 +291,7 @@ func TestPayloadHealth(t *testing.T) {
 }
 
 // Handshake negotiates the protocol: version + the advertised capability set, which the
-// host checks with Supports (B.8).
+// host checks with Supports.
 func TestHandshake(t *testing.T) {
 	g := dial(t, &fakeExec{})
 	h, err := g.Handshake(context.Background())
@@ -314,7 +314,7 @@ func TestHandshake(t *testing.T) {
 
 // On a reconnect the still-open virtio-serial stream can carry a stale in-flight reply
 // from the *dropped* session ahead of the handshake reply (QEMU keeps the guest port open
-// across a host re-dial, B.23). Handshake must resync past such stale frames, not fail on
+// across a host re-dial). Handshake must resync past such stale frames, not fail on
 // the id mismatch -- otherwise a reconnect never recovers (the observed agent-bringup
 // freeze/thaw failure).
 func TestHandshakeResyncsPastStaleFrame(t *testing.T) {
@@ -350,7 +350,7 @@ func TestSupportsBeforeHandshakeIsOptimistic(t *testing.T) {
 }
 
 // The version gate refuses a guest newer than the host knows or older than it supports --
-// a safe deferral rather than driving a skewed guest (B.8).
+// a safe deferral rather than driving a skewed guest.
 func TestCompatibleGuest(t *testing.T) {
 	if !compatibleGuest(api.GuestProtocol) {
 		t.Error("the current protocol must be compatible")
@@ -363,7 +363,7 @@ func TestCompatibleGuest(t *testing.T) {
 	}
 }
 
-// The pin is ref-agnostic (§7.7): an immutable content digest works exactly like a
+// The pin is ref-agnostic: an immutable content digest works exactly like a
 // name:tag -- the verb passes it through to podman verbatim, so the registry-pull future
 // (pin by @sha256:digest) drops in with no agent change. v0's warm-standby uses local
 // image IDs; both are content-addressed identities.
@@ -543,7 +543,7 @@ func TestBringUpDataNode(t *testing.T) {
 // A revived data node (metadata already on disk): create-md refuses (no --force, so no wipe),
 // so bring-up ATTACHES -- and, even though it's the seed, runs NO new-current-uuid (which would
 // split-brain against the peer that kept serving) -- then resyncs from peers. This is what
-// makes a node survive a reboot without wiping/re-seeding its replica (B.22b).
+// makes a node survive a reboot without wiping/re-seeding its replica.
 func TestBringUpRestartAttachesWithoutWipe(t *testing.T) {
 	f := &fakeExec{runFn: existingMetadata} // create-md refuses -> metadata present
 	g := dial(t, f)
@@ -694,7 +694,7 @@ func TestSystemPathReadsCurrentSystem(t *testing.T) {
 	}
 }
 
-// V3.17b: os.stage realises the closure into the store. In production it passes no
+// os.stage realises the closure into the store. In production it passes no
 // substituter options at all -- the guest uses the caches baked into its image
 // (cache.nixos.org + cache.briard.io), so an --option here would mean the host had
 // silently taken over a decision that belongs to the image.
@@ -747,7 +747,7 @@ func TestStageRefusesEmptyClosure(t *testing.T) {
 	}
 }
 
-// V3.17c2: os.stageboot makes a closure BOOTABLE without making it the default. The exact
+// os.stageboot makes a closure BOOTABLE without making it the default. The exact
 // commands are the assertion, because two of them are easy to write in a way that looks
 // identical and is wrong: the profile must be `staging` (not the system profile, which
 // would hand over the default), and switch-to-configuration must be run from
@@ -772,7 +772,7 @@ func TestStageBootArmsStagingWithoutMovingTheDefault(t *testing.T) {
 	}
 }
 
-// V3.17c2: os.poweroff must return BEFORE the machine goes down, or the reply races the
+// os.poweroff must return BEFORE the machine goes down, or the reply races the
 // shutdown and the host sees a dead channel -- indistinguishable from a guest that crashed,
 // which is the one thing a clean-shutdown path must never look like. --no-block is what
 // buys that, so it is asserted rather than assumed.
@@ -788,7 +788,7 @@ func TestPowerOffDoesNotBlockOnTheShutdown(t *testing.T) {
 	}
 }
 
-// Arming never fetches (§7.7): a closure that is not already in the store is refused
+// Arming never fetches: a closure that is not already in the store is refused
 // before the bootloader is touched, so a half-armed grub cannot outlive the mistake.
 func TestStageBootRefusesUnstagedClosure(t *testing.T) {
 	f := &fakeExec{runFn: func(name string, _ []string) ([]byte, error) {
@@ -806,7 +806,7 @@ func TestStageBootRefusesUnstagedClosure(t *testing.T) {
 	}
 }
 
-// V3.17c1: os.components resolves the four boot-critical symlinks and reads kernel-params
+// os.components resolves the four boot-critical symlinks and reads kernel-params
 // as a FILE. An empty closure means the BOOTED generation — not /run/current-system, which
 // a switch-only update moves out from under the running kernel.
 func TestComponentsReadsBootedByDefault(t *testing.T) {
@@ -889,7 +889,7 @@ func TestSwitchStopsOnProfileError(t *testing.T) {
 }
 
 // An unstaged closure is refused before anything is touched, and this guard is load-bearing
-// rather than defensive: with substituters configured (V3.17a) `nix-env --set` would happily
+// rather than defensive: with substituters configured `nix-env --set` would happily
 // SUBSTITUTE a missing closure, so a switch on the failover path could go to the network --
 // breaking §7.7's "converge is select, never build" exactly where it cannot afford to wait.
 // (It moved here from os.pin when B.53 removed the code pin; the rule always belonged to
@@ -920,7 +920,7 @@ func TestReactorPauseResumeCommands(t *testing.T) {
 	if err := g.ReactorResume(context.Background(), "briard"); err != nil {
 		t.Fatal(err)
 	}
-	// No V2.0b maintenance marker any more (V2.0c): briard-converge is a switch-free gate,
+	// No V2.0b maintenance marker any more: briard-converge is a switch-free gate,
 	// so there is nothing autonomous to hold off during a managed op. Pause defuses the B.28
 	// promote-vs-stop deadlock (rm the Before= override + daemon-reload) THEN stops the daemon
 	// (services + Primary stay up); resume restarts it (re-adopts, no demote, rewrites the override).
@@ -1046,7 +1046,7 @@ func TestBackupSaveRestore(t *testing.T) {
 	}
 }
 
-// B.55: bring-up must put a runtime-installed service's units back BEFORE it starts the
+// bring-up must put a runtime-installed service's units back BEFORE it starts the
 // promoter. The units live on the guest's tmpfs, so a reboot erases them while the host's
 // manifest cache survives — and drbd-reactor, started at the end of BringUp, would otherwise
 // promote into a chain naming units that do not exist.
@@ -1120,7 +1120,7 @@ func TestBringUpRendersNothingWithNoInstalledService(t *testing.T) {
 	}
 }
 
-// V3.17d: os.gc must delete old profile GENERATIONS, not merely collect. Each
+// os.gc must delete old profile GENERATIONS, not merely collect. Each
 // system-N-link is itself a gcroot pinning a whole closure, so a bare nix-collect-garbage
 // frees nothing however many have accumulated -- -d is what does the work, and asserting
 // the exact argv is what keeps that from being silently dropped.

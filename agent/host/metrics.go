@@ -9,10 +9,10 @@ import (
 )
 
 // dashboardMetrics is the closed allowlist of resource fields that leave a node as cloud
-// aggregates (V2.1f): product-health signals fit for a cloud dashboard -- disk capacity used
+// aggregates: product-health signals fit for a cloud dashboard -- disk capacity used
 // and system load -- not the soak's internal leak instruments (agent/payload RSS+FDs,
 // log/store sizes, guest kernel errors, restart counts), which stay home on shared/telemetry
-// (V2.1h). Expanding this set is a deliberate, visible act (§5 privacy-as-schema) -- and a
+// . Expanding this set is a deliberate, visible act -- and a
 // cheap one: the cloud rollup is long-format (metric name as data), so a new metric is new
 // rows, not a schema change. A zero value means "unread this cycle" (the telemetry
 // convention) and is skipped, so a transient read miss never poisons a bucket's min with a
@@ -48,7 +48,7 @@ func (b *metricBucket) add(v float64) {
 }
 
 // metricsAggregator rolls a node's per-cycle resource samples into per-window min/max/avg
-// aggregates (V2.1f -- the window is one hour in production; a short window in the soak/tests
+// aggregates (the window is one hour in production; a short window in the soak/tests
 // exercises rollover quickly). It is an online accumulator: it never stores raw samples, only
 // the running aggregate per (bucket, metric). The current bucket is re-uploaded each cycle so
 // a dashboard sees the in-flight hour live; a just-completed bucket rides along until an

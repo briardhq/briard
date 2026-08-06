@@ -1,4 +1,4 @@
-# V1.2 — cluster rolling-update safety (DESIGN §7.7). The acute hazard is a *successful*
+# V1.2 — cluster rolling-update safety. The acute hazard is a *successful*
 # single-node upgrade: the primary now runs new code and writes new-format data, but the
 # peers are code-stale — so a later failover onto an old-code peer breaks. This proves
 # the fix end-to-end on the cluster: a real in-place primary upgrade to v1 AND a
