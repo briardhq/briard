@@ -29,9 +29,27 @@
 # default and could outrank the CDN, which is precisely the 1.45 GB per guest the
 # split exists to avoid.
 #
+# ALWAYS RUN `verify` AFTER `publish`, and expect a skip rather than be surprised
+# by one. `nix copy` decides what to upload by asking whether the destination
+# already has each path, and caches that answer locally for
+# narinfo-cache-positive-ttl — THIRTY DAYS by default. So anything deleted from the
+# bucket by hand stays "present" to the local cache long after it is gone, and the
+# next publish silently skips it. Observed 2026-08-06: the first real publish
+# omitted 4 paths (glibc, xgcc-libgcc, libidn2, libunistring) because an end-to-end
+# probe five days earlier had uploaded and then deleted exactly those. `verify`
+# caught it; nothing else would have, and the result would have been a cache that
+# works only while cache.nixos.org is up — precisely the property this design buys.
+# NOTE `--option narinfo-cache-positive-ttl 0` does NOT help: it is a restricted
+# setting and is silently ignored for non-trusted users. What clears a stale entry
+# is a lookup that 404s, which is what `verify` does — so recovery is
+# verify → publish → verify.
+#
 # The signing key is a trust root DISTINCT from the V3.4c release keyring: nix's
 # own per-path narinfo signatures, not a detached signature over a manifest.
 # Signing is a deliberate act with an offline key, never CI's (V3.7f custody).
+# ⚠️ `keygen`'s default private-key path is ./cache-priv-key.pem — i.e. THIS repo,
+# which is published publicly. It is gitignored as a backstop, but pass
+# CACHE_SIGN_KEY and keep the key outside the tree. [B.74]
 #
 # Subcommands:
 #   keygen     [KEYNAME]     generate the signing keypair (KEYNAME default cache.briard.io-1)
