@@ -12,8 +12,8 @@
 # is no host agent in this hermetic test to resolve it, which is exactly the safe deferral.
 # (The converge-and-serve half is `converge-payload`.)
 #
-# The identity it exercises is the PAYLOAD IMAGE. It used to be the whole-OS closure, and
-# A system closure is a property of the NODE, not of the data, so refusing
+# The identity it exercises is the PAYLOAD IMAGE, never the whole-OS closure. A system closure
+# is a property of the NODE, not of the data, so refusing
 # to serve over one deferred a node for no data-safety reason — and did it at promotion, i.e.
 # during a failover. What the data genuinely pins is per-service, and the payload image is it:
 # the payload is what writes the data, so a promoting node that does not hold the pinned image

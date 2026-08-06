@@ -3,11 +3,10 @@
 # its own transient systemd service (briard-guest.service), a sibling cgroup of
 # briard-agent.service, so `systemctl restart briard-agent` kills only the agent's
 # cgroup and leaves qemu serving; the restarted agent RE-ADOPTS it over the persisted
-# control socket instead of booting a second VM. Historically qemu was a child of the
-# agent (exec.CommandContext), so a restart killed the whole cgroup → guest reboot →
-# DRBD demote → VIP move. This test proves the new behavior: across the restart the
-# same qemu process keeps running, DRBD stays Primary, and the VIP is served with ZERO
-# interruption.
+# control socket instead of booting a second VM. Were qemu a child of the agent, a restart
+# would kill the whole cgroup → guest reboot → DRBD demote → VIP move. This test proves it is
+# not: across the restart the same qemu process keeps running, DRBD stays Primary, and the VIP
+# is served with ZERO interruption.
 #
 # Heavy (nested VM), so it rides the `integration` tag. Run:
 #   nix build .#tests.agent-readopt -L

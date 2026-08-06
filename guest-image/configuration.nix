@@ -19,9 +19,8 @@ let
   # container from the pinned image, no OS switch; content-addressed, so node-independent.
   # Empty/absent => no pin (the older path is unchanged).
   #
-  # There used to be a second form here, codeIdFile (.code-system), naming a whole *system*
-  # closure. A system closure is a property of the NODE, and this file is
-  # per service volume — so the multi-service shape (N volumes, one running OS) would have
+  # There is deliberately no second form naming a whole *system* closure: that is a property of
+  # the NODE, while this file is per service volume — so the multi-service shape (N volumes, one running OS) would have
   # meant N assertions about a single system. What the data actually demands is per-service
   # and lives beside this: the payload image, and the service manifest.
   #

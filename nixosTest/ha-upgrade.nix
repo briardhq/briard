@@ -23,7 +23,7 @@
 # drbd-services@r0.target and unmounts the data volume, whereas the product pauses the
 # guest agent's live promoter. That bracket + the health-gated auto-rollback are Manager
 # orchestration — unit-tested (agent/guest/guest_test.go) and proven end-to-end on the
-# dummy under nested KVM until that test was retired (the maintenance-contract test still covers the bracket); the guest
+# dummy under nested KVM; the maintenance-contract test covers the bracket. The guest
 # agent is virtio-serial-only, so running the Manager in-node here isn't possible without
 # a product change. What is NEW and untested until now — a real recorder schema migration
 # surviving the upgrade with its data intact — is exactly what this proves. The

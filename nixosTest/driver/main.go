@@ -154,12 +154,9 @@ func main() {
 	cancel()
 	fmt.Println("CONVERGED") // the testScript waits for this marker
 
-	// BROKEN_SYSTEM used to drive a managed upgrade here and expect the health-gate to trip
-	// It was retired: the OS upgrade sequence it
-	// Called -- guest.Manager.Upgrade -- no longer exists, because an OS upgrade rolls back to
-	// a snapshot of the OS disk and only the HOST can take or restore one. This driver launches
-	// its guest but is not the host agent, so the sequence is no longer its to drive, and the
-	// broken-generation proof is rebuilt on the new shape by the lab rollback demo.
+	// This driver does NOT drive OS upgrades. An OS upgrade rolls back to a snapshot of the OS
+	// disk, and only the HOST can take or restore one; this launches a guest but is not the host
+	// agent. The broken-generation proof lives in the lab rollback demo instead.
 	//
 	// if handed a target the guest does NOT hold, pull it in over a binary cache
 	// and switch to it -- the delivery half always assumed and never had.

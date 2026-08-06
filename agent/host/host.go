@@ -260,13 +260,10 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		// wondering why the new line never appeared.
 		Logf: logf,
 	}
-	// EVERY node with a guest gets this, not only one running a service. The condition
-	// here used to be `cfg.Service.Name != ""`, which contradicted the comment directly above it
-	// and left `up == nil` on a zero-service node — so applyDirective refused every OS upgrade
-	// with "no target/upgrader on this node". That is the same defect fixed one layer up:
-	// it corrected the GUARD that read the service spec, but the upgrader's CONSTRUCTION was
-	// gated on the service too, so the shipped state made normal — and the free tier
-	// is about to publish — still could not take an OS update. A system closure is a
+	// EVERY node with a guest gets this, not only one running a service. Gating construction on
+	// `cfg.Service.Name != ""` would leave `up == nil` on a zero-service node, and applyDirective
+	// would then refuse every OS upgrade with "no target/upgrader on this node" — i.e. the shipped
+	// state, and the whole free tier, could not take an OS update. A system closure is a
 	// property of the NODE; what happens to run on top of it cannot decide whether the node can
 	// be updated. Payload directives stay correctly refused: their own guard still reads spec.Name.
 	mgr := newOSUpgrade(cfg, g, client, guestCfg, logf)

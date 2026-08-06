@@ -41,20 +41,12 @@ import (
 // The one thing that still reads service state is the health-gate, which is correct and is the
 // line: reading a service to decide whether to revert the OS is not touching it.
 //
-// This used to carry a hard ordering constraint -- the whole-OS pin had to be written before
-// the reboot, because the fresh boot's briard-converge refused to let the payload serve while
-// the running closure disagreed with it, so pinning afterwards deadlocked the guest against
-// its own gate. There is no such pin: a system closure is a property of the node, not of the
-// data. The constraint went with it, and so did the rollback leg's matching re-pin. Recorded
-// because the disappearance is the interesting part -- the sequence below is shorter than the
-// one that was designed, and shorter for a reason worth keeping in view.
-//
-// WHAT THE ROLLBACK POINT COVERS. The qcow2 snapshot, and deliberately no btrfs data snapshot
-// The principle: an OS upgrade cannot change payload code -- the payload's identity
-// is a runtime pin on the replicated volume, re-pointed only by UpgradePayload -- so there is
-// no data migration to undo, and reverting the subvolume would delete real user data written
-// during the gate window. What an OS upgrade *can* disturb (/var/lib/nixos, /var/lib/containers,
-// systemd state) is all on the qcow2, which is exactly what the snapshot holds.
+// WHAT THE ROLLBACK POINT COVERS: the qcow2 snapshot, and deliberately no btrfs data snapshot.
+// An OS upgrade cannot change payload code -- the payload's identity is a runtime pin on the
+// replicated volume, re-pointed only by UpgradePayload -- so there is no data migration to
+// undo, and reverting the subvolume would delete real user data written during the gate
+// window. What an OS upgrade *can* disturb (/var/lib/nixos, /var/lib/containers, systemd
+// state) all lives on the qcow2, which is exactly what the snapshot holds.
 
 // shutdownGrace bounds each clean-stop attempt. A guest that has not powered off in this long
 // is not going to: systemd's own shutdown jobs time out at 90 s, so anything past it is a
@@ -66,17 +58,15 @@ const shutdownGrace = 90 * time.Second
 // failover is not a decision a node makes about itself, so the node-local path declines and
 // leaves everything exactly as it found it.
 //
-// The reboot path must not run here regardless: the health-gate
-// then asked a Primary-shaped question -- PayloadActive && probe -- of a node that comes back
-// Secondary, because a peer legitimately took over while it was down. On a Secondary the payload
-// never runs (drbd-reactor promotes exactly one node), so the gate could not pass and EVERY HA
-// reboot upgrade false-rolled-back. The first fix considered was to demote deliberately before
-// going down; that is the right operation but the wrong owner. Demote-then-reboot is a handover,
-// a handover has to be scheduled against the other nodes (both anchors must not go at once), and
-// only the cloud sees the flock.
+// Refusing is not conservatism, it is the only correct answer. Reboot here and a peer takes
+// over while the node is down, so it returns Secondary -- where the payload never runs, since
+// drbd-reactor promotes exactly one node. The health-gate asks a Primary-shaped question
+// (PayloadActive && probe), which a Secondary can never satisfy, so every such upgrade would
+// false-roll-back. Demoting deliberately first is the right operation but the wrong owner:
+// that is a handover, it must be scheduled so both anchors do not go at once, and only the
+// cloud sees the whole flock.
 //
-// So the node's job is to recognise the case and refuse it, which is also why the refusal is a
-// clean no-op rather than a partial attempt: nothing has moved when it returns.
+// Hence a clean no-op rather than a partial attempt: nothing has moved when this returns.
 var ErrHandoverRequired = errors.New("reboot needs a handover: a peer can take over, so this is a failover to schedule, not a local update")
 
 // osUpgrade is the host's binding to the guest, and the upgrade surface the directive path
@@ -122,18 +112,17 @@ func (u *osUpgrade) channel() *guestagent.Client { return u.client }
 // composes them, exactly as RebootUpgrade does below, and reports the same pair: rolledBack
 // says where the NODE ended up, err says what went wrong.
 //
-// It takes no ServiceSpec, and that absence is the point. This path has nothing to
-// say to a workload: it does not stop one, start one, snapshot its data or restore it. The
-// gate it waits on is the OS one (AwaitOSReady,) — it asks this node about the job it
-// currently holds, so a service that is down for its own reasons no longer reverts an OS
-// upgrade that was fine, and a Secondary is no longer judged by a front door its peer answers.
+// It takes no ServiceSpec, and that absence is the point. This path has nothing to say to a
+// workload: it does not stop one, start one, snapshot its data or restore it. It waits on the
+// OS gate (AwaitOSReady), which asks this node about the job it currently holds — so a service
+// down for its own reasons cannot revert a healthy OS upgrade, and a Secondary is not judged
+// by a front door its peer answers.
 //
-// ONE THING IT COSTS, stated because it is a real change: the rollback leg goes through the
-// disk, so a switch-only upgrade that trips its gate now stops and relaunches the guest, where
-// the old code switched back in band. That is (c2)'s decision, not an accident -- the snapshot
+// WHAT IT COSTS: the rollback leg goes through the disk, so a switch that trips its gate stops
+// and relaunches the guest rather than switching back in band. Deliberate — the snapshot
 // covers state a generation rollback cannot reach (/var/lib/nixos, /var/lib/containers,
 // systemd state), and one rollback path for both methods is one path to test and to trust.
-// Rollbacks are the rare leg; the common one is a switch that works and never stops anything.
+// Rollbacks are the rare leg; the common one is a switch that works and stops nothing.
 func (u *osUpgrade) Upgrade(ctx context.Context, target string) (rolledBack bool, err error) {
 	mgr := u.Manager
 	qspec := u.cfg.guestSpec()
@@ -263,9 +252,9 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 	// and it is the step most likely to fail, so failing it while the node is still serving
 	// costs nothing but a resume.
 	//
-	// Nothing else is asked of the guest before it goes down. This used to stop the payload
-	// here, which was both a service mutation the OS has no business making and
-	// redundant: the machine is about to shut down, and systemd stops its units in order.
+	// Nothing else is asked of the guest before it goes down. Stopping the payload here would be
+	// both a service mutation the OS has no business making and redundant -- the machine is about
+	// to shut down, and systemd stops its units in order.
 	if e := mgr.StageBoot(ctx, target); e != nil {
 		return false, errors.Join(fmt.Errorf("stage boot %s: %w", target, e), u.resume(ctx))
 	}
@@ -394,21 +383,18 @@ func (u *osUpgrade) resume(ctx context.Context) error {
 // rollback point exists is exactly what the fixed snapshot tag was for (snapshot.go): the same
 // question an agent that died mid-upgrade would have to ask.
 //
-// STOPPING IS CLEAN FIRST, FORCED AS THE FALLBACK. It used to be forced outright, on
-// the reasoning that "the disk is about to be reverted wholesale, so nothing the running system
-// might still write is worth waiting for". That is true of the OS DISK and still is -- but it
-// was never an argument about the DATA disk, which the restore does not touch and which is
-// where DRBD keeps its metadata. A clean stop is what lets DRBD record MDF_HAVE_QUORUM +
-// prev_members on the way down, and that record is the difference between a node that comes
-// back quorate and one that does not (: a clean reboot of the survivor restores quorum,
-// a crash strands it). Forcing here made every rollback the stranding case by choice, in
-// exactly the degraded topology steers the reboot method into.
+// STOPPING IS CLEAN FIRST, FORCED AS THE FALLBACK, and the reason is the DATA disk rather
+// than the OS one. Reverting the OS disk wholesale would justify forcing -- nothing it might
+// still write matters. But the restore never touches the data disk, and that is where DRBD
+// keeps its metadata: a clean stop is what lets DRBD record MDF_HAVE_QUORUM + prev_members on
+// the way down, which is the difference between a node that comes back quorate and one that
+// is stranded. Forcing would make every rollback the stranded case by choice, in exactly the
+// degraded topology a reboot upgrade creates.
 //
-// The fallback is not a formality. This leg is rare -- a switch has little reason to break the
-// node -- and rarity is precisely why the conditions cannot be assumed: the guest arriving here
-// has just failed a health gate, so it may well be the guest that will not answer os.poweroff
-// or an ACPI button either. When both routes decline, force. A node that may come back
-// non-quorate beats a rollback that hangs on a guest that is never going down.
+// The fallback is not a formality. A guest arriving here has just failed a health gate, so it
+// may well be one that answers neither os.poweroff nor an ACPI button. When both routes
+// decline, force: a node that may come back non-quorate beats a rollback that hangs forever
+// on a guest that is never going down.
 //
 // It says nothing to the workload on the way back, and does not need to. The restored disk
 // boots the generation it came from, and that boot raises the payload the way every boot does

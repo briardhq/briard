@@ -30,12 +30,9 @@
 # thing that can distinguish them is which menu entry grub chose. No binary cache is involved —
 # delivery is os-stage's proof, not this one.
 #
-# It needs no payload. This used to ride the
-# fixture disk purely because that was the one image already baking a `.v1System`, which quietly
-# made a boot-selector proof depend on a workload; `BOOT_SELECT=1` returns before bring-up ever
-# runs and the guest is given no NICs at all, so the payload was never once observed here. Its
-# own disk variant costs the nightly nothing (this rides `debug`), and it is what freed the
-# fixture disk to be deleted.
+# It needs no payload: `BOOT_SELECT=1` returns before bring-up ever runs and the guest is given
+# no NICs at all, so a payload would never be observed. Its own disk variant costs the nightly
+# nothing, since this rides `debug`.
 #
 # Heavy (nested VM), so it rides the `integration` tag; `nix flake check` skips it. Run:
 #   nix build .#tests.boot-select -L

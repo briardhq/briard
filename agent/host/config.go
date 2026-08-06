@@ -137,8 +137,8 @@ func ConfigFromEnv() Config {
 		MetricsWindow:   durEnv("METRICS_WINDOW", time.Hour),                        // cloud aggregate rollup bucket; soak shortens it to exercise rollover
 		// The installed service (the upgrade target); empty on a diskless node, and empty
 		// BY DEFAULT — a node is installed before it is given anything to run, so
-		// SERVICE_IMAGE unset means "no service", where it used to mean the test fixture. That
-		// default is the whole of what makes `install.sh` ship an empty node.
+		// SERVICE_IMAGE unset means "no service". That default is the whole of what makes
+		// `install.sh` ship an empty node.
 		// Name is the guest's fixed payload unit slug (podman-briard-payload.service):
 		// configuration.nix keeps the unit name service-agnostic (the fixture or HA ride the
 		// identical slot), so guest.unitOf(Name) must resolve to that unit or an upgrade drives
