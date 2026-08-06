@@ -10,7 +10,7 @@
 # shared/backup directly (the same code the guest agent's backup.save/backup.restore
 # verbs run in the product — unit-tested in agent/guestagent). Restoring *over* a live
 # `.storage` + rebooting HA onto it needs the payload stopped, which in a lib.nix rig
-# makes the promoter demote+unmount (the §7.4 maintenance-bracket hazard, host-orchestrated
+# makes the promoter demote+unmount (the maintenance-bracket hazard, host-orchestrated
 # in the product) — so, as in ha-upgrade-rollback.nix, this restores into a clean tree and
 # asserts byte-fidelity + content, the two things that need REAL HA `.storage`.
 { pkgs, guestModule, briardBackup }:
@@ -96,7 +96,7 @@ pkgs.testers.runNixOSTest {
     node1.succeed("test -f ${restored}/configuration.yaml")
     # A specific named sacred datum survived (core.config_entries is HA's device/integration config).
     node1.succeed("cmp ${storage}/core.config_entries ${restored}/.storage/core.config_entries")
-    # The disposable recorder DB was NOT in the backup (kept the archive small, §7.4).
+    # The disposable recorder DB was NOT in the backup (kept the archive small).
     node1.fail("test -e ${restored}/home-assistant_v2.db")
 
     # HA is still serving throughout — this backed up a LIVE home.

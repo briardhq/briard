@@ -1,6 +1,6 @@
 # V1.2a (converge-and-serve, per-service OCI form) — the PRIMARY converge case
 #. The payload writes the service data, so its OCI image is the
-# data-format identity. The data carries the pinned image ref — here an IMMUTABLE
+# Data-format identity. The data carries the pinned image ref — here an IMMUTABLE
 # CONTENT DIGEST (the image id), proving the pin is by content, not a mutable tag — and a
 # promoting node re-creates the container from *that* image (pre-staged on every node —
 # so it's a local retag, never a build/pull on the failover path), or refuses.
@@ -72,7 +72,7 @@ pkgs.testers.runNixOSTest {
     print(f"primary={primary.name} serving default; survivor={survivor.name}; v1={v1id}")
 
     # Pin the data to v1 by its IMMUTABLE CONTENT DIGEST (the image id), not the mutable
-    # briard-dummy:v1 tag — the §7.7 "code identity as content" form, and proof the pin
+    # briard-dummy:v1 tag — the "code identity as content" form, and proof the pin
     # mechanism is ref-agnostic (`podman image exists`/`tag` accept a bare content id, so
     # the registry-pull future's @sha256:digest drops in unchanged). The tag form is
     # covered by rolling-update.nix + the fleet demos. The pin file replicates on the DRBD

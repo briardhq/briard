@@ -125,7 +125,7 @@ QEMU_DATADIR="$PREFIX/qemu/share/qemu"
 # Refuse-with-the-fix-named on an unbringable host, before we touch networking or boot
 # a VM -- never a half-install (assertion c, already built).
 say "checking host readiness ..."
-# NET_MODE is passed so the card appends the §5 macvtap advisories (USB-NIC promiscuous
+# NET_MODE is passed so the card appends the macvtap advisories (USB-NIC promiscuous
 # fallback, MAC port-security) when this is a macvtap install; they never change the verdict.
 NET_MODE="$NET_MODE" "$AGENT" --report-card || die "host is not ready (see the fix above); nothing was changed"
 

@@ -77,7 +77,7 @@ pkgs.testers.runNixOSTest {
     # and serves HTTPS at the VIP, proxying to the payload — https://<name> is now true.
     primary.wait_until_succeeds("curl -fsS --cacert ${testCert}/fullchain.pem https://192.168.1.100/healthz")
     print("HTTPS served at the VIP, terminated by briard-reverse-proxy -> payload")
-    # the front door also answers PLAIN http on :80 — the only door a free node has,
+    # The front door also answers PLAIN http on :80 — the only door a free node has,
     # since :443 needs a cert and a cert needs a domain. Its /healthz reports the payload's
     # own answer, which is what lets the host agent probe one stable URL either way.
     primary.succeed("curl -fsS http://192.168.1.100/healthz")

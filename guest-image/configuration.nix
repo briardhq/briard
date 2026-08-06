@@ -1,21 +1,21 @@
 # Briard VM unit image.
 #
 # The workload + DRBD 9 + drbd-reactor run *inside* this VM; the host agent runs
-# outside it (the host/payload boundary, V0 §5). drbd-reactor's promoter
+# outside it (the host/payload boundary, V0). drbd-reactor's promoter
 # drives the ordered failover unit {DRBD-primary → data mount → payload → VIP}
 # on whichever node holds the DRBD primary role. The per-resource
 # promoter rules are supplied per-deployment as a snippet in /etc/drbd-reactor.d
-# (the agent writes them in prod, V0 §6; the harness writes them in tests),
+# (the agent writes them in prod, V0; the harness writes them in tests),
 # so this image stays generic and the daemon is idle until one appears.
 { config, pkgs, lib, ... }:
 let
   btrfsRoot = "/var/lib/briard"; # the DRBD btrfs volume mount
-  snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume (§7.4)
+  snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume
   tlsDir = "${btrfsRoot}/tls"; # cert/key on the DRBD volume (replicated, survive failover — V1.6a)
   # The code identity the data was written by, stored on the replicated volume so it travels
   # with the data, and read by a promoting node before it serves: imagePinFile, the
   # *payload* OCI image ref. The payload is what writes the service data, so its image is the
-  # data-format identity — §7.7's "per-service OCI digest". Converging it is re-creating the
+  # data-format identity —'s "per-service OCI digest". Converging it is re-creating the
   # container from the pinned image, no OS switch; content-addressed, so node-independent.
   # Empty/absent => no pin (the older path is unchanged).
   #
@@ -76,7 +76,7 @@ in
     dataDir = lib.mkOption {
       type = lib.types.str;
       default = "${btrfsRoot}/payload";
-      description = "The payload's data as a btrfs subvolume under the DRBD mount (§5); snapshot/restore target (§7.4).";
+      description = "The payload's data as a btrfs subvolume under the DRBD mount; snapshot/restore target.";
     };
     mountPath = lib.mkOption {
       type = lib.types.str;
@@ -304,7 +304,7 @@ in
     # runs at boot on all nodes (not promoter-gated), is idempotent, and re-fires
     # when a new generation pins a different image (restartTriggers). The image is
     # per-node *code*, so it lives in node-local storage, never on the DRBD
-    # volume. (v0 loads it from the closure-baked tar; the §13 registry-pull model
+    # volume. (v0 loads it from the closure-baked tar; the registry-pull model
     # warms the same way — `podman pull` the digest on every node.)
     systemd.services.briard-payload-warm = lib.mkIf havePayload {
       description = "Warm the pinned payload image into local podman storage (standby readiness)";

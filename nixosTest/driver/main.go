@@ -70,7 +70,7 @@ func main() {
 		NetMode:    os.Getenv("NET_MODE"),
 		NetWrapBin: os.Getenv("NET_WRAP_BIN"),
 		SerialLog:  os.Getenv("GUEST_SERIAL"), // capture guest console for debugging (empty = discard)
-		// arm the boot selector for this launch only (SMBIOS type-11 -> grub).
+		// Arm the boot selector for this launch only (SMBIOS type-11 -> grub).
 		BootStaging: os.Getenv("BOOT_STAGING") != "",
 		QMPSock:     os.Getenv("QMP_SOCK"), // empty = no monitor, as for every other test
 	})
@@ -108,13 +108,13 @@ func main() {
 	defer conn.Close()
 	g := guestagent.NewClient(conn)
 
-	// the boot-selector harness. Deliberately BEFORE bring-up and returning early
+	// The boot-selector harness. Deliberately BEFORE bring-up and returning early
 	// -- this proves one mechanism (which generation a launch comes up on) and nothing else,
 	// so it runs with no DRBD, no payload and no upgrade orchestration anywhere near it.
 	// Each invocation is one boot; the testScript stops the unit and starts another.
 	if os.Getenv("BOOT_SELECT") != "" {
 		runBootSelect(ctx, g, os.Getenv("STAGE_BOOT"))
-		// this launch owns the guest's whole lifecycle, so it ends the guest
+		// This launch owns the guest's whole lifecycle, so it ends the guest
 		// itself -- an ACPI power-off over QMP -- instead of being killed and taking QEMU
 		// down with it. The deferred Stop is a power cut, and this sequence power-cuts a
 		// guest that has just rewritten its own bootloader, which is what made the test
@@ -156,13 +156,13 @@ func main() {
 
 	// BROKEN_SYSTEM used to drive a managed upgrade here and expect the health-gate to trip
 	//. It was retired with V3.17(c2-v): the OS upgrade sequence it
-	// called -- guest.Manager.Upgrade -- no longer exists, because an OS upgrade rolls back to
+	// Called -- guest.Manager.Upgrade -- no longer exists, because an OS upgrade rolls back to
 	// a snapshot of the OS disk and only the HOST can take or restore one. This driver launches
 	// its guest but is not the host agent, so the sequence is no longer its to drive, and the
 	// broken-generation proof is rebuilt on the new shape by V3.17(f).
 	//
 	// if handed a target the guest does NOT hold, pull it in over a binary cache
-	// and switch to it -- the delivery half §8.5 always assumed and never had.
+	// and switch to it -- the delivery half always assumed and never had.
 	if target := os.Getenv("STAGE_SYSTEM"); target != "" {
 		runStage(ctx, g, target, guestagent.StageSource{
 			URL: os.Getenv("STAGE_FROM"),
@@ -248,7 +248,7 @@ func runStage(ctx context.Context, g *guestagent.Client, target string, src gues
 	}
 	fmt.Println("STAGED")
 
-	// decide HOW to activate before activating, against a REAL toplevel. The unit
+	// Decide HOW to activate before activating, against a REAL toplevel. The unit
 	// tests cover the policy; what only a live guest can prove is that the four boot
 	// components are actually readable where we think they are (`readlink` on
 	// kernel/initrd/kernel-modules/systemd, `cat` on kernel-params) on both the booted

@@ -74,7 +74,7 @@ let
     { name = "node2"; id = 1; }
     { name = "witness"; id = 2; diskless = true; }
   ];
-  # promoter = false: the chain is written by the test from the RENDERER's output, which is the
+  # Promoter = false: the chain is written by the test from the RENDERER's output, which is the
   # point — the agent writes it in production, and a static snippet here would test nothing.
   node =
     { ... }:

@@ -1,4 +1,4 @@
-// Command dummy-service is Briard's stateful test fixture (V0 §4).
+// Command dummy-service is Briard's stateful test fixture (V0).
 //
 // It stands in for Home Assistant on the failover/upgrade path with HA's shape
 // minus its quirks: it persists state to a fixed data dir (the DRBD volume in
@@ -27,7 +27,7 @@ const (
 	listenAddr   = ":8080"
 	startupDelay = 3 * time.Second // "slow start" — enough to exercise the health-gate; kept short for test speed
 	tickInterval = 1 * time.Second
-	// poisonTicks marks a broken upgrade's write (BRIARD_BROKEN). It is far above
+	// PoisonTicks marks a broken upgrade's write (BRIARD_BROKEN). It is far above
 	// any value the good payload reaches, so if it survives a rollback the data was NOT
 	// restored from the pre-upgrade snapshot.
 	poisonTicks = 999_999_999

@@ -101,20 +101,20 @@ pkgs.testers.runNixOSTest {
 
     primary.unblock()
 
-    # reconverges-after-heal (9): the ex-primary reconnects to both peers and every disk resyncs to
+    # Reconverges-after-heal (9): the ex-primary reconnects to both peers and every disk resyncs to
     # UpToDate -- the cluster is whole again (link-up != converged: assert the DISK state, not ping).
     for m in machines:
         m.wait_until_succeeds("test $(drbdadm cstate r0 | grep -c Connected) -ge 2")
         m.wait_until_succeeds("test $(drbdadm dstate r0 | tr '/' '\\n' | grep -vc UpToDate) -eq 0")
 
-    # no-spurious-action-on-heal (11): the fenced node rejoins as SECONDARY -- no re-promote, no
+    # No-spurious-action-on-heal (11): the fenced node rejoins as SECONDARY -- no re-promote, no
     # flap; the survivor stays the sole primary across the WHOLE cluster and keeps the VIP.
     assert role(primary) == "Secondary", f"reunited ex-primary must rejoin Secondary, got {role(primary)}"
     all_primaries = sorted(m.name for m in machines if role(m) == "Primary")
     assert all_primaries == [surv_primary.name], f"reunion must keep the survivor the sole primary, got {all_primaries}"
     surv_primary.succeed("curl -fsS http://192.168.1.100:8080/healthz")
 
-    # resync-integrity (10): the survivor's partition-era writes actually reached the rejoined disks
+    # Resync-integrity (10): the survivor's partition-era writes actually reached the rejoined disks
     # -- proven END-TO-END, not just by DRBD's UpToDate claim. Fail the survivor; the two reunited
     # nodes (2/3 = quorum) promote again, and the newly-served data must be >= t3 (never rewound).
     surv_primary.crash()

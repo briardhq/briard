@@ -49,13 +49,13 @@ const (
 	verbAdjust    = "drbd.adjust"        // rewrite the .res + `drbdadm adjust` (runtime mesh growth, V3.6b)
 )
 
-// net.configure sets a static address on a guest NIC -- the system/DRBD NIC on the
+// Net.configure sets a static address on a guest NIC -- the system/DRBD NIC on the
 // private subnet, so DRBD can bind/connect there. Host-driven: the agent knows
 // the per-node address (it renders the same into the .res). Idempotent (addr replace),
 // since bring-up may retry.
 const verbNetConfigure = "net.configure"
 
-// sys.hostname sets the guest's hostname to this node's name. DRBD matches the
+// Sys.hostname sets the guest's hostname to this node's name. DRBD matches the
 // running hostname against the `on <name>` stanzas in the .res, so every fleet
 // guest (one baked image, hostname "guest") must be renamed to its node name
 // before create-md, or DRBD reports "not defined for this host". The agent sets it
@@ -82,7 +82,7 @@ const (
 	verbOSStageBoot   = "os.stageboot"   // make a closure BOOTABLE without making it the default
 	verbOSPowerOff    = "os.poweroff"    // ask the guest OS to shut itself down cleanly
 	verbOSGC          = "os.gc"          // drop old profile generations, then collect the store
-	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
+	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by
 	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
 )
 
@@ -179,15 +179,15 @@ var guestCapabilities = []string{
 }
 
 const (
-	// currentSystem resolves to the running system's closure store path (the code identity).
+	// CurrentSystem resolves to the running system's closure store path (the code identity).
 	currentSystem = "/run/current-system"
-	// bootedSystem is the generation this kernel actually booted -- NOT currentSystem, which a
+	// BootedSystem is the generation this kernel actually booted -- NOT currentSystem, which a
 	// switch-only update moves out from under it. It is the honest reference for "would this
 	// take a reboot?": the kernel in the machine is the booted one.
 	bootedSystem = "/run/booted-system"
-	// systemProfile is the profile os.switch repoints to roll the whole-VM generation.
+	// SystemProfile is the profile os.switch repoints to roll the whole-VM generation.
 	systemProfile = "/nix/var/nix/profiles/system"
-	// stagingProfile is where a REBOOT-path upgrade parks its target. It is a
+	// StagingProfile is where a REBOOT-path upgrade parks its target. It is a
 	// second system profile, NOT the system one: install-grub.pl globs
 	// /nix/var/nix/profiles/system-profiles/* at run time and gives each a submenu of its
 	// own, so registering here makes the closure bootable WITHOUT touching the default
@@ -197,12 +197,12 @@ const (
 	// what that filter exists to reject).
 	stagingProfileDir = "/nix/var/nix/profiles/system-profiles"
 	stagingProfile    = stagingProfileDir + "/staging"
-	// journalDir + containerStore are the appliance growth surfaces the resource telemetry
+	// JournalDir + containerStore are the appliance growth surfaces the resource telemetry
 	// measures: the systemd journal and the podman code/layer store. Both are the
 	// unmanaged-growth suspects the soak's disk trend names.
 	journalDir     = "/var/log/journal"
 	containerStore = "/var/lib/containers"
-	// kmsgCursorPath tracks how far the kernel-error report has read, so each poll returns only
+	// KmsgCursorPath tracks how far the kernel-error report has read, so each poll returns only
 	// NEW warning+ lines. In /run so a guest reboot re-baselines cleanly.
 	kmsgCursorPath = "/run/briard/.kmsg-cursor"
 )
@@ -374,7 +374,7 @@ type evictRequest struct {
 // netConfigureRequest sets a static CIDR on a guest interface (net.configure) and,
 // optionally, records which NIC the promoter should claim the VIP on. VIPDev is set
 // only on a data node whose VIP is not on the baked-default NIC (the two-subnet
-// layout puts DRBD on eth1, so the VIP moves to eth2 -- §3); "" leaves the baked
+// layout puts DRBD on eth1, so the VIP moves to eth2 --); "" leaves the baked
 // default (single-node/legacy: the lone NIC is eth1).
 type netConfigureRequest struct {
 	Dev    string `json:"dev"`
@@ -406,7 +406,7 @@ type Executor interface {
 // dispatch is the guest-side verb switch: verb -> Executor calls (+ ParseStatus).
 func dispatch(x Executor) dispatchFunc {
 	return func(ctx context.Context, verb string, payload json.RawMessage) (any, error) {
-		// run executes a guest command whose output is only wanted on failure, and
+		// Run executes a guest command whose output is only wanted on failure, and
 		// wraps a non-zero exit with the command + its output -- otherwise the host
 		// sees a bare "exit status 1" and bring-up failures are undiagnosable.
 		run := func(name string, args ...string) error {
@@ -538,7 +538,7 @@ func dispatch(x Executor) dispatchFunc {
 			// Flush to the DRBD backing so the pin actually replicates to peers *before* a
 			// failover relies on it (protocol C acks a device write only once the peer has
 			// it). Without this, a crash within the btrfs writeback window loses the pin and
-			// a survivor converges to the stale/default image -- the §7.7 durability the
+			// a survivor converges to the stale/default image -- the durability the
 			// hermetic tests only got by an explicit `sync`. sync -f targets just this fs.
 			_, err := x.Run(ctx, "sync", "-f", payloadPinPath)
 			return nil, err
@@ -636,7 +636,7 @@ func dispatch(x Executor) dispatchFunc {
 			if err != nil {
 				return nil, err
 			}
-			// is-active exits non-zero when the unit is not active, printing the state
+			// Is-active exits non-zero when the unit is not active, printing the state
 			// word regardless -- so trust the word, not the exit code.
 			out, _ := x.Run(ctx, "systemctl", "is-active", req.Unit)
 			return strings.TrimSpace(string(out)) == "active", nil
@@ -724,7 +724,7 @@ func dispatch(x Executor) dispatchFunc {
 			if req.Path == "" {
 				return nil, fmt.Errorf("os.stage: empty system closure")
 			}
-			// The delivery half of §8.5, and the only verb that pulls bytes: realise the
+			// The delivery half of, and the only verb that pulls bytes: realise the
 			// closure into the local store, substituting whatever is missing. Everything
 			// downstream (os.switch and os.stageboot's staged checks, a promoting peer's converge)
 			// assumes the closure is ALREADY local -- the failover path must never fetch
@@ -770,7 +770,7 @@ func dispatch(x Executor) dispatchFunc {
 				}
 				*f.out = strings.TrimSpace(string(out))
 			}
-			// kernel-params is a FILE, not a link: the command line is not a store path, so a
+			// Kernel-params is a FILE, not a link: the command line is not a store path, so a
 			// params-only change leaves every other field identical while still needing a boot.
 			out, err := x.Run(ctx, "cat", root+"/kernel-params")
 			if err != nil {
@@ -786,7 +786,7 @@ func dispatch(x Executor) dispatchFunc {
 			// The closure must ALREADY be staged, and this guard is load-bearing rather
 			// than defensive: with substituters configured `nix-env --set` will
 			// happily substitute a missing closure, so without it a switch could silently
-			// fetch -- breaking §7.7's "converge is select, never build" in the one place
+			// fetch -- breaking's "converge is select, never build" in the one place
 			// that cannot afford to wait on a network. os.stage is what puts it there, and
 			// os.stageboot carries the same guard for the same reason. (It lived on os.pin
 			// until B.53 removed the code pin, and belonged here all along: the rule is
@@ -795,7 +795,7 @@ func dispatch(x Executor) dispatchFunc {
 				return nil, fmt.Errorf("os.switch: system %s not staged: %w", req.Path, err)
 			}
 			// Point the profile at the closure (a new generation -- a roll-forward even
-			// when reverting, §7.4) then activate it.
+			// when reverting) then activate it.
 			if err := run("nix-env", "-p", systemProfile, "--set", req.Path); err != nil {
 				return nil, err
 			}
@@ -876,7 +876,7 @@ func dispatch(x Executor) dispatchFunc {
 			// the likely overlap from silent corruption of the bracket into a loud refusal.
 			out, err := x.Run(ctx, "systemctl", "is-active", "drbd-reactor.service")
 			if err != nil {
-				// is-active exits non-zero for every not-active state, which is an ANSWER
+				// Is-active exits non-zero for every not-active state, which is an ANSWER
 				// ("paused"), not a failure. Reporting an error here would make a correctly
 				// paused node look broken.
 				return false, nil
@@ -1439,7 +1439,7 @@ func NewClient(rw io.ReadWriteCloser) *Client { return &Client{c: &conn{rw: rw}}
 // should call this once, right after connecting (and after any reconnect).
 func (g *Client) Handshake(ctx context.Context) (api.GuestHello, error) {
 	var h api.GuestHello
-	// resync=true: on a reconnect, a stale in-flight reply from the dropped session can sit
+	// Resync=true: on a reconnect, a stale in-flight reply from the dropped session can sit
 	// ahead of ours in the still-open virtio-serial stream -- skip it, don't fail.
 	if err := g.c.callResync(ctx, verbHello, nil, &h, true); err != nil {
 		return h, fmt.Errorf("guestagent: handshake: %w", err)
@@ -1676,7 +1676,7 @@ func (g *Client) SystemPath(ctx context.Context) (string, error) {
 }
 
 // Stage realises closure into the guest's nix store, substituting whatever is missing --
-// the delivery half of §8.5, and the ONLY call that pulls bytes. Everything after
+// the delivery half of, and the ONLY call that pulls bytes. Everything after
 // it (Switch's and StageBoot's staged checks, a promoting peer's converge) requires the closure
 // to be local already, because the failover path must never fetch.
 //

@@ -159,7 +159,7 @@ func TestApplyDirectiveUpgradeSystem(t *testing.T) {
 	}
 }
 
-// the OS switch stages the closure first, and stages the SAME closure it is about
+// The OS switch stages the closure first, and stages the SAME closure it is about
 // to switch to. Production passes no source, so the guest uses the caches baked into its
 // image — a non-zero StageSource here would mean a test-shaped override leaked into the
 // product path.
@@ -176,7 +176,7 @@ func TestApplyDirectiveUpgradeSystemStagesFirst(t *testing.T) {
 	}
 }
 
-// if the bytes never arrive, nothing switches. The node is left exactly as it was
+// If the bytes never arrive, nothing switches. The node is left exactly as it was
 // -- so this reports FAILED, not rolled-back: no snapshot was taken and no generation was
 // touched, and calling it a rollback would claim a recovery that never ran.
 func TestApplyDirectiveUpgradeSystemStageFailureDoesNotSwitch(t *testing.T) {
@@ -195,7 +195,7 @@ func TestApplyDirectiveUpgradeSystemStageFailureDoesNotSwitch(t *testing.T) {
 	}
 }
 
-// the activation method is decided BEFORE anything is touched, and against the
+// The activation method is decided BEFORE anything is touched, and against the
 // closure about to be activated. Ordering matters as much as the verdict — deciding after
 // the switch would be deciding after the point of no return.
 func TestApplyDirectiveUpgradeSystemDecidesActivationFirst(t *testing.T) {
@@ -228,7 +228,7 @@ func TestApplyDirectiveUpgradeSystemRebootTarget(t *testing.T) {
 		{name: "booted and gated", want: api.OutcomeDone},
 		{name: "gate tripped, node recovered", err: fmt.Errorf("health-gate"), back: true, want: api.OutcomeRolledBack, wantAlert: 1},
 		{name: "no clean rollback", err: fmt.Errorf("disk not restored"), want: api.OutcomeFailed, wantAlert: 1},
-		// a peer can take over, so the reboot would be a failover and the node declines.
+		// A peer can take over, so the reboot would be a failover and the node declines.
 		// wantAlert is 0, and that zero IS the assertion rather than an omission -- an HA pair
 		// would otherwise mail its owner on every OS release, about a node serving perfectly.
 		{name: "declined, needs a scheduled handover", err: fmt.Errorf("gate: %w", ErrHandoverRequired),
@@ -338,7 +338,7 @@ func TestApplyDirectiveCertNoKeySkips(t *testing.T) {
 	}
 }
 
-// an agent-update directive drives the self-updater to fetch+verify+stage a signed
+// An agent-update directive drives the self-updater to fetch+verify+stage a signed
 // binary. A staged update reports done (the host loop then restarts to trial it); convergence
 // is confirmed later via NodeStatus.AgentVersion, not this outcome.
 func TestApplyDirectiveAgentUpdateStages(t *testing.T) {
@@ -398,7 +398,7 @@ func TestApplyDirectiveAgentUpdateNoUpdaterRefuses(t *testing.T) {
 	}
 }
 
-// applyDirective returns the terminal outcome the node reports back -- done on success,
+// ApplyDirective returns the terminal outcome the node reports back -- done on success,
 // rolled-back on an upgrade the health-gate reverts, failed when it can't apply.
 func TestApplyDirectiveOutcome(t *testing.T) {
 	spec := model.ServiceSpec{Name: "dummy", Image: "briard-dummy:v0", DataDir: "/d"}
@@ -429,7 +429,7 @@ func TestApplyDirectiveUpgradeIgnoredWithoutTarget(t *testing.T) {
 	}
 }
 
-// the SHIPPED node -- a fresh install with nothing on it -- must accept an OS upgrade.
+// The SHIPPED node -- a fresh install with nothing on it -- must accept an OS upgrade.
 // The old guard also required spec.Name, so a zero ServiceSpec made the directive come back
 // "failed" without the node ever staging or switching anything. That is the state install.sh
 // leaves every free-tier island in, which makes it the population the guard broke for.

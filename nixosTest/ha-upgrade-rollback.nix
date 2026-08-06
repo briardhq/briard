@@ -144,7 +144,7 @@ pkgs.testers.runNixOSTest {
     # is Manager orchestration under the maintenance bracket, and can't run in THIS rig: the
     # bracket (drbd-reactor pause-defused) lives in the guest agent's reactor.pause verb,
     # which is virtio-serial-only — so a bare `systemctl stop <payload>` here makes the running
-    # promoter demote + unmount the volume (exactly the §7.4 hazard the bracket exists to avoid).
+    # promoter demote + unmount the volume (exactly the hazard the bracket exists to avoid).
     # The real Manager doing the full swap + re-serve is unit-tested in agent/guest; the nested
     # end-to-end proof (managed-upgrade.nix) was retired with V3.17(c2-v) and is V3.17(f)'s to rebuild
     # (broken upgrade → gate trips → {code+data} rollback → healthy re-serve; B.28/B.30). What THIS

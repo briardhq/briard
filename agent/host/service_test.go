@@ -424,7 +424,7 @@ func prewarm(cfg Config, f *fakeInstaller) api.DirectiveOutcome {
 	return cfg.applyServicePrewarm(context.Background(), f, d, func(string, ...any) {})
 }
 
-// prewarm is the warm-standby half ALONE. The assertion is the exact step list, because
+// Prewarm is the warm-standby half ALONE. The assertion is the exact step list, because
 // what makes this safe to fan out to every anchor — including the one currently serving — is that
 // it touches nothing else: no provision (that writes the volume), no pause/adjust/resume (that is
 // the promoter), no health gate. An extra step here is a directive that can disturb a serving home.

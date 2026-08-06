@@ -102,7 +102,7 @@ func TestQEMUArgsMacvtap(t *testing.T) {
 			t.Errorf("macvtap qemuArgs missing %q\ngot: %s", want, got)
 		}
 	}
-	// macvtap mode must NOT open the service/system taps by name.
+	// Macvtap mode must NOT open the service/system taps by name.
 	if strings.Contains(got, "ifname=") {
 		t.Errorf("macvtap mode must not use ifname=:\n%s", got)
 	}
@@ -137,7 +137,7 @@ func TestQEMUArgsBridgeDefault(t *testing.T) {
 	}
 }
 
-// launchExec in the default (bridge) mode runs qemu directly: the argv is the binary
+// LaunchExec in the default (bridge) mode runs qemu directly: the argv is the binary
 // followed by qemuArgs, with no wrapper.
 func TestLaunchExecBridge(t *testing.T) {
 	got := launchExec(QEMUSpec{Binary: "qemu-system-x86_64", Accel: "tcg", ControlSock: "/s", SystemTap: "sys0"})
@@ -151,7 +151,7 @@ func TestLaunchExecBridge(t *testing.T) {
 	}
 }
 
-// launchExec in macvtap mode runs the fd-passing wrapper: the wrapper binary, then a
+// LaunchExec in macvtap mode runs the fd-passing wrapper: the wrapper binary, then a
 // `<dev> <mac> <fd>` triple per macvtap NIC (system fd 3, service fd 4), then `--`, then
 // qemu. The MAC is a plain argv word (its colons need no escaping). The witness NIC never
 // appears in the triples (it is a plain tap qemu opens by name).
@@ -191,7 +191,7 @@ func TestLaunchExecMacvtap(t *testing.T) {
 	}
 }
 
-// the boot selector is per-launch and OFF by default. The default matters more
+// The boot selector is per-launch and OFF by default. The default matters more
 // than the arming does -- every ordinary launch, including the one that rolls a failed
 // upgrade back, is the one that must NOT carry the flag.
 func TestQEMUArgsBootStaging(t *testing.T) {
@@ -218,7 +218,7 @@ func TestQEMUArgsQMPSocket(t *testing.T) {
 		t.Errorf("no QMPSock must mean no monitor at all:\n%s", off)
 	}
 	on := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s", QMPSock: "/run/briard/qmp.sock"}), " ")
-	// wait=off: the guest must never block on a supervisor being attached.
+	// Wait=off: the guest must never block on a supervisor being attached.
 	if !strings.Contains(on, "-qmp unix:/run/briard/qmp.sock,server=on,wait=off") {
 		t.Errorf("QMPSock should render a server socket that does not wait:\n%s", on)
 	}

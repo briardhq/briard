@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-// wire is guestagent's private framing for the host<->guest control channel
+// Wire is guestagent's private framing for the host<->guest control channel
 // Wire is the framing: length-prefixed JSON request/response over any io.ReadWriteCloser
 // -- a net.Pipe in tests, a virtio-serial port in the guest. It is the guest
 // link's only transport, so it stays unexported; the public surface is

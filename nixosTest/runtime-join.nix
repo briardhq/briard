@@ -43,12 +43,12 @@ let
       environment.etc = {
         "drbd.conf".text = ''include "/run/briard-drbd/*.res";'';
       }
-      // optionalAttrs promoter {
+      // OptionalAttrs promoter {
         "drbd-reactor.d/briard.toml".text = promoterSnippet;
       };
     };
 
-  # r0 over a node list; the exact form agent/drbd/config.go renders (what drbd.adjust writes).
+  # R0 over a node list; the exact form agent/drbd/config.go renders (what drbd.adjust writes).
   onBlock = n: ''
     on ${n.name} {
       node-id ${toString n.id};
@@ -121,7 +121,7 @@ pkgs.testers.runNixOSTest {
     anchor2.succeed("cp ${threeRes} /run/briard-drbd/r0.res")
     anchor2.succeed("drbdadm create-md --force r0")
     anchor2.succeed("systemctl start drbd@r0.target")
-    # witness: diskless quorum voter -- no metadata, no create-md.
+    # Witness: diskless quorum voter -- no metadata, no create-md.
     witness.succeed("cp ${threeRes} /run/briard-drbd/r0.res")
     witness.succeed("systemctl start drbd@r0.target")
 

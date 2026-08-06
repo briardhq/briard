@@ -44,14 +44,14 @@
 # One month of application delta (2025.11 → 2025.12) keeps unrelated integration
 # churn out of the way, isolating the recorder migration — the point of the fixture.
 #
-# Reversibility (feeds the §4.5 rollback-safety analysis + V3.2d): HA recorder
+# Reversibility (feeds the rollback-safety analysis + V3.2d): HA recorder
 # migrations are FORWARD-ONLY — there is no v53→v51 down-migration. Our rollback
 # does NOT need one: it restores the whole pre-upgrade btrfs snapshot of the data
 # subvolume (recorder DB + `.storage`), which brings back the schema-51 DB file
 # verbatim. Reversibility is therefore a property of the atomic snapshot, not of
 # HA — total and version-agnostic. (For HA the discarded post-upgrade writes are
 # recorder history = disposable by design; the sacred-data caveat that bites other
-# services, §4.5, does not bite here.)
+# services, does not bite here.)
 #
 # ── Pin provenance / refresh procedure ────────────────────────────────────────
 # Per-arch amd64 manifest digests, resolved 2026-07-23 from the ghcr registry API
@@ -77,13 +77,13 @@ let
     };
 in
 {
-  # from — schema 51, pre-migration baseline.
+  # From — schema 51, pre-migration baseline.
   from = mk {
     version = "2025.11.0";
     imageDigest = "sha256:43ce8d90ebbd8eb45207e9cce3f8c8fe139f27ea87fbbf5c34a9183ee2b2cc9b";
     sha256 = "sha256-DY4ap1mUzWKtXsxMqmtz4slg/ooa/ou1v99knDcJzio=";
   };
-  # to — schema 53, runs v52 (unit_class) on first boot.
+  # To — schema 53, runs v52 (unit_class) on first boot.
   to = mk {
     version = "2025.12.0";
     imageDigest = "sha256:021a978e721eb38a202244cea9f5d0f23c430786fbfe573ccd40ca1827764e6c";

@@ -177,7 +177,7 @@ func (u *osUpgrade) Upgrade(ctx context.Context, target string) (rolledBack bool
 	if e := mgr.AwaitOSReady(ctx); e != nil {
 		return u.restore(ctx, qspec, prev, e)
 	}
-	if e := mgr.Assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
+	if e := mgr.Assess(ctx, rd); e != nil { // differential S1 gate above the floor
 		return u.restore(ctx, qspec, prev, e)
 	}
 
@@ -323,7 +323,7 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 	if e := mgr.AwaitOSReady(ctx); e != nil {
 		return u.restore(ctx, qspec, prev, e)
 	}
-	if e := mgr.Assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
+	if e := mgr.Assess(ctx, rd); e != nil { // differential S1 gate above the floor
 		return u.restore(ctx, qspec, prev, e)
 	}
 

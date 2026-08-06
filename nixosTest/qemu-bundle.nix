@@ -34,7 +34,7 @@ let
   # .so closure -- relocate both into $out/bin over the shared $out/lib.
   qemuBins = "qemu-system-x86_64 qemu-img";
 
-  # relocate: copy the qemu binaries + their transitive .so closure + the loader into a flat
+  # Relocate: copy the qemu binaries + their transitive .so closure + the loader into a flat
   # tree, then patchelf the interpreter to <prefix>/lib and every RPATH to $ORIGIN-relative.
   # dlopen'd modules are NOT captured by ldd -- baseQemu with modules is a known gap for booting
   # (block drivers); --version + accel probing don't dlopen, which is what assertion (a) proves.

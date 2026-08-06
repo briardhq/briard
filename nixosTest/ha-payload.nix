@@ -1,7 +1,7 @@
 # M1.1 — Home Assistant rides the payload slot, data on the DRBD volume.
 #
 # The same promoter chain drbd-promote proves for the dummy, now with the real
-# HA image (digest-pinned, §8.5) in the slot: bring r0 up, let drbd-reactor
+# HA image (digest-pinned) in the slot: bring r0 up, let drbd-reactor
 # promote and start the ordered unit {promote → data mount → payload → VIP}, then
 # assert HA actually boots and serves at the VIP — and that its recorder SQLite +
 # `.storage` landed on the DRBD btrfs subvolume. Single node:
@@ -57,7 +57,7 @@ pkgs.testers.runNixOSTest {
     # Generous timeout: first boot initializes the recorder DB + onboarding store.
     node1.wait_until_succeeds("curl -fsS -o /dev/null http://192.168.1.100:8123/manifest.json", timeout=300)
 
-    # and HA is reachable THROUGH the front door, which is the address a user is given.
+    # And HA is reachable THROUGH the front door, which is the address a user is given.
     # This is the assertion that would have caught the bug the slot's port option fixed — the
     # proxy's backend was hardcoded to :8080, the *fixture's* port, so on an HA guest it pointed
     # at nothing and the front door only ever really served the dummy.

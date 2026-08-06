@@ -52,7 +52,7 @@ func ParseCluster(raw []byte, resource string) (model.Cluster, error) {
 			continue
 		}
 		// Quorum is per-device; any volume without quorum means this node cannot
-		// write (on-no-quorum=io-error, §2) — treat the whole node as non-quorate.
+		// write (on-no-quorum=io-error) — treat the whole node as non-quorate.
 		// This node's own storage, folded exactly like the peer fold below and for the
 		// identical reason: a node with no devices at all must not come out
 		// diskful-and-UpToDate by vacuous truth.

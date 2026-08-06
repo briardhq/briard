@@ -31,7 +31,7 @@ pkgs.testers.runNixOSTest {
     # peer is up -- a dummy has no carrier and macvlan bridge-mode won't forward), the guest's service
     # NIC as a macvtap CHILD of it (svc0 -> the guest's eth1, the VIP), and a host-side macvlan SHIM on
     # the same parent so L1 can still reach the guest VIP -- macvtap deliberately isolates host<->guest,
-    # so without the shim L1 could not curl 192.168.1.100 (proven in the §5 evaluation). shim0 and svc0
+    # so without the shim L1 could not curl 192.168.1.100 (proven in the evaluation). shim0 and svc0
     # are bridge-mode siblings, so they forward internally (no external switch needed).
     host.succeed(
         "ip link add parent type veth peer name parent_peer && ip link set parent_peer up && ip link set parent up && "
@@ -52,7 +52,7 @@ pkgs.testers.runNixOSTest {
         "--setenv=GUEST_DISK=/tmp/guest.qcow2 --setenv=DATA_DISK=/tmp/data.img "
         "--setenv=CONTROL_SOCK=/run/briard-ctl.sock --setenv=NODE=guest "
         "--setenv=SERVICE_TAP=svc0 --setenv=STATUS_EVERY=2s "
-        # macvtap substrate: the agent launches qemu behind the fd-passing wrapper, which pins
+        # Macvtap substrate: the agent launches qemu behind the fd-passing wrapper, which pins
         # svc0's MAC to the agent's derived svc MAC (matching qemu's mac=) and opens /dev/tap<ifindex>.
         "--setenv=NET_MODE=macvtap --setenv=NET_WRAP_BIN=${netWrap}/bin/briard-net-wrap "
         "${agent}/bin/briard-agent"

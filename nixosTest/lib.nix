@@ -29,7 +29,7 @@ let
       start = [ ${concatMapStringsSep ", " (u: ''"${u}"'') units} ]
     '';
 
-  # r0 over the node list. Per-node volume form so a witness can be `disk none`;
+  # R0 over the node list. Per-node volume form so a witness can be `disk none`;
   # the production safety config. new-current-uuid then needs the
   # volume id (r0/0) — the one testScript quirk of this form.
   mkResource =
@@ -85,7 +85,7 @@ let
         "drbd.conf".text = ''include "/etc/drbd.d/*.res";'';
         "drbd.d/r0.res".text = resource;
       }
-      // optionalAttrs promoter {
+      // OptionalAttrs promoter {
         "drbd-reactor.d/briard.toml".text = promoterSnippet payload;
       };
     };

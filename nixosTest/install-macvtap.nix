@@ -130,7 +130,7 @@ pkgs.testers.runNixOSTest {
     client.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=120)
     print("off-box client reached the VIP over the macvtap substrate")
 
-    # what a stranger actually gets. The install ships NO service, so the front door is
+    # What a stranger actually gets. The install ships NO service, so the front door is
     # what answers -- and it says so, rather than the node looking broken or serving a workload
     # nobody chose. This is the assertion that would catch a payload sneaking back into the
     # shipped disk.

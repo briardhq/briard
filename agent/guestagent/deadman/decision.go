@@ -75,7 +75,7 @@ func Decide(in Input) Action {
 	return Reboot
 }
 
-// backoffBase / backoffCap bound the inter-reboot cadence: a short first interval to escape a
+// BackoffBase / backoffCap bound the inter-reboot cadence: a short first interval to escape a
 // transient wedge, exponential growth, then a slow perpetual cap. It never returns "stop" — a
 // persistently-degraded (quorum-safe) node keeps gently retrying (useful for a remote fix to
 // catch, and a visible sign of degradation), because a quorum-gated reboot is never harmful.
@@ -122,7 +122,7 @@ const (
 // EffectiveDeadman spreads base by up to window, deterministically from seed (no RNG, so it
 // survives a reboot and is reproducible/debuggable). The driver seeds it with the node name (a
 // stable per-node offset) folded with the attempt (so retries decorrelate across the fleet too,
-// not just the first fire). The minimum returned value is base itself, so the §8.8 invariant on
+// not just the first fire). The minimum returned value is base itself, so the invariant on
 // base still holds after jitter.
 func EffectiveDeadman(base, window time.Duration, seed string) time.Duration {
 	if window <= 0 {

@@ -90,7 +90,7 @@ func TestEnrollNode_flagsAndIdentity(t *testing.T) {
 	if !contains(up, "--disable-dns") {
 		t.Errorf("up missing --disable-dns: %v", up)
 	}
-	// identity parsed from status, address stripped of the /16 mask
+	// Identity parsed from status, address stripped of the /16 mask
 	if id.Name != "briard-home.netbird.cloud" || id.Address != "100.116.35.175" {
 		t.Errorf("identity = %+v, want name+bare ip", id)
 	}

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// echoDispatch: "echo" doubles its string arg; "boom" errors; else unknown-verb.
+// EchoDispatch: "echo" doubles its string arg; "boom" errors; else unknown-verb.
 func echoDispatch(_ context.Context, verb string, payload json.RawMessage) (any, error) {
 	switch verb {
 	case "echo":

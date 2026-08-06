@@ -60,7 +60,7 @@ pkgs.testers.runNixOSTest {
       # stack + the migration: give it real memory and disk headroom.
       virtualisation.memorySize = 4096;
       virtualisation.diskSize = 20480;
-      # sqlite3 to read the recorder DB + btrfs to take the pre-upgrade snapshot
+      # Sqlite3 to read the recorder DB + btrfs to take the pre-upgrade snapshot
       # directly (lib.nix nodes ship only curl; the guest services carry their own paths).
       environment.systemPackages = [ pkgs.sqlite pkgs.btrfs-progs ];
     };

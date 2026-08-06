@@ -8,7 +8,7 @@
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f:
         nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      # x86_64 pkgs with our overlay (drbd/drbd-reactor/dummy), shared by the tests.
+      # X86_64 pkgs with our overlay (drbd/drbd-reactor/dummy), shared by the tests.
       pkgsX = import nixpkgs {
         system = "x86_64-linux";
         overlays = [ self.overlays.default ];
@@ -35,7 +35,7 @@
         pkgs = pkgsX;
         overlay = self.overlays.default;
       };
-      # the cloud-coupled tests + the cloud operator apps, layered in ONLY when the
+      # The cloud-coupled tests + the cloud operator apps, layered in ONLY when the
       # private half is present. The public tree (extracted per V3.7a) simply does not carry
       # `outputs-private.nix`, so `.#store`, `.#witness-*` and `nix run .#regen-schema` cease
       # to exist rather than break — the whole point of the delete-and-build assertion.
@@ -57,9 +57,9 @@
       mkTag = name: group:
         pkgsX.linkFarm "briard-tests-${name}"
           (lib.mapAttrsToList (n: p: { name = n; path = p; }) group);
-      # the lab rig's flake outputs (fleet module + containers, the demo/soak guest
+      # The lab rig's flake outputs (fleet module + containers, the demo/soak guest
       # disks, the self-hosted runner), layered in ONLY when `lab/` is present. `lab/` runs on
-      # our L0 box and never in a user's home, so OSS §1's property line puts the whole of it
+      # our L0 box and never in a user's home, so OSS's property line puts the whole of it
       # private; the public tree then has no `nixosModules` / `fleetContainers` / `fleet-demo*`
       # rather than a broken reference.
       labOutputs =
@@ -164,7 +164,7 @@
       artifacts = tests.artifacts // (labOutputs.artifacts or { });
 
       devShells = forAllSystems (pkgs: {
-        # v0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
+        # V0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
         # drbd-utils, nixosTest plumbing) get added with S0.5/S0.6.
         default = pkgs.mkShell {
           packages = with pkgs; [

@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	// maxManifestSize bounds the download before anything is parsed or verified. A service
+	// MaxManifestSize bounds the download before anything is parsed or verified. A service
 	// manifest is a short JSON document; 1 MiB is vast headroom and still a hard ceiling.
 	maxManifestSize = 1 << 20
 	sigSuffix       = ".sig"

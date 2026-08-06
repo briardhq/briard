@@ -115,7 +115,7 @@ type Config struct {
 	Diskless        bool // this node is a diskless witness
 	FreshInit       bool // seed a fresh cluster (skip initial sync); exactly one node
 
-	// System/DRBD NIC address (the private subnet, §3). When SystemDev is set, the
+	// System/DRBD NIC address (the private subnet). When SystemDev is set, the
 	// agent configures it on the guest before bring-up so DRBD can use it; "" for a
 	// single-node guest that replicates over loopback.
 	SystemDev  string // guest NIC to address, e.g. "eth1" (the DRBD NIC)
@@ -212,7 +212,7 @@ type guestReader interface {
 // The guest is always stopped on return.
 func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	logf("%s", versionBanner(cfg.Version)) // B.43: name the running build before anything else
-	// a service installed at RUNTIME is not described by the environment, so rebuild it
+	// A service installed at RUNTIME is not described by the environment, so rebuild it
 	// from the node-local manifest cache before anything derives from cfg. Without this an agent
 	// restart would re-derive the chain from env alone and silently drop the installed service
 	// out of the promoter — the node would come back serving nothing.
@@ -229,7 +229,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	}
 	defer client.Close()
 	// NOTE: no `defer g.Stop()` — an agent shutdown/restart must be transparent to the
-	// guest. g.Stop() is the explicit §2 self-fence VM-destroy backstop,
+	// guest. g.Stop() is the explicit self-fence VM-destroy backstop,
 	// invoked only on a wedged guest (the host-side reboot ladder) or by the reboot
 	// path's rollback, which is about to revert the disk out from under it anyway.
 
@@ -286,7 +286,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 			alerter = newRedundancyAlerter(n, cfg.Node, peers, logf)
 		}
 	}
-	// resolve this node's identity once at boot -- register with the cloud and
+	// Resolve this node's identity once at boot -- register with the cloud and
 	// cache the Assignment, or cold-boot from the cache during a cloud/WAN outage
 	// (degrade-to-local; identity is never a boot dependency). The client is built once
 	// here (nil = standalone) and the resolved tenant is tagged onto every report.
@@ -294,13 +294,13 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	if cfg.ControllerURL != "" {
 		rep = cloud.NewHTTP(cfg.ControllerURL, cfg.ControllerToken)
 	}
-	// the node tells the cloud its IANA zone at registration, so its home can be
+	// The node tells the cloud its IANA zone at registration, so its home can be
 	// given an update window in LOCAL time. "" when the host does not say -- the cloud then
 	// cannot schedule this home and treats that as a fault, which is the honest outcome.
 	assignment := cloud.Resolve(ctx, rep, cfg.AssignmentCache,
 		api.NodeInfo{NodeName: cfg.Node, Role: cfg.Role, Timezone: localTimezone("/")}, logf)
 
-	// roll this node's per-cycle resource samples into hourly aggregates and upload
+	// Roll this node's per-cycle resource samples into hourly aggregates and upload
 	// them up the cloud seam (never raw). Only a payload node reporting to a cloud has
 	// dashboard metrics (volume/load); a witness or standalone node has none, so the
 	// aggregator stays nil and observe skips the upload. Built once here so it survives the
@@ -310,7 +310,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		agg = newMetricsAggregator(cfg.MetricsWindow, logf)
 	}
 
-	// the local admin door. Started ONCE, outside the re-dial loop below, so a bounced
+	// The local admin door. Started ONCE, outside the re-dial loop below, so a bounced
 	// guest channel doesn't take the operator's CLI down with it — the socket outlives any
 	// single observe() call, which is the whole point of an out-of-band admin surface.
 	local := make(chan localRequest)
@@ -410,7 +410,7 @@ var errNoChannel = errors.New("host: control channel never came up")
 // re-adopting an already-converged guest costs nothing.
 //
 // On success the client is live and the caller owns closing it. On any error it is closed
-// here, and the guest is left running: bring-up failing is not grounds to destroy a VM (§2's
+// here, and the guest is left running: bring-up failing is not grounds to destroy a VM (the
 // self-fence is a separate, explicit decision).
 func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf func(string, ...any)) (*platform.Guest, *guestagent.Client, error) {
 	// Launch the guest as a transient systemd service, or RE-ADOPT one already
@@ -605,10 +605,10 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		// file the soak reads L0-side; best-effort, never gates the observe loop.
 		res := cfg.resources(ctx, r)
 		cfg.writeTelemetry(res, logf)
-		// fold this cycle's sample into the hourly rollup and upload the aggregates
+		// Fold this cycle's sample into the hourly rollup and upload the aggregates
 		// (never raw) up the cloud seam -- the product-health subset re-added deliberately
 		//. Best-effort like the rest of telemetry: a failed upload keeps the buckets and
-		// retries next cycle; only a success prunes the completed ones.
+		// Retries next cycle; only a success prunes the completed ones.
 		if agg != nil && rep != nil {
 			agg.add(time.Now(), res)
 			mctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -622,7 +622,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t image=%s%s",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy, st.Image,
 			resourceLog(res))
-		// signal systemd readiness the first time this node is healthy — the self-update
+		// Signal systemd readiness the first time this node is healthy — the self-update
 		// commit gate. Until READY, a trialed agent hasn't proven itself, so its
 		// ExecStartPost/commit never runs and a bad update reverts. No-op when not under Type=notify.
 		if st.Healthy {
@@ -630,7 +630,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				if err := sdnotify.Ready(); err != nil {
 					logf("sd_notify READY failed (non-fatal): %v", err)
 				} else {
-					logf("sd_notify READY — node healthy (self-update commit gate, §8.8)")
+					logf("sd_notify READY — node healthy (self-update commit gate)")
 				}
 			})
 		}
@@ -653,7 +653,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 						*pending = append(*pending, o)
 					}
 				}
-				// once a staged agent-update's outcome has drained (this report acked the
+				// Once a staged agent-update's outcome has drained (this report acked the
 				// prior cycle's outcomes and none are pending), restart the unit so the V3.4b
 				// pivot trials the new binary. Deferring past the outcome ack keeps announce-
 				// before-act intact; the restart is detached, so the guest is undisturbed.
@@ -669,7 +669,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		case <-ctx.Done():
 			return nil
 		case rq := <-local:
-			// a directive submitted through the local admin door. Applied HERE, in the
+			// A directive submitted through the local admin door. Applied HERE, in the
 			// observe loop, for exactly the reason cloud directives are: the agent owns the guest
 			// control channel, so an admin op must never run concurrently with a cycle. Arriving
 			// on the select also WAKES the loop, so the CLI isn't left waiting out a StatusEvery
@@ -701,7 +701,7 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, 
 		return cfg.applyServiceInstall(ctx, i, d, logf)
 	}
 	if d.Kind == api.DirectiveHandover {
-		// a planned handover needs the guest's promoter verb, not the upgrader.
+		// A planned handover needs the guest's promoter verb, not the upgrader.
 		e, ok := r.(guestEvictor)
 		if !ok {
 			return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot hand over"}

@@ -2,7 +2,7 @@
 // the in-guest control agent that serves the host over the virtio-serial channel.
 //
 // The host half orchestrates the guest and reports status; drbd-reactor inside the
-// guest drives failover. See docs/DESIGN.md §8.7.
+// guest drives failover.
 //
 // the host path lives behind the `!guest` build tag (runHost in main_host.go), so
 // `go build -tags guest` produces a guest-only binary that never links the host
@@ -39,7 +39,7 @@ func main() {
 	fetchInstall := flag.String("fetch-install", "", "fetch+verify the signed artifact set into <dir> and exit (V3.6a install; env BRIARD_CHANNEL_URL + BRIARD_KEYRING)")
 	flag.Parse()
 
-	// the machine report card -- the free-local installer's first gate.
+	// The machine report card -- the free-local installer's first gate.
 	// Pure host inspection (no host subsystems), so it runs on any build; refuses the unfit with
 	// the fix named before anything is installed.
 	if *reportCard {
@@ -60,7 +60,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	// the installer's signed-artifact fetch (assertion e) -- verify the qemu bundle +
+	// The installer's signed-artifact fetch (assertion e) -- verify the qemu bundle +
 	// guest image against the release keyring before install.sh uses them. Host-only (it pulls
 	// in net/http); runFetchInstall is stubbed out of a `-tags guest` build.
 	if *fetchInstall != "" {

@@ -19,7 +19,7 @@
 # the disk (the running system + this delta module) — a warm-standby whole-OS upgrade
 # target. Its store path is exposed as the `.v1System` passthru so the OS rolling-update
 # demo can pin it (`rollout -system`). Content-addressed => identical across the fleet, so
-# a survivor can switch to the primary's exact closure (converge-at-promotion, §7.7).
+# a survivor can switch to the primary's exact closure (converge-at-promotion).
 #
 # rebootSystemModule (default null) bakes a THIRD generation, exposed as `.rebootSystem`, whose
 # delta is chosen to make ActivationFor return reboot-only — so the reboot path has a
@@ -54,7 +54,7 @@
 { nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null
 , rebootSystemModule ? null, guestAgentEnv ? { }, payloadModule ? null
 , bakeTargets ? true, commonModules ? [ ]
-  # the release id stamped into the guest's agent. Defaulted so every existing caller (the
+  # The release id stamped into the guest's agent. Defaulted so every existing caller (the
   # lab fleet disks, the test variants) keeps building unchanged; flake.nix passes the real one.
 , agentVersion ? "0.0.0-dev" }:
 let
@@ -148,7 +148,7 @@ let
           pkgs.coreutils # readlink, for os.system
           pkgs.btrfs-progs # btrfs, for data.snapshot/restore
           pkgs.iproute2 # ip, for net.configure (the system/DRBD NIC)
-          pkgs.podman # podman, for payload.pin (retag the serve image — §7.7)
+          pkgs.podman # podman, for payload.pin (retag the serve image —)
         ];
         # Restart=always (not on-failure): the guest agent serves ONE host connection
         # then Serve() returns nil on the clean EOF when the host disconnects (wire.go)
@@ -167,7 +167,7 @@ let
         };
       };
 
-      # the host-agent deadman as its OWN long-running service — decoupled from the
+      # The host-agent deadman as its OWN long-running service — decoupled from the
       # per-connection guest agent (which crash-loops while the host is down, so an in-process
       # timer would keep resetting). It watches the contact stamp the guest agent bumps and, once
       # the host agent is silent past T_deadman, reboots the guest — quorum-gated + graceful

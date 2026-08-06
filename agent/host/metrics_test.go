@@ -7,7 +7,7 @@ import (
 	"briard.io/shared/telemetry"
 )
 
-// dashboardMetrics is the privacy allowlist: only the product-health subset crosses, never
+// DashboardMetrics is the privacy allowlist: only the product-health subset crosses, never
 // the soak's leak instruments (agent RSS/FDs, log/store sizes, kernel errors).
 func TestDashboardMetricsAllowlist(t *testing.T) {
 	r := &telemetry.NodeResources{

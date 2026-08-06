@@ -89,7 +89,7 @@ func TestProvisionWritesConfigsAndCreatesMD(t *testing.T) {
 	if f.files["/etc/drbd-reactor.d/briard.toml"] != "REACTOR" {
 		t.Errorf("reactor toml = %q", f.files["/etc/drbd-reactor.d/briard.toml"])
 	}
-	// create-md is run WITHOUT --force -- it's the probe (and the create, on a fresh disk).
+	// Create-md is run WITHOUT --force -- it's the probe (and the create, on a fresh disk).
 	want := [][]string{{"drbdadm", "create-md", "r0"}}
 	if !reflect.DeepEqual(f.runs, want) {
 		t.Errorf("runs = %v, want %v (create-md, no --force)", f.runs, want)
@@ -614,7 +614,7 @@ func TestPayloadStartStopCommands(t *testing.T) {
 	}
 }
 
-// is-active prints the state word and exits non-zero when inactive; PayloadActive
+// Is-active prints the state word and exits non-zero when inactive; PayloadActive
 // trusts the word, not the exit code.
 func TestPayloadActiveReadsState(t *testing.T) {
 	for _, tc := range []struct {
@@ -694,7 +694,7 @@ func TestSystemPathReadsCurrentSystem(t *testing.T) {
 	}
 }
 
-// os.stage realises the closure into the store. In production it passes no
+// Os.stage realises the closure into the store. In production it passes no
 // substituter options at all -- the guest uses the caches baked into its image
 // (cache.nixos.org + cache.briard.io), so an --option here would mean the host had
 // silently taken over a decision that belongs to the image.
@@ -747,7 +747,7 @@ func TestStageRefusesEmptyClosure(t *testing.T) {
 	}
 }
 
-// os.stageboot makes a closure BOOTABLE without making it the default. The exact
+// Os.stageboot makes a closure BOOTABLE without making it the default. The exact
 // commands are the assertion, because two of them are easy to write in a way that looks
 // identical and is wrong: the profile must be `staging` (not the system profile, which
 // would hand over the default), and switch-to-configuration must be run from
@@ -772,7 +772,7 @@ func TestStageBootArmsStagingWithoutMovingTheDefault(t *testing.T) {
 	}
 }
 
-// os.poweroff must return BEFORE the machine goes down, or the reply races the
+// Os.poweroff must return BEFORE the machine goes down, or the reply races the
 // shutdown and the host sees a dead channel -- indistinguishable from a guest that crashed,
 // which is the one thing a clean-shutdown path must never look like. --no-block is what
 // buys that, so it is asserted rather than assumed.
@@ -806,7 +806,7 @@ func TestStageBootRefusesUnstagedClosure(t *testing.T) {
 	}
 }
 
-// os.components resolves the four boot-critical symlinks and reads kernel-params
+// Os.components resolves the four boot-critical symlinks and reads kernel-params
 // as a FILE. An empty closure means the BOOTED generation — not /run/current-system, which
 // a switch-only update moves out from under the running kernel.
 func TestComponentsReadsBootedByDefault(t *testing.T) {
@@ -891,7 +891,7 @@ func TestSwitchStopsOnProfileError(t *testing.T) {
 // An unstaged closure is refused before anything is touched, and this guard is load-bearing
 // rather than defensive: with substituters configured `nix-env --set` would happily
 // SUBSTITUTE a missing closure, so a switch on the failover path could go to the network --
-// breaking §7.7's "converge is select, never build" exactly where it cannot afford to wait.
+// breaking's "converge is select, never build" exactly where it cannot afford to wait.
 // (It moved here from os.pin when B.53 removed the code pin; the rule always belonged to
 // switching rather than to recording.)
 func TestSwitchRefusesUnstagedClosure(t *testing.T) {
@@ -1046,7 +1046,7 @@ func TestBackupSaveRestore(t *testing.T) {
 	}
 }
 
-// bring-up must put a runtime-installed service's units back BEFORE it starts the
+// Bring-up must put a runtime-installed service's units back BEFORE it starts the
 // promoter. The units live on the guest's tmpfs, so a reboot erases them while the host's
 // manifest cache survives — and drbd-reactor, started at the end of BringUp, would otherwise
 // promote into a chain naming units that do not exist.
@@ -1120,7 +1120,7 @@ func TestBringUpRendersNothingWithNoInstalledService(t *testing.T) {
 	}
 }
 
-// os.gc must delete old profile GENERATIONS, not merely collect. Each
+// Os.gc must delete old profile GENERATIONS, not merely collect. Each
 // system-N-link is itself a gcroot pinning a whole closure, so a bare nix-collect-garbage
 // frees nothing however many have accumulated -- -d is what does the work, and asserting
 // the exact argv is what keeps that from being silently dropped.

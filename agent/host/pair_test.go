@@ -252,7 +252,7 @@ func TestReconcileMeshRefusesWhenSelfAbsent(t *testing.T) {
 	}
 }
 
-// applyPair parses the directive payload and reports the terminal outcome.
+// ApplyPair parses the directive payload and reports the terminal outcome.
 func TestApplyPairOutcome(t *testing.T) {
 	cfg := Config{Node: "anchorA", Promoter: []string{"briard-vip.service"}}
 	payload, _ := json.Marshal(api.MeshSpec{Resource: "r0", Device: "/dev/drbd0",

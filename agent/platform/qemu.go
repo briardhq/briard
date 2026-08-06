@@ -23,7 +23,7 @@ type QEMUSpec struct {
 	Cores       int
 	DiskImage   string // guest OS disk; empty in kernel/initrd boots
 	DataDisk    string // backing block device for the DRBD volume -> guest /dev/vdb
-	ControlSock string // host end of the virtio-serial control channel (§8.7)
+	ControlSock string // host end of the virtio-serial control channel
 	// QMPSock is the host end of QEMU's own control channel -- the VM, not the guest OS
 	// inside it. Empty = no monitor, which is what every path that never needs to
 	// stop or reset a VM should pass. It buys a clean ACPI shutdown (Guest.Shutdown) where
@@ -33,7 +33,7 @@ type QEMUSpec struct {
 	QMPSock    string
 	ServiceTap string // host tap for the guest's service NIC (the VIP, LAN; -> eth2 on a data node); empty = no NIC
 	ServiceMAC string // MAC for that NIC; empty = QEMU default (fine single-node, collides on a shared fleet bridge)
-	SystemTap  string // host tap for the guest's system NIC (private DRBD subnet §3; -> eth1); empty = none
+	SystemTap  string // host tap for the guest's system NIC (private DRBD subnet; -> eth1); empty = none
 	SystemMAC  string // MAC for that NIC; empty = QEMU default
 	WitnessTap string // host tap for the guest's private witness NIC (guest<->host cloud-witness reach, V3.6c; -> eth3); empty = none
 	WitnessMAC string // MAC for that NIC; empty = QEMU default
@@ -42,7 +42,7 @@ type QEMUSpec struct {
 	// enslave substrate); NetMacvtap = macvtap chardevs qemu attaches to via an inherited fd
 	// (`fd=N` on /dev/tap<ifindex>), which gives the guest L2 citizenship without a host bridge
 	//. The witness NIC is ALWAYS a plain tap regardless -- macvtap isolates guest<->host,
-	// which is exactly the private link the witness-forwarder needs.
+	// Which is exactly the private link the witness-forwarder needs.
 	NetMode string
 	// NetWrapBin is the bundled fd-passing launch wrapper (briard-net-wrap) required by
 	// NetMacvtap: systemd-run starts the guest via PID 1, so the agent cannot hand qemu an
@@ -81,7 +81,7 @@ const (
 // Net substrate modes for QEMUSpec.NetMode.
 const (
 	NetBridge  = ""        // default: qemu opens the host tap by name (ifname=), the bridge substrate
-	NetMacvtap = "macvtap" // qemu attaches to /dev/tap<ifindex> via an inherited fd (§5)
+	NetMacvtap = "macvtap" // qemu attaches to /dev/tap<ifindex> via an inherited fd
 )
 
 // Fixed fds the macvtap launch wrapper opens and qemu inherits (fds 0-2 are the
@@ -108,7 +108,7 @@ func qemuArgs(s QEMUSpec) []string {
 		"-device", "virtserialport,chardev=briardctl,name=" + guestagent.ControlPort,
 	}
 	if s.QMPSock != "" {
-		// wait=off so a guest never blocks on the monitor being connected: the agent dials
+		// Wait=off so a guest never blocks on the monitor being connected: the agent dials
 		// it only for the rare deliberate operations, and a VM that cannot boot
 		// without a supervisor attached would be a worse dependency than the one it fixes.
 		args = append(args, "-qmp", "unix:"+s.QMPSock+",server=on,wait=off")
@@ -133,14 +133,14 @@ func qemuArgs(s QEMUSpec) []string {
 		args = append(args, "-smbios", "type=11,value="+BootSelectStaging)
 	}
 	if s.DiskImage != "" {
-		// id= is what a QMP command addresses the drive by (the snapshot work); the
+		// Id= is what a QMP command addresses the drive by (the snapshot work); the
 		// name is fixed rather than derived so both sides can hard-code it.
 		args = append(args, "-drive", "file="+s.DiskImage+",if=virtio,media=disk,id="+RootDriveID)
 	}
 	if s.DataDisk != "" {
 		args = append(args, "-drive", "file="+s.DataDisk+",if=virtio,format=raw")
 	}
-	// eth0 is a throwaway user-net so the tapped NICs enumerate predictably (the
+	// Eth0 is a throwaway user-net so the tapped NICs enumerate predictably (the
 	// guest uses net.ifnames=0, so ethN follows -device order). The system/DRBD NIC
 	// comes first -> eth1: it is present on *every* fleet node, including a witness,
 	// so it earns the low index and a witness needs no placeholder. The service NIC
@@ -229,7 +229,7 @@ func macArg(mac string) string {
 // kills only the agent's cgroup and leaves the guest serving. The
 // agent stays the guest's sole *policy* supervisor (`-p Restart=no`), re-adopts
 // the running guest over the persisted control socket after a restart, and stops
-// it only for the §2 self-fence VM-destroy backstop. (A `systemd-run --scope` was
+// it only for the self-fence VM-destroy backstop. (A `systemd-run --scope` was
 // tried first and failed the detach test — its payload stayed in the caller's
 // cgroup and died with the agent.)
 const GuestUnit = "briard-guest.service"
@@ -320,7 +320,7 @@ func unitActive(unit string) bool {
 	return strings.TrimSpace(string(out)) == "active"
 }
 
-// Stop terminates the guest VM by stopping its transient service (the §2 self-fence
+// Stop terminates the guest VM by stopping its transient service (the self-fence
 // VM-destroy backstop). It is NOT called on a normal agent shutdown — an agent
 // restart must be transparent to the guest. No-op-safe if gone.
 func (g *Guest) Stop() error {

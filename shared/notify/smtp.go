@@ -46,7 +46,7 @@ func (s smtpNotifier) Notify(ctx context.Context, a Alert) error {
 		auth = smtp.PlainAuth("", s.cfg.Username, s.cfg.Password, host)
 	}
 	msg := s.message(a, time.Now())
-	// smtp.SendMail is blocking and not context-aware; run it off the loop so the caller's
+	// Smtp.SendMail is blocking and not context-aware; run it off the loop so the caller's
 	// timeout ctx bounds the alert path (a slow MTA must not wedge the per-tenant alert tick).
 	// The buffered channel lets a late send drain without leaking the goroutine forever.
 	errc := make(chan error, 1)

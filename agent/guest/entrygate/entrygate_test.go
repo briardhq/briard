@@ -20,7 +20,7 @@ func TestAssess(t *testing.T) {
 		},
 		{
 			name: "flaky-of-40 recovers within the window -> pass",
-			// weather was retrying pre and post but settled to loaded; cloud was
+			// Weather was retrying pre and post but settled to loaded; cloud was
 			// retrying pre and still retrying post but was never reliable, so excluded.
 			pre:  []Entry{e("1", "hue", StateLoaded), e("2", "weather", StateSetupRetry), e("3", "cloud", StateSetupRetry)},
 			post: []Entry{e("1", "hue", StateLoaded), e("2", "weather", StateLoaded), e("3", "cloud", StateSetupRetry)},
@@ -35,7 +35,7 @@ func TestAssess(t *testing.T) {
 		},
 		{
 			name: "migration_error even on a pre-flaky entry -> rollback",
-			// migration failures are upgrade-caused regardless of the pre-state, so the
+			// Migration failures are upgrade-caused regardless of the pre-state, so the
 			// was-loaded exclusion does not apply to them.
 			pre:      []Entry{e("1", "cloud", StateSetupRetry)},
 			post:     []Entry{e("1", "cloud", StateMigrationError)},
@@ -58,7 +58,7 @@ func TestAssess(t *testing.T) {
 		},
 		{
 			name: "was-flaky -> setup_error is excluded (not attributable)",
-			// cloud was setup_retry pre (not reliable), so its terminal failure post is
+			// Cloud was setup_retry pre (not reliable), so its terminal failure post is
 			// not the upgrade's fault -> excluded -> pass.
 			pre:  []Entry{e("1", "hue", StateLoaded), e("2", "cloud", StateSetupRetry)},
 			post: []Entry{e("1", "hue", StateLoaded), e("2", "cloud", StateSetupError)},
@@ -88,14 +88,14 @@ func TestAssess(t *testing.T) {
 			name: "one terminal + one non-settling -> hold, both findings surfaced",
 			pre:  []Entry{e("1", "hue", StateLoaded), e("2", "mqtt", StateLoaded)},
 			post: []Entry{e("1", "hue", StateSetupError), e("2", "mqtt", StateSetupRetry)},
-			// one terminal (below the cluster threshold) + one non-settling -> hold,
+			// One terminal (below the cluster threshold) + one non-settling -> hold,
 			// carrying both the terminal and the retry finding.
 			want:     Hold,
 			wantDoms: []string{"hue", "mqtt"},
 		},
 		{
 			name: "migration_error dominates a hold",
-			// a lone terminal regression would be a Hold, but a concurrent
+			// A lone terminal regression would be a Hold, but a concurrent
 			// migration_error forces Rollback (rollbacks reach the threshold via the
 			// always-rollback migration finding).
 			pre:      []Entry{e("1", "hue", StateLoaded), e("2", "mqtt", StateLoaded)},

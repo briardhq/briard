@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestPayloadConstantsMatchGuestImage guards the one cross-language pairing that §5's "shared types
+// TestPayloadConstantsMatchGuestImage guards the one cross-language pairing that's "shared types
 // live in shared/" cannot cover. These paths and the serve tag exist BOTH as Go consts
 // here and as Nix let-bindings in guest-image/configuration.nix, because the host agent writes the
 // files and the guest image reads the same ones — and they are different languages, so there is no

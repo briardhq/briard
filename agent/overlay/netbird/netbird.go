@@ -158,7 +158,7 @@ func (p *Provider) identity(ctx context.Context) (api.NodeIdentity, error) {
 	if err := json.Unmarshal(out, &s); err != nil {
 		return api.NodeIdentity{}, fmt.Errorf("netbird: status parse: %w", err)
 	}
-	// netbirdIp carries a CIDR mask (e.g. 100.116.35.175/16); the identity wants the bare address.
+	// NetbirdIp carries a CIDR mask (e.g. 100.116.35.175/16); the identity wants the bare address.
 	addr := s.NetbirdIP
 	if i := strings.IndexByte(addr, '/'); i >= 0 {
 		addr = addr[:i]

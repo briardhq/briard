@@ -1,4 +1,4 @@
-# the host-agent deadman on a LONE (quorum-critical) node MUST NOT self-outage — the
+# The host-agent deadman on a LONE (quorum-critical) node MUST NOT self-outage — the
 # load-bearing safety property "a deadman reboot can never cause a serving outage".
 #
 # Single-node harness (like agent-readopt): the guest is DRBD single-node, so it is

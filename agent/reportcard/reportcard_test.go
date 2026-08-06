@@ -99,7 +99,7 @@ func TestAssessWarnsStillAdmit(t *testing.T) {
 	})
 }
 
-// find over a bare check slice (the macvtap advisories aren't a full Report).
+// Find over a bare check slice (the macvtap advisories aren't a full Report).
 func findChecks(t *testing.T, cs []Check, name string) Check {
 	t.Helper()
 	for _, c := range cs {

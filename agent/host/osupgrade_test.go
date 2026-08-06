@@ -459,7 +459,7 @@ func TestStopCleanlyTreatsAnAlreadyStoppedGuestAsClean(t *testing.T) {
 }
 
 func TestStopCleanlyFallsBackToThePowerButton(t *testing.T) {
-	// statusExec refuses every command, which is what a guest whose agent is present but broken
+	// StatusExec refuses every command, which is what a guest whose agent is present but broken
 	// looks like -- and near enough to one that is gone for this route's purpose.
 	cconn, sconn := net.Pipe()
 	go guestagent.Serve(context.Background(), sconn, &statusExec{})
@@ -484,7 +484,7 @@ func TestStopCleanlyFallsBackToThePowerButton(t *testing.T) {
 // an HA pair by upgrading the SECONDARY first. Both are exactly where a reboot is safe: the peer
 // stays up, so the rebooting node comes back to two visible storage nodes and re-quorates.
 func TestRebootUpgradeProceedsWhenThisNodeIsNotServing(t *testing.T) {
-	// status-witness.json: this node is Secondary (a diskless witness), with a healthy anchor peer
+	// Status-witness.json: this node is Secondary (a diskless witness), with a healthy anchor peer
 	// that "can take over" — the condition that used to decline the upgrade.
 	u := newTestUpgrade(t, "status-witness.json")
 

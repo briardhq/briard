@@ -97,7 +97,7 @@ let
     { name = "node2"; id = 1; }
     { name = "witness"; id = 2; diskless = true; }
   ];
-  # promoter = false: the test writes the snippet itself, which is what the agent does in
+  # Promoter = false: the test writes the snippet itself, which is what the agent does in
   # production and what makes "the chain names a unit quadlet generated" a real assertion.
   diskNode = { config, ... }: {
     imports = [ (h.mkNode { inherit resource; promoter = false; payload = false; }) ];

@@ -88,7 +88,7 @@ func ConfigFromEnv() Config {
 		// makes that directory 0700: QMP is unrestricted control of the VM (it can dump guest
 		// RAM to a file), so it must not share a directory with a socket meant to be reachable.
 		QMPSock: env("QMP_SOCK", "/run/briard/qmp/guest.sock"),
-		// on by default, because an admin door only an expert can find is not a door.
+		// On by default, because an admin door only an expert can find is not a door.
 		// The CLI defaults to this same path (agent/cli); keep the two literals in step.
 		AdminSock:  env("ADMIN_SOCK", "/run/briard/admin.sock"),
 		ServiceTap: os.Getenv("SERVICE_TAP"),
@@ -165,7 +165,7 @@ func ConfigFromEnv() Config {
 	} else {
 		// The chain at BRING-UP reflects what is baked in. A runtime install rewrites it
 		//, which is why installing needs the maintenance bracket: this list is already
-		// live on a promoted resource by then.
+		// Live on a promoted resource by then.
 		var members []string
 		if cfg.Service.Image != "" {
 			members = bakedSlot()

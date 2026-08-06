@@ -193,20 +193,20 @@ const (
 	DirectiveNoop    = "noop"    // acknowledge only -- proves the round-trip
 	DirectiveLog     = "log"     // agent logs Payload -- push a marker/instruction to a node
 	DirectiveUpgrade = "upgrade" // Payload = the new payload OCI image ref; the agent runs
-	//                              guest.Manager.UpgradePayload (health-gated, auto-rollback),
+	//                              Guest.Manager.UpgradePayload (health-gated, auto-rollback),
 	//                              which pins it so a failover converges (rolling update).
 	DirectiveUpgradeSystem = "upgrade-system" // Payload = target system closure store path; the
-	//                              agent runs guest.Manager.Upgrade (whole-OS switch, health-gated,
+	//                              Agent runs guest.Manager.Upgrade (whole-OS switch, health-gated,
 	//                              auto-rollback), pinning it so a failover converges.
 	DirectiveCert = "cert" // Payload = a JSON CertBundle (cert-only); the agent pairs it with the
-	//                        key it holds and writes both to the DRBD volume, where the TLS
+	//                        Key it holds and writes both to the DRBD volume, where the TLS
 	//                        terminator hot-reloads it (renewal, cloud-scheduled).
 	DirectiveCertRequest = "cert-request" // Payload = the DNS name; the node generates a keypair +
 	//                        CSR (the private key stays home — [[cloud-issues-certs-not-node]]) and
 	//                        uploads the CSR on its next report (ReportRequest.CSR). The cloud signs
 	//                        it (DNS-01) and returns the cert via DirectiveCert.
 	DirectiveAgentUpdate = "agent-update" // Payload = a JSON AgentUpdate; the node fetches the signed
-	//                        host-agent binary, verifies it against its release keyring, and — only on
+	//                        Host-agent binary, verifies it against its release keyring, and — only on
 	//                        a valid signature — stages+arms it for the Type=notify trial. A
 	//                        bad/absent signature is refused, current kept.
 	DirectiveServiceInstall = "service-install" // Payload = a CATALOG NAME (a slug, e.g.
@@ -221,7 +221,7 @@ const (
 	//                        or injected locally by `briard service install` over the admin socket
 	//                        — both land in the same dispatch.
 	DirectiveServicePrewarm = "service-prewarm" // Payload = a CATALOG NAME, as service-install. Renders
-	//                        the quadlet units and pulls the images WITHOUT touching the promoter chain,
+	//                        The quadlet units and pulls the images WITHOUT touching the promoter chain,
 	//                        the volume, or what is currently serving -- the warm-standby half, made a
 	//                        named operation.
 	//
@@ -254,7 +254,7 @@ const (
 	//                       ; a stub injects it in the test. Blank-join only — re-homing
 	//                        an already-seeded island is V3.6c.
 	DirectiveHandover = "handover" // Payload = "" (plain), "keep-masked", or "unmask". Give this node's
-	//                        work to a peer -- a PLANNED failover, which is what lets a
+	//                        Work to a peer -- a PLANNED failover, which is what lets a
 	//                        healthy node reboot into a new generation while its peer serves the house.
 	//                        Runs drbd-reactorctl's own `evict`; see the guest verb for why that rather
 	//                        than a demote dance.
@@ -427,7 +427,7 @@ type HistoryResponse struct {
 	Events []Event `json:"events"`
 }
 
-// HealthReport is an aggregate health signal (placeholder; grows with §7/§12).
+// HealthReport is an aggregate health signal (placeholder).
 type HealthReport struct {
 	NodeName string
 	OK       bool

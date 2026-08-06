@@ -42,10 +42,10 @@ const (
 	ManifestName = "manifest.json"
 	sigSuffix    = ".sig"
 
-	// maxManifestSize bounds the index download. The manifest is a short JSON list; 1 MiB is
+	// MaxManifestSize bounds the index download. The manifest is a short JSON list; 1 MiB is
 	// vast headroom while still a hard ceiling before the signature is even checked.
 	maxManifestSize = 1 << 20
-	// maxArtifactSize is the absolute per-artifact ceiling, above the manifest's own Size (which
+	// MaxArtifactSize is the absolute per-artifact ceiling, above the manifest's own Size (which
 	// is the real bound). The guest image is ~2.5 GB; 8 GiB leaves room without being unbounded.
 	maxArtifactSize = 8 << 30
 )

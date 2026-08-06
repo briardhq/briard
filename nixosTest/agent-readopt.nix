@@ -1,4 +1,4 @@
-# an agent restart is TRANSPARENT to the guest — the
+# An agent restart is TRANSPARENT to the guest — the
 # load-bearing prerequisite for host-agent self-update. The guest VM runs as
 # its own transient systemd service (briard-guest.service), a sibling cgroup of
 # briard-agent.service, so `systemctl restart briard-agent` kills only the agent's

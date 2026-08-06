@@ -95,7 +95,7 @@ func Assess(f HostFacts) Report {
 			"this kernel lacks CONFIG_TUN; use a stock distro kernel (Debian/Ubuntu/Fedora/Arch all ship it)"})
 	}
 
-	// iproute2 -- near-universal base; the installer can't conjure it, so refuse with the line.
+	// Iproute2 -- near-universal base; the installer can't conjure it, so refuse with the line.
 	if f.HasIP {
 		cs = append(cs, Check{"iproute2", Pass, "`ip` present", ""})
 	} else {
@@ -133,7 +133,7 @@ func Assess(f HostFacts) Report {
 
 // MacvtapAdvisories returns the macvtap-substrate caveat checks, layered onto the
 // core card only when the install chooses NET_MODE=macvtap. They are advisory (WARN/PASS) and
-// NEVER Refuse: the §5 evaluation established macvtap is never *worse* than the bridge substrate
+// NEVER Refuse: the evaluation established macvtap is never *worse* than the bridge substrate
 // on any of these axes, so a macvtap caveat can steer but must not block a box the bridge path
 // would admit. Pure -- unit-tested against fabricated facts.
 func MacvtapAdvisories(f HostFacts) []Check {
@@ -174,7 +174,7 @@ func Print(w io.Writer, r Report) {
 
 // Run gathers the real host's facts, assesses them, prints the card to w, and returns whether the
 // host is admitted -- the one call the installer / `briard-agent --report-card` makes. When macvtap
-// is set (NET_MODE=macvtap), the §5 macvtap advisories are appended; they are WARN/PASS only, so
+// is set (NET_MODE=macvtap), the macvtap advisories are appended; they are WARN/PASS only, so
 // they never change the admission verdict.
 func Run(w io.Writer, macvtap bool) bool {
 	f := Gather()

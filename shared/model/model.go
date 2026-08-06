@@ -3,7 +3,7 @@ package model
 // Role is a node's declared flock function: anchor = diskful voter
 // that may host the workload; diskless = member with no storage peer (carries
 // the witness vote and/or radio duties). Plain machines have no role — today
-// the agent still defaults to anchor (flock-scoped roles land with the §16
+// the agent still defaults to anchor (flock-scoped roles land with the
 // placement work).
 type Role string
 
@@ -28,7 +28,7 @@ type QuorumState struct {
 	Connected int  `json:"connected"` // peers connected right now
 	// This node's OWN storage, in the same terms PeerState reports for everyone else
 	//. Their absence was load-bearing rather than an oversight: a node could say
-	// whether a PEER was a viable failover target but not whether IT was one — so the
+	// Whether a PEER was a viable failover target but not whether IT was one — so the
 	// OS-upgrade gate had nothing node-local to ask a Secondary, and asked the VIP instead,
 	// which on a Secondary is answered by the peer. Same sample, same parse.
 	Diskful  bool `json:"diskful"`  // carries real storage — false for a diskless witness

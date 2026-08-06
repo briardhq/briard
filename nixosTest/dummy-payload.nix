@@ -21,6 +21,6 @@
       config.Cmd = [ "${pkgs.dummy-service}/bin/dummy-service" ];
     };
     dataDir = "/var/lib/briard/dummy"; # the fixture's data subvolume on the DRBD volume
-    # port + healthPath keep their defaults (:8080, /healthz) — the dummy is what they describe.
+    # Port + healthPath keep their defaults (:8080, /healthz) — the dummy is what they describe.
   };
 }

@@ -127,7 +127,7 @@ func (p Policy) Assess(pre, post []Entry) Result {
 		preState[e.ID] = e.State
 	}
 
-	// migrations always roll back (deterministic, upgrade-caused, threshold-immune);
+	// Migrations always roll back (deterministic, upgrade-caused, threshold-immune);
 	// regressions (was-loaded→setup_error) are cluster-gated; nonSettled are holds.
 	var migrations, regressions, nonSettled []Finding
 	for _, e := range post {
@@ -152,7 +152,7 @@ func (p Policy) Assess(pre, post []Entry) Result {
 			// transient/environmental (setup_retry) — hold, don't auto-roll-back.
 			nonSettled = append(nonSettled, finding(e, was, "was loaded, did not settle back"))
 
-			// e.State == StateLoaded (or any other) → still healthy → Pass contributor.
+			// E.State == StateLoaded (or any other) → still healthy → Pass contributor.
 		}
 	}
 

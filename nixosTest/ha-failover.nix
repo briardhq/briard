@@ -57,7 +57,7 @@ pkgs.testers.runNixOSTest {
 
     # Offline failover — the crux for HA: an outage that triggers failover
     # often kills WAN, and the 2.4 GB image must never be pulled at promotion (warm
-    # standby, §8.5). Prove offline *without* probing a public IP: a curl to e.g.
+    # standby). Prove offline *without* probing a public IP: a curl to e.g.
     # 1.1.1.1 is a bad control — it can fail for unrelated reasons (an upstream
     # firewall) and the nixosTest sandbox has no WAN egress anyway, so it passes
     # vacuously. Instead sever any default route and assert it's gone (a local
@@ -120,7 +120,7 @@ pkgs.testers.runNixOSTest {
 
     # The recorder SQLite rode the same volume and HA re-opened it intact on
     # the survivor — not quarantined as `.corrupt.<ts>` (the silent-history-loss
-    # symptom §7.5 warns of, which an abrupt crash on a torn DB would trigger). This
+    # symptom warns of, which an abrupt crash on a torn DB would trigger). This
     # is the specific SQLite-on-DRBD risk the spike exists to retire.
     new_primary.succeed("test -f /var/lib/briard/ha/home-assistant_v2.db")
     new_primary.fail("ls /var/lib/briard/ha/home-assistant_v2.db.corrupt.*")

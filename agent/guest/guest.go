@@ -79,15 +79,15 @@ const (
 
 // SnapshotRef identifies a pre-upgrade {data} snapshot, self-contained so the
 // upgrade sequence can restore it without re-deriving. Per-service (one subvolume,
-// never the whole volume — §7.4) and pinned to the system closure it was taken
+// never the whole volume —) and pinned to the system closure it was taken
 // under. System is the closure store path (node-independent), never a generation
-// number (a per-node counter, meaningless on a peer — §7.4 identity).
+// number (a per-node counter, meaningless on a peer — identity).
 type SnapshotRef struct {
 	Service   string // ServiceSpec.Name
 	DataDir   string // the live subvolume this snapshot restores over
 	Subvolume string // the RO snapshot subvolume path in the guest
 	System    string // system closure store path at snapshot time (the code↔data pin)
-	Image     string // payload OCI image ref at snapshot time (the per-service pin, §7.7)
+	Image     string // payload OCI image ref at snapshot time (the per-service pin)
 }
 
 // control is the guest-side surface Manager drives — satisfied by *guestagent.Client
@@ -125,10 +125,10 @@ type Config struct {
 	Resource string
 	// HTTPClient probes HealthURL; nil defaults to a short-timeout client.
 	HTTPClient *http.Client
-	// gateInterval is how often Upgrade re-checks health while waiting for ready;
+	// GateInterval is how often Upgrade re-checks health while waiting for ready;
 	// the caller bounds the total wait via the Upgrade context. Zero defaults.
 	gateInterval time.Duration
-	// healthPollTimeout bounds each individual health poll in awaitReady. The poll runs
+	// HealthPollTimeout bounds each individual health poll in awaitReady. The poll runs
 	// on a context *detached* from the upgrade deadline so that deadline can never
 	// fire inside a control-channel call and close the channel mid-call — which would
 	// break the rollback that reuses it. This caps the detached poll so a wedged guest
@@ -157,7 +157,7 @@ type Config struct {
 	// hanging. Zero defaults; the detached context still means the upgrade deadline
 	// itself never shortens recovery.
 	RollbackTimeout time.Duration
-	// idFn generates the per-snapshot id; nil defaults to a timestamp.
+	// IdFn generates the per-snapshot id; nil defaults to a timestamp.
 	idFn func() string
 }
 
@@ -475,7 +475,7 @@ func (m *Manager) CollectStore(ctx context.Context) {
 // mid-window safely converges to the same image (converge-at-promotion). newImage /
 // oldImage must be pre-staged on this node (warm-standby); the pin is a selector.
 func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (ref SnapshotRef, err error) {
-	rd := m.CaptureBaseline(ctx) // pre-upgrade readiness signal, old payload still serving (§7.4)
+	rd := m.CaptureBaseline(ctx) // pre-upgrade readiness signal, old payload still serving
 	m.cfg.Logf("upgrade %s -> %s: enter maintenance", spec.Name, newImage)
 	if e := m.EnterMaintenance(ctx); e != nil {
 		return SnapshotRef{}, fmt.Errorf("enter maintenance: %w", e)
@@ -507,7 +507,7 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 		m.cfg.Logf("upgrade %s: health-gate tripped (%v) -> rollback", spec.Name, e)
 		return ref, m.rollbackPayload(ctx, spec, ref, e)
 	}
-	if e := m.Assess(ctx, rd); e != nil { // differential S1 gate above the floor (§7.4)
+	if e := m.Assess(ctx, rd); e != nil { // differential S1 gate above the floor
 		m.cfg.Logf("upgrade %s: readiness gate tripped (%v) -> rollback", spec.Name, e)
 		return ref, m.rollbackPayload(ctx, spec, ref, e)
 	}
@@ -541,7 +541,7 @@ func (m *Manager) rollbackPayload(ctx context.Context, spec model.ServiceSpec, r
 	return fmt.Errorf("payload upgrade rolled back: %w", errors.Join(errs...))
 }
 
-// enterMaintenance holds the promoter for the payload's resource, if configured.
+// EnterMaintenance holds the promoter for the payload's resource, if configured.
 func (m *Manager) EnterMaintenance(ctx context.Context) error {
 	if m.cfg.ReactorSnippet == "" {
 		return nil
@@ -549,7 +549,7 @@ func (m *Manager) EnterMaintenance(ctx context.Context) error {
 	return m.ctl.ReactorPause(ctx, m.cfg.ReactorSnippet)
 }
 
-// exitMaintenance resumes the promoter, on a detached context (recovery-critical: it
+// ExitMaintenance resumes the promoter, on a detached context (recovery-critical: it
 // must run even when the upgrade context is already cancelled).
 func (m *Manager) ExitMaintenance(ctx context.Context) error {
 	if m.cfg.ReactorSnippet == "" {
@@ -558,7 +558,7 @@ func (m *Manager) ExitMaintenance(ctx context.Context) error {
 	return m.ctl.ReactorResume(context.WithoutCancel(ctx), m.cfg.ReactorSnippet)
 }
 
-// awaitReady polls health until Ready, or returns when ctx expires (the health-gate
+// AwaitReady polls health until Ready, or returns when ctx expires (the health-gate
 // trip). Transient control errors are treated as not-ready until the deadline.
 //
 // The health poll runs on a context *detached* from ctx: were it on the upgrade
@@ -662,7 +662,7 @@ func (m *Manager) OSReady(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// readiness carries the pre-upgrade baseline from capture (before quiesce) to the
+// Readiness carries the pre-upgrade baseline from capture (before quiesce) to the
 // post-floor assessment. The zero value (no assessor, or a baseline that couldn't be
 // captured) makes assess a no-op — the floor + rollback window stand alone.
 type Readiness struct {
@@ -670,7 +670,7 @@ type Readiness struct {
 	on   bool
 }
 
-// captureBaseline samples the assessor's pre-upgrade signal while the old payload still
+// CaptureBaseline samples the assessor's pre-upgrade signal while the old payload still
 // serves. A missing assessor or a capture failure degrades to the floor-only gate (S1
 // never blocks an upgrade because its own telemetry failed — the safe direction).
 func (m *Manager) CaptureBaseline(ctx context.Context) Readiness {
@@ -685,7 +685,7 @@ func (m *Manager) CaptureBaseline(ctx context.Context) Readiness {
 	return Readiness{base: base, on: true}
 }
 
-// assess runs the differential S1 gate above the liveness floor. It returns a
+// Assess runs the differential S1 gate above the liveness floor. It returns a
 // non-nil error only on a Rollback verdict (the caller trips {code+data} rollback); a
 // Hold keeps the upgrade but is surfaced loudly (freeze/notify delivery is V3.5), and a
 // Pass keeps it silently. A nil assessor, uncaptured baseline, or an assess failure is a

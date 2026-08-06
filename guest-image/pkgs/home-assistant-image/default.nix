@@ -20,7 +20,7 @@
 let
   version = "2026.7.1";
 
-  # v0 builds the guest for x86_64 only (guest-image/disk-image.nix). arm64 is
+  # V0 builds the guest for x86_64 only (guest-image/disk-image.nix). arm64 is
   # recorded above for when the Pi target lands (uniform-VM model) — add its
   # sha256 and select on stdenv.hostPlatform then.
   amd64 = {

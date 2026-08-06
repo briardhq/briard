@@ -262,7 +262,7 @@ func TestHealthPrefersInGuestProbe(t *testing.T) {
 	}
 }
 
-// awaitReady must poll on a context detached from the upgrade deadline. Otherwise a
+// AwaitReady must poll on a context detached from the upgrade deadline. Otherwise a
 // deadline that fires *inside* a control-channel call closes the channel mid-call, and the
 // rollback that reuses that channel then fails to restore. Assert the ctx PayloadActive
 // receives does not observe the upgrade ctx's cancellation.
@@ -550,7 +550,7 @@ func TestRollbackBoundedByTimeout(t *testing.T) {
 	}
 }
 
-// every boot-critical component, one at a time, must force a reboot — the table
+// Every boot-critical component, one at a time, must force a reboot — the table
 // is exhaustive over the struct on purpose. A
 // field added to SystemComponents without a case here is the drift this guards against:
 // it would silently be treated as switch-safe, which is the one wrong answer that cannot
@@ -642,7 +642,7 @@ func TestActivationMethodDiffsAgainstBooted(t *testing.T) {
 	}
 }
 
-// a ZERO-SERVICE node -- the shipped state -- must health-gate on the front
+// A ZERO-SERVICE node -- the shipped state -- must health-gate on the front
 // door alone. Before the fix, unitOf on an empty spec named the nonexistent
 // `podman-.service`, systemd said "inactive", and Ready was false forever: every OS upgrade a
 // fresh install was offered rolled back, while the same node reported Healthy: true to the
@@ -693,7 +693,7 @@ func TestHealthWithAServiceStillRequiresTheUnitActive(t *testing.T) {
 	}
 }
 
-// the end-to-end half -- a zero-service node must COMMIT an OS upgrade rather than roll it
+// The end-to-end half -- a zero-service node must COMMIT an OS upgrade rather than roll it
 // back -- moved to agent/host with the sequence, and got stronger on the way. The
 // OS path no longer takes a spec at all, so "no service" is not a case it can get wrong; what
 // the host test asserts instead is the harder version of the same thing, on a node whose units
@@ -717,7 +717,7 @@ func TestOSReadyAsksEachNodeAboutTheJobItHolds(t *testing.T) {
 		{"primary serving", model.Cluster{QuorumState: model.QuorumState{Primary: true, Quorate: true, Diskful: true, UpToDate: true}}, true, true},
 		{"primary with a dead front door", model.Cluster{QuorumState: model.QuorumState{Primary: true, Quorate: true, Diskful: true, UpToDate: true}}, false, false},
 
-		// diskful ∧ quorate ⇒ UpToDate. A Secondary is judged on being a viable failover
+		// Diskful ∧ quorate ⇒ UpToDate. A Secondary is judged on being a viable failover
 		// target, and NOT on the front door — the row that used to pass by asking the peer.
 		{"secondary uptodate, front door dead", model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true, UpToDate: true}}, false, true},
 		{"secondary NOT uptodate", model.Cluster{QuorumState: model.QuorumState{Quorate: true, Diskful: true}}, true, false},
