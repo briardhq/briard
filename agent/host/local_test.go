@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"briard.io/internal/testsock"
 	"briard.io/shared/api"
 )
 
@@ -45,7 +46,7 @@ func dialAdmin(t *testing.T, sock string, req any) api.DirectiveOutcome {
 // TestServeLocalRoundTrip is the contract in one shot: a directive submitted on the socket
 // reaches the observe loop verbatim, and the loop's outcome comes back to the caller.
 func TestServeLocalRoundTrip(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "admin.sock")
+	sock := filepath.Join(testsock.Dir(t), "admin.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reqs := make(chan localRequest)
@@ -82,7 +83,7 @@ func TestServeLocalRejectsBeforeTheLoop(t *testing.T) {
 		{"no kind", api.Directive{ID: "i1", Payload: "x"}, "directive has no kind"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sock := filepath.Join(t.TempDir(), "admin.sock")
+			sock := filepath.Join(testsock.Dir(t), "admin.sock")
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			reqs := make(chan localRequest, 1)
@@ -122,7 +123,7 @@ func TestServeLocalRejectsBeforeTheLoop(t *testing.T) {
 // or nobody. An admin socket that any local user can drive is a privilege escalation wearing a
 // convenience costume.
 func TestServeLocalIsRootOnly(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "admin.sock")
+	sock := filepath.Join(testsock.Dir(t), "admin.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go serveLocal(ctx, sock, make(chan localRequest), quiet)
@@ -150,7 +151,7 @@ func TestServeLocalIsRootOnly(t *testing.T) {
 // onto an existing path fails. Without the unlink, a node would come back from a crash with no
 // admin door — precisely the state in which someone wants one.
 func TestServeLocalReplacesAStaleSocket(t *testing.T) {
-	dir := t.TempDir()
+	dir := testsock.Dir(t)
 	sock := filepath.Join(dir, "admin.sock")
 	stale, err := net.Listen("unix", sock)
 	if err != nil {
@@ -176,7 +177,7 @@ func TestServeLocalReplacesAStaleSocket(t *testing.T) {
 
 // TestServeLocalDisabled: "" is off, and off means nothing is created.
 func TestServeLocalDisabled(t *testing.T) {
-	dir := t.TempDir()
+	dir := testsock.Dir(t)
 	done := make(chan struct{})
 	go func() { serveLocal(context.Background(), "", nil, quiet); close(done) }()
 	select {

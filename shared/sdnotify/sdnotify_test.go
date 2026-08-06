@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"briard.io/internal/testsock"
 )
 
 // With no $NOTIFY_SOCKET, Ready/Notify are no-ops (dev runs, tests, the lab fleet).
@@ -21,7 +23,7 @@ func TestNoSocketIsNoOp(t *testing.T) {
 // With a real datagram socket, Ready() delivers exactly "READY=1" — the message that gates the
 // self-update commit.
 func TestReadyDeliversReadyDatagram(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "notify.sock")
+	sock := filepath.Join(testsock.Dir(t), "notify.sock")
 	laddr := &net.UnixAddr{Name: sock, Net: "unixgram"}
 	ln, err := net.ListenUnixgram("unixgram", laddr)
 	if err != nil {
@@ -52,7 +54,7 @@ func TestReadyDeliversReadyDatagram(t *testing.T) {
 
 func TestNotifyUnreachableSocketErrors(t *testing.T) {
 	// A set-but-dead socket path surfaces an error (the caller treats it as non-fatal).
-	t.Setenv("NOTIFY_SOCKET", filepath.Join(t.TempDir(), "does-not-exist.sock"))
+	t.Setenv("NOTIFY_SOCKET", filepath.Join(testsock.Dir(t), "does-not-exist.sock"))
 	if err := Ready(); err == nil {
 		t.Error("Ready() to a dead socket = nil, want an error")
 	}

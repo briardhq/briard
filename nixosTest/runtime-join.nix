@@ -43,7 +43,7 @@ let
       environment.etc = {
         "drbd.conf".text = ''include "/run/briard-drbd/*.res";'';
       }
-      // OptionalAttrs promoter {
+      // optionalAttrs promoter {
         "drbd-reactor.d/briard.toml".text = promoterSnippet;
       };
     };

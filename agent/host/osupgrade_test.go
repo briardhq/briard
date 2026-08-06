@@ -18,6 +18,7 @@ import (
 	"briard.io/agent/guest"
 	"briard.io/agent/guestagent"
 	"briard.io/agent/platform"
+	"briard.io/internal/testsock"
 )
 
 // statusExec is a guest that answers one question honestly -- `drbdsetup status --json` -- from
@@ -227,7 +228,7 @@ type fakeQMP struct {
 func startQMP(t *testing.T) (*fakeQMP, string) {
 	t.Helper()
 	q := &fakeQMP{}
-	path := filepath.Join(t.TempDir(), "qmp.sock")
+	path := filepath.Join(testsock.Dir(t), "qmp.sock")
 	l, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -450,7 +451,7 @@ func TestStopCleanlyTreatsAnAlreadyStoppedGuestAsClean(t *testing.T) {
 	c := guestagent.NewClient(cconn)
 	t.Cleanup(func() { c.Close() })
 	g := platform.Adopt(platform.QEMUSpec{
-		QMPSock: filepath.Join(t.TempDir(), "absent.sock"), // never listened on
+		QMPSock: filepath.Join(testsock.Dir(t), "absent.sock"), // never listened on
 		Unit:    "briard-test-absent.service",
 	})
 

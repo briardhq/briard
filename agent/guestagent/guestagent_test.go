@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"briard.io/agent/drbd"
+	"briard.io/internal/testsock"
 	"briard.io/shared/api"
 	"briard.io/shared/backup"
 )
@@ -975,7 +976,7 @@ func TestWaitPrimaryTimesOut(t *testing.T) {
 // BringUpGuest end-to-end over a REAL unix socket (the prod transport shape): a
 // fake guest listens, serves, and reports Primary -> bring-up converges.
 func TestBringUpGuestOverUnixSocket(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "ctl.sock")
+	sock := filepath.Join(testsock.Dir(t), "ctl.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

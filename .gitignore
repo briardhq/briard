@@ -5,6 +5,9 @@
 # stray repo-root Go build artifacts from an ad-hoc `go build ./<pkg>` (real builds go to
 # package.nix / a temp dir), named after their cmd dir.
 /driver
+/briard-agent
+/witness-forwarder
+/reverse-proxy-bin
 
 # Nix
 /result

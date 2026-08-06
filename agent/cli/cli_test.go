@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"briard.io/internal/testsock"
 	"briard.io/shared/api"
 )
 
@@ -16,7 +17,7 @@ import (
 // directive, reply with a canned outcome. Returns the socket path and the directives it saw.
 func fakeAgent(t *testing.T, reply api.DirectiveOutcome) (string, func() []api.Directive) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "admin.sock")
+	sock := filepath.Join(testsock.Dir(t), "admin.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -88,7 +89,7 @@ func TestDirectiveExitsNonZeroWhenRefused(t *testing.T) {
 // TestDirectiveUnreachableAgent: the failure an operator actually hits first. The message has to
 // name the path and the two real causes, or the next step is a guess.
 func TestDirectiveUnreachableAgent(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "absent.sock")
+	sock := filepath.Join(testsock.Dir(t), "absent.sock")
 	var out, errOut bytes.Buffer
 	if code := Main(context.Background(), []string{"directive", "-sock", sock, "noop"}, &out, &errOut); code != 1 {
 		t.Fatalf("exit = %d, want 1", code)

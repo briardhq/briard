@@ -85,7 +85,7 @@ let
         "drbd.conf".text = ''include "/etc/drbd.d/*.res";'';
         "drbd.d/r0.res".text = resource;
       }
-      // OptionalAttrs promoter {
+      // optionalAttrs promoter {
         "drbd-reactor.d/briard.toml".text = promoterSnippet payload;
       };
     };

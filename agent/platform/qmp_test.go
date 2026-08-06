@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"briard.io/internal/testsock"
 )
 
 // fakeQMP serves one connection the way QEMU does -- greeting first, then a reply per
@@ -17,7 +19,7 @@ import (
 // order, so a test can interleave events with the reply it is waiting for.
 func fakeQMP(t *testing.T, replies map[string][]string) (path string, got *[]string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testsock.Dir(t)
 	path = filepath.Join(dir, "qmp.sock")
 	l, err := net.Listen("unix", path)
 	if err != nil {
@@ -118,7 +120,7 @@ func TestShutdownWithoutMonitorFails(t *testing.T) {
 // is the containment. Launch applies it before starting qemu; here we assert the primitive,
 // including that it TIGHTENS an existing loose directory rather than trusting it.
 func TestSecureQMPDirIsOwnerOnly(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "run")
+	dir := filepath.Join(testsock.Dir(t), "run")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
