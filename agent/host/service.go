@@ -151,7 +151,7 @@ func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d
 		return failed(err.Error())
 	}
 
-	// B.46 interim. Checked BEFORE anything is written, so a refusal leaves the node untouched.
+	// Interim guard. Checked BEFORE anything is written, so a refusal leaves the node untouched.
 	active, err := g.ReactorActive(ctx)
 	if err != nil {
 		return failed(fmt.Sprintf("could not read promoter state: %v", err))
@@ -476,7 +476,7 @@ func (cfg Config) revert(ctx context.Context, g serviceInstaller, d api.Directiv
 // It does NOT gate on the front door. The reverse-proxy's /healthz reports NODE readiness — on a
 // shipped zero-service node it answers "no service installed" (200) and never learns about a
 // runtime-installed service (its backend is baked at guest-build time from cfg.image) — so gating
-// on it passes a broken install (surfaced by V3.16i). Probing the service directly is also the
+// on it passes a broken install. Probing the service directly is also the
 // shape multi-service needs: each service gated on its own endpoint, not one VIP /healthz that
 // cannot reflect N of them. The front door's per-domain routing to runtime services (and the
 // matching steady-state health) is deferred with the routing work.

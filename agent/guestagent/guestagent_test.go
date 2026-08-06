@@ -892,7 +892,7 @@ func TestSwitchStopsOnProfileError(t *testing.T) {
 // rather than defensive: with substituters configured `nix-env --set` would happily
 // SUBSTITUTE a missing closure, so a switch on the failover path could go to the network --
 // breaking's "converge is select, never build" exactly where it cannot afford to wait.
-// (It moved here from os.pin when B.53 removed the code pin; the rule always belonged to
+// (It moved here from os.pin when the code pin was removed; the rule always belonged to
 // switching rather than to recording.)
 func TestSwitchRefusesUnstagedClosure(t *testing.T) {
 	f := &fakeExec{runFn: func(name string, _ []string) ([]byte, error) {
@@ -920,8 +920,8 @@ func TestReactorPauseResumeCommands(t *testing.T) {
 	if err := g.ReactorResume(context.Background(), "briard"); err != nil {
 		t.Fatal(err)
 	}
-	// No V2.0b maintenance marker any more: briard-converge is a switch-free gate,
-	// so there is nothing autonomous to hold off during a managed op. Pause defuses the B.28
+	// No maintenance marker: briard-converge is a switch-free gate,
+	// so there is nothing autonomous to hold off during a managed op. Pause defuses the promote-vs-stop
 	// promote-vs-stop deadlock (rm the Before= override + daemon-reload) THEN stops the daemon
 	// (services + Primary stay up); resume restarts it (re-adopts, no demote, rewrites the override).
 	want := [][]string{

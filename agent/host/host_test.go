@@ -436,7 +436,7 @@ func TestObserveTagsReportWithTenant(t *testing.T) {
 	}
 }
 
-// V2.3b operation-class partition: a planned op (upgrade) is cloud-gated -- it runs only via a
+// Operation-class partition: a planned op (upgrade) is cloud-gated -- it runs only via a
 // delivered directive (applyDirective), so a node with no cloud reachable never starts one
 // autonomously. Reactive ops (failover, converge) stay autonomous, but those aren't directives.
 func TestObserveNoCloudNoPlannedOp(t *testing.T) {

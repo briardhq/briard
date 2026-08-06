@@ -44,7 +44,7 @@ type Monitor struct {
 	Now    func() time.Time                                      // injectable clock
 	Quorum func(context.Context) (peers, connected int, e error) // read DRBD quorum locally
 	Reboot func(context.Context) error                           // GRACEFUL reboot (systemctl reboot)
-	Alert  func(string)                                          // owner-facing degradation alert (B.34 delivers)
+	Alert  func(string)                                          // owner-facing degradation alert
 	Logf   func(string, ...any)                                  // operational log
 	State  StateStore                                            // persisted backoff across a reboot
 

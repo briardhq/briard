@@ -1,5 +1,5 @@
 # The free-local `curl | sh` install on the MACVTAP substrate -- the DEFAULT substrate as of
-# and as of B.40 the test that owns the WHOLE install chain end to end:
+# the test that owns the WHOLE install chain end to end:
 #   report-card gate -> BUNDLED qemu (no distro qemu on the host) boots the guest -> single-node
 #   DRBD data volume -> payload served at the VIP -> an OFF-BOX LAN client reaches it.
 #
@@ -17,7 +17,7 @@
 # tick counter, on the pet /var/lib/briard data volume, does not reset). The failable control is
 # sharp -- a wiped/reformatted volume would restart the counter at ~0.
 #
-# B.40 MOVED that mode-independent half here from install-bringup (now install-bridge.nix, cut down
+# It carries the mode-independent half (install-bridge.nix, cut down
 # to the bridge deltas). It had accumulated on the FALLBACK's test purely because bridge was the
 # original default -- so the default substrate was the thin one, and dropping the fallback would
 # have silently taken the reinstall proof with it. Now install-bridge.nix is a pure delta: when the
@@ -150,7 +150,7 @@ pkgs.testers.runNixOSTest {
     host.succeed("test -x /opt/briard/qemu/bin/qemu-system-x86_64")
     print(host.succeed("journalctl -u briard-agent | tail -20"))
 
-    # --- assertion (d): cattle/pet reinstall --- (moved here from the bridge test by B.40)
+    # --- assertion (d): cattle/pet reinstall ---
     # The pet (/var/lib/briard) must survive a cattle (/opt/briard) wipe: `rm -rf /opt/briard` +
     # reinstall re-fetches the cattle and reaches green again with the GUEST DATA intact -- proving
     # the guest REATTACHES the existing data volume (blkid-guarded mkfs skipped, create-md without
@@ -158,10 +158,10 @@ pkgs.testers.runNixOSTest {
     #
     # The handle is the btrfs FILESYSTEM UUID on the pet volume, read straight off the backing
     # file: mkfs generates a fresh one, so a reformat across the reinstall changes it and an
-    # honest reattach cannot. Until V3.15 the handle was the fixture's monotonic tick counter,
+    # honest reattach cannot. The handle was once the fixture's monotonic tick counter,
     # which was strictly stronger (it proved committed *content* crossed, not just that the
     # filesystem was the same one) -- but the shipped node runs no service, so there is nothing
-    # writing data to compare. V3.16 gets the stronger proof back by installing a service at
+    # writing data to compare. A runtime service install gets the stronger proof back by installing a service at
     # runtime and resuming the tick comparison on top of this one.
     def fsid(m):
         # btrfs primary superblock at 0x10000: fsid at +0x20, magic ("_BHRfS_M") at +0x40.

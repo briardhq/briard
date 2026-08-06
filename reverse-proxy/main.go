@@ -9,7 +9,7 @@
 // picks it up. A reload that fails (a half-written cert) keeps serving the last good one,
 // so renewal is crash-safe without needing atomic writes.
 //
-// V3.15 widened it from a TLS terminator (it was `tlsproxy`) into the thing that answers
+// It answers
 // when there is NO service at all — the shipped state of a fresh node. With -backend empty
 // it serves Briard's own page, and /healthz is always its own: a node with nothing installed
 // is *ready*, not sick, which is what keeps the host agent's health probe honest. With a

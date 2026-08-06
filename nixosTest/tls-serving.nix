@@ -6,7 +6,7 @@
 #
 # Also covers the DELIVERY end: dropping a renewed cert on the vol is hot-reloaded live
 # (no restart), and the survivor serves the renewed cert after failover. The certs are
-# build-time self-signed (real-LE issuance is M2.3; the controller-side renewal SCHEDULER
+# build-time self-signed (the controller-side renewal SCHEDULER
 # is unit-tested in controller/renew_test.go) — this proves the SERVING + delivery layers
 # hermetically.
 { pkgs, guestModule }:
@@ -86,7 +86,7 @@ pkgs.testers.runNixOSTest {
     # Cert A is served, not cert B (yet): --cacert B must reject it.
     primary.fail("curl -fsS --cacert ${testCertB}/fullchain.pem https://192.168.1.100/healthz")
 
-    # ---- V1.6b renewal delivery: drop a NEW cert on the vol -> hot-reloaded, no restart ----
+    # ---- renewal delivery: drop a NEW cert on the vol -> hot-reloaded, no restart ----
     # This is what a controller-pushed DirectiveCert lands (here via a direct write; the
     # cert.write verb + the whole controller->agent->guest path are unit-tested).
     primary.succeed("cp ${testCertB}/fullchain.pem ${testCertB}/key.pem /var/lib/briard/tls/")
@@ -94,7 +94,7 @@ pkgs.testers.runNixOSTest {
     # Now cert B is served (hot-reload) and cert A no longer validates — no restart.
     primary.wait_until_succeeds("curl -fsS --cacert ${testCertB}/fullchain.pem https://192.168.1.100/healthz")
     primary.fail("curl -fsS --cacert ${testCert}/fullchain.pem https://192.168.1.100/healthz")
-    print("renewed cert hot-reloaded live at the VIP (no restart) — V1.6b delivery")
+    print("renewed cert hot-reloaded live at the VIP (no restart)")
 
     # ---- TLS survives failover: the RENEWED cert (replicated), same VIP, on the survivor ----
     primary.crash()

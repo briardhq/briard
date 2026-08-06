@@ -2,7 +2,7 @@
 //
 // It stands in for Home Assistant on the failover/upgrade path with HA's shape
 // minus its quirks: it persists state to a fixed data dir (the DRBD volume in
-// the unit — M0.2), serves /healthz, and starts slowly so start-ordering and
+// the unit), serves /healthz, and starts slowly so start-ordering and
 // the health-gate get exercised. Its monotonic tick counter, fsync'd on every
 // write, is what lets the failover tests assert the last record survives a
 // takeover (the data crossed the DRBD link before the primary died).

@@ -10,7 +10,7 @@
 #
 # `nix-serve`, NOT a `file://` cache. Writing a file cache means `nix copy`, and nix refuses
 # to write a cache that does not also hold the references — the same rule that reshaped
-# V3.17(a)'s publish model — so delivering a few kB of delta would cost ~1.6 GB of copying
+# the publish model — so delivering a few kB of delta would cost ~1.6 GB of copying
 # inside the test. nix-serve synthesises narinfos from the store on demand, so the test pays
 # for the delta only. The guest speaks the identical protocol either way.
 #

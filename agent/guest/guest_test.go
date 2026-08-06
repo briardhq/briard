@@ -30,7 +30,7 @@ type fakeControl struct {
 	pins                    []string // image refs passed to PayloadPin, in order
 	pinErr                  error
 	startErr                error                                  // PayloadStart returns this (to trigger a rollback)
-	restoreHangs            bool                                   // Restore blocks until ctx expires (a wedged guest, B.9)
+	restoreHangs            bool                                   // Restore blocks until ctx expires (a wedged guest)
 	components              map[string]guestagent.SystemComponents // keyed by closure ("" = booted), V3.17c1
 	componentsFor           []string                               // closures Components was asked about, in order
 	componentsErr           error
@@ -46,7 +46,7 @@ type fakeControl struct {
 	paused, resumed         int
 	cluster                 model.Cluster // what OSReady reads about this node
 	clusterErr              error
-	activeHook              func(ctx context.Context) // B.13: inspect the ctx PayloadActive receives
+	activeHook              func(ctx context.Context) // inspect the ctx PayloadActive receives
 	health                  bool                      // PayloadHealth in-guest result (used when healthVerb is set)
 	healthVerb              bool                      // when false, PayloadHealth errors so probeReady falls back to the host-side GET (the default keeps HTTP-server-based tests exercising the fallback)
 }
@@ -392,7 +392,7 @@ func TestAssessVerdicts(t *testing.T) {
 		wantAssesse int
 	}{
 		{"rollback trips the gate", &fakeAssessor{verdict: VerdictRollback}, true, 1},
-		{"hold keeps (surfaced, not reverted -- V3.5)", &fakeAssessor{verdict: VerdictHold}, false, 1},
+		{"hold keeps (surfaced, not reverted)", &fakeAssessor{verdict: VerdictHold}, false, 1},
 		{"pass keeps silently", &fakeAssessor{verdict: VerdictPass}, false, 1},
 		{"a baseline that never captured is never assessed",
 			&fakeAssessor{verdict: VerdictRollback, baselineErr: errors.New("HA API down")}, false, 0},
@@ -599,8 +599,8 @@ func TestActivationForIdenticalIsSwitch(t *testing.T) {
 }
 
 // A real incremental release — new units, new etc, same kernel — is a switch. This is the
-// common case V3.17 delivers (measured 74 MB of a 1.6 GB closure), so if it ever reads as
-// a reboot the epoch has made every routine update cost a boot.
+// common case an OS update delivers (measured 74 MB of a 1.6 GB closure), so if it ever reads
+// as a reboot then every routine update costs a boot.
 func TestActivationForUserlandOnlyChangeIsSwitch(t *testing.T) {
 	booted := guestagent.SystemComponents{Kernel: "/nix/store/aaa", Initrd: "/nix/store/bbb", KernelModules: "/nix/store/ccc", Systemd: "/nix/store/ddd", KernelParams: "quiet"}
 	target := booted // the toplevel/etc/units differ, but none of THESE do
@@ -665,7 +665,7 @@ func TestHealthZeroServiceGatesOnTheFrontDoorAlone(t *testing.T) {
 }
 
 // The converse, so the above is not "always ready": a zero-service node whose FRONT DOOR is
-// down is NOT ready. This is exactly the failure V3.17(f) breaks deliberately, so if this
+// down is NOT ready. This is exactly the failure the rollback demo breaks deliberately, so if this
 // went vacuous the broken-generation test would too.
 func TestHealthZeroServiceUnreadyWhenTheFrontDoorIsDown(t *testing.T) {
 	srv := codeServer(t, http.StatusServiceUnavailable)

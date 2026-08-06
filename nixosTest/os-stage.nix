@@ -1,6 +1,6 @@
 # A guest receives a system closure it does not have.
 #
-# This is the gap V3.17 was filed for. Every closure a guest could ever switch to had
+# This is the gap the binary cache closes. Every closure a guest could ever switch to had
 # arrived BAKED ONTO ITS DISK at image-build time (system.extraDependencies), so the
 # upgrade machinery — announce, snapshot, os.switch, health-gate, roll back — was real and
 # tested while the delivery half underneath it did not exist. A field node could only ever
@@ -16,12 +16,12 @@
 # had the closure all along ([[verification-assertions-must-fail]]).
 #
 # THE CACHE IS REAL, AND SIGNED — see ./test-cache.nix, which this was the first caller of
-# and which now serves V3.17(e)'s tests too. The guest does a genuine signature-checked
+# and which serves the fetched-target tests too. The guest does a genuine signature-checked
 # substitution with `require-sigs` at its production default.
 #
 # The guest is pointed at that cache by the host, per call (os.stage's StageSource), NOT by
 # rebuilding the image with different substituters — a test-only disk variant is a
-# multi-GB build, and killing exactly those is what V3.17(e) is for.
+# multi-GB build, and killing exactly those is what the fetched-target work is for.
 #
 # Heavy (nested VM), so it rides the `integration` tag; `nix flake check` skips it. Run:
 #   nix build .#tests.os-stage -L
@@ -112,6 +112,6 @@ pkgs.testers.runNixOSTest {
 
     line = host.succeed("journalctl -u briard-driver | grep STAGED_SYSTEM | tail -1")
     assert "${stagedSystem}" in line, f"guest runs the wrong system: {line}"
-    print("V3.17b: guest fetched a closure it did not have, and is running it —", line.strip())
+    print("guest fetched a closure it did not have, and is running it —", line.strip())
   '';
 }

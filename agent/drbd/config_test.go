@@ -106,7 +106,7 @@ func TestForwardedWitnessAvoidsMeshForm(t *testing.T) {
 	}
 }
 
-// A diskless witness WITHOUT any WitnessLocal is the plain V3.6b LAN-witness case: it must stay on
+// A diskless witness WITHOUT any WitnessLocal is the plain LAN-witness case: it must stay on
 // the connection-mesh path, unchanged. Guards the split predicate against over-triggering.
 func TestLANWitnessStaysMesh(t *testing.T) {
 	got := witnessResource().Config()

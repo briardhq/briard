@@ -1,4 +1,4 @@
-# The M5.3b nixosTest host driver, built from the repo's Go module. Uses the
+# The nixosTest host driver, built from the repo's Go module. Uses the
 # same platform + guestagent code the agent uses; buildGoModule vendors the whole
 # module, so it shares the agent's
 # vendorHash. Regenerate together on go.mod/go.sum changes.

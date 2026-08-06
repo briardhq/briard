@@ -1,15 +1,14 @@
 # nixosTest — the tier-1 hermetic harness
 
-nixosTest topologies (M0a 3-node majority, M0b 2-node + diskless witness) and the
-kill-primary chaos test — the permanent regression net.
+nixosTest topologies (3-node majority, and 2-node + diskless witness) and the kill-primary
+chaos test — the permanent regression net.
 
-## The soak invariant checklist, tier-1 side
+## The invariant checklist, tier-1 side
 
-These tests are the **independent Python implementation** of the soak invariant checklist
-([`docs/INVARIANTS.md`](../docs/INVARIANTS.md)) — the *same spec* the Go `lab/oracle`
-implements over the seam, asserted here over a live guest. A **shared checklist, not a
-cross-language module**: the two must agree on *what* holds, and share no code (the seam is
-the only thing tier-1 and tier-2 have in common — plus the guest image).
+These tests are the **independent Python implementation** of the invariant checklist below —
+the *same spec* our soak oracle implements over the seam, asserted here over a live guest. A
+**shared checklist, not a cross-language module**: the two must agree on *what* holds and
+share no code, the seam and the guest image being all they have in common.
 
 | Invariant | Asserted by |
 |---|---|

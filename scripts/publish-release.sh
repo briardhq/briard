@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# publish-release.sh — V3.7f: build, sign and publish the release channel a stranger
+# publish-release.sh — build, sign and publish the release channel a stranger
 # installs from. The consumer already exists (agent/install/fetch.go + scripts/install.sh),
 # so this script has NO LATITUDE: it must emit exactly what the verifier reads, or installs
 # refuse. Everything below is read off that verifier rather than designed here.

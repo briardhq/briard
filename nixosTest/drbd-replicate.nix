@@ -2,7 +2,7 @@
 #
 # Retires the open question ("DRBD under emulation"). Steady-state
 # only: bring a replicated volume up, write to the primary, prove the write
-# reached the peer. No drbd-reactor, no VIP, nothing killed — that is M0.6 / M0.2.
+# reached the peer. No drbd-reactor, no VIP, nothing killed — that is the promote and failover tests.
 { pkgs, guestModule }:
 
 let

@@ -1,6 +1,6 @@
-# V3.16d/e — INSTALLING A SERVICE AT RUNTIME, on the shape a stranger actually installs.
+# INSTALLING A SERVICE AT RUNTIME, on the shape a stranger actually installs.
 #
-# Since V3.15 a shipped node boots with NO service: it mounts, promotes, and serves a landing page
+# A shipped node boots with NO service: it mounts, promotes, and serves a landing page
 # at the VIP. This test takes that node and puts a service on it the way `briard service install`
 # does, then asserts the node ends up serving it — install -> promote -> serve, which is the
 # integration bar for the free tier (failover of a runtime-installed service is a flock concern,
@@ -234,9 +234,9 @@ pkgs.testers.runNixOSTest {
 
     # The service answers on its OWN endpoint (host-networked :8080) — the same thing the health
     # gate probes (agent/host/service.go awaitHealthy), and a REAL 200 from the service, not the
-    # front door's "no service installed" 200. Since V3.15 the front door reports NODE readiness and
+    # front door's "no service installed" 200. The front door reports NODE readiness and
     # does not route to a runtime-installed service (per-domain routing is deferred), so gating
-    # on the VIP /healthz would pass vacuously — which is exactly what V3.16i caught.
+    # on the VIP /healthz would pass vacuously — which is exactly what the broken-install test caught.
     primary.wait_until_succeeds("curl -fsS http://127.0.0.1:8080/healthz", timeout=120)
     assert "ok" in primary.succeed("curl -fsS http://127.0.0.1:8080/healthz"), "service /healthz did not report ready"
     print("the installed service answers healthy on its own endpoint — install -> promote -> serve")

@@ -67,7 +67,7 @@ func (cfg Config) applyPair(ctx context.Context, g guestMesher, w witnessStarter
 //
 // The node finds its own placement (disk vs diskless) by matching cfg.Node to a peer stanza, so a
 // witness bring-up is diskless with no promoter. Blank-join only: invalidating an already-seeded
-// joiner to re-home it is V3.6c.
+// joiner to re-home it is the cloud's.
 func (cfg Config) reconcileMesh(ctx context.Context, g guestMesher, w witnessStarter, spec api.MeshSpec, logf func(string, ...any)) error {
 	target := drbd.Resource{Name: spec.Resource, Device: spec.Device}
 	self := -1

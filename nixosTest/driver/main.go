@@ -155,11 +155,11 @@ func main() {
 	fmt.Println("CONVERGED") // the testScript waits for this marker
 
 	// BROKEN_SYSTEM used to drive a managed upgrade here and expect the health-gate to trip
-	//. It was retired with V3.17(c2-v): the OS upgrade sequence it
+	// It was retired: the OS upgrade sequence it
 	// Called -- guest.Manager.Upgrade -- no longer exists, because an OS upgrade rolls back to
 	// a snapshot of the OS disk and only the HOST can take or restore one. This driver launches
 	// its guest but is not the host agent, so the sequence is no longer its to drive, and the
-	// broken-generation proof is rebuilt on the new shape by V3.17(f).
+	// broken-generation proof is rebuilt on the new shape by the lab rollback demo.
 	//
 	// if handed a target the guest does NOT hold, pull it in over a binary cache
 	// and switch to it -- the delivery half always assumed and never had.
@@ -211,7 +211,7 @@ func runBootSelect(ctx context.Context, g *guestagent.Client, stage string) {
 	fmt.Printf("STAGED_BOOT system=%s\n", stage)
 }
 
-// runStage exercises V3.17(b) against a real guest: a closure that is NOT on the guest's
+// runStage exercises staging against a real guest: a closure that is NOT on the guest's
 // disk is fetched from a binary cache and switched to.
 //
 // The precondition is the whole point, so it is PROVEN rather than assumed, using a guard
@@ -219,7 +219,7 @@ func runBootSelect(ctx context.Context, g *guestagent.Client, stage string) {
 // all for one that is absent -- and unlike os.switch it changes nothing while asking. Read-before
 // = must fail (the guest really lacks it -> the fetch is real), read-after = must succeed (the
 // bytes really landed). Without that first failing read this test would pass just as well
-// against a disk that had the closure baked all along -- which is exactly the state V3.17
+// against a disk that had the closure baked all along -- which is exactly the state the.17
 // exists to end.
 func runStage(ctx context.Context, g *guestagent.Client, target string, src guestagent.StageSource) {
 	call := bounded(ctx)
@@ -234,7 +234,7 @@ func runStage(ctx context.Context, g *guestagent.Client, target string, src gues
 	// it resolves paths INSIDE the closure, so it cannot answer at all for one that is absent,
 	// and unlike os.switch or os.stageboot it changes nothing while asking. A SUCCESS here means
 	// the closure was already on the disk and this test proves nothing. (It was os.pin until
-	// B.53 removed that verb; the property being leaned on is the same one.)
+	// That verb is gone; the property being leaned on is the same one.)
 	if err := call(30*time.Second, func(c context.Context) error { _, e := g.Components(c, target); return e }); err == nil {
 		log.Fatalf("os.components read %s BEFORE staging -- the closure was already on the disk, so this test proves nothing", target)
 	}

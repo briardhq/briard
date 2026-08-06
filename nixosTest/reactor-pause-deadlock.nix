@@ -12,7 +12,7 @@
 # deterministic (the 90s hang was 16/16 across earlier runs; only the downstream unmount was
 # the flaky 1-in-8). So this test is a clean red/green gate for the fix. Debug tag; NOT nightly.
 #
-# HERMETIC SINCE V3.17(e4). It used to boot a nested guest under QEMU and drive the pause through
+# HERMETIC. Driving it through a nested guest and the agent's verbs would add nothing: drive the pause through
 # the agent's `reactor.pause` verb over virtio-serial. Nothing here needed that: what is under
 # test is a systemd/drbd-reactor ordering interaction INSIDE the node, and the driver contributed
 # a stopwatch. Moving it onto lib.nix — the scaffolding single-node-promoter and reactor-evict

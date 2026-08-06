@@ -55,7 +55,7 @@ func (b *metricBucket) add(v float64) {
 // upload acks it (prune), then drops out. Bounded: at most maxBuckets are retained, so a long
 // cloud outage drops the oldest completed buckets with a log (an honest gap -- telemetry is a
 // signal, not a gate). Not restart-durable (in-memory, matching the best-effort telemetry
-// stance of V2.1h); a persisted node buffer with age-out is V2.1e.
+// stance); a persisted node buffer with age-out is future work.
 type metricsAggregator struct {
 	window     time.Duration
 	maxBuckets int

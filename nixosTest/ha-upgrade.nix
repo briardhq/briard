@@ -27,7 +27,7 @@
 # agent is virtio-serial-only, so running the Manager in-node here isn't possible without
 # a product change. What is NEW and untested until now — a real recorder schema migration
 # surviving the upgrade with its data intact — is exactly what this proves. The
-# forced-failure → rollback half is V3.2d.
+# forced-failure → rollback half is ha-upgrade-rollback.
 { pkgs, guestModule }:
 
 let
@@ -108,7 +108,7 @@ pkgs.testers.runNixOSTest {
     # We do NOT touch drbd-reactor here. In this single-node lib.nix rig, stopping the daemon
     # tears down drbd-services@r0.target and unmounts the data volume; the product's
     # reactor.pause avoids that by pausing the guest agent's live promoter (proven
-    # non-destructive by the B.28/B.30 maintenance contract). That
+    # non-destructive by the maintenance contract). That
     # maintenance bracket is Manager orchestration, tested there — this test's job is the
     # migration. A payload restart is not a DRBD event, so the running promoter doesn't react;
     # the volume stays mounted throughout (the rolling-update.nix in-place idiom).
@@ -153,6 +153,6 @@ pkgs.testers.runNixOSTest {
     node1.succeed("mkdir -p /tmp/snapchk && cp -a ${snap}/home-assistant_v2.db* /tmp/snapchk/")
     snap_schema = node1.succeed("sqlite3 /tmp/snapchk/home-assistant_v2.db '${schemaQ}'").strip()
     assert snap_schema == "51", f"pre-upgrade snapshot schema = {snap_schema}, want 51 — not a valid rollback point"
-    print("pre-upgrade snapshot kept and still schema 51 — a valid rollback point (foundation for V3.2d)")
+    print("pre-upgrade snapshot kept and still schema 51 — a valid rollback point")
   '';
 }

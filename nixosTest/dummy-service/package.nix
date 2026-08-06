@@ -3,7 +3,7 @@
 # module, so this
 # shares the agent's vendorHash. Regenerate together on go.mod/go.sum changes.
 #
-# It lives under nixosTest/ since V3.15: it is a fixture, and once the payload slot
+# It lives under nixosTest/: it is a fixture, and once the payload slot
 # became optional nothing in the product tree refers to it any more.
 { buildGoModule }:
 buildGoModule {

@@ -14,7 +14,7 @@
 # anything sequences it.
 #
 # It also produces the number (c2-iv-6) is missing: how long a clean eviction takes to move the
-# VIP. B.56 filed the post-*failure* timing as unmeasured; this is the planned case, which ought
+# VIP. The post-*failure* timing is unmeasured; this is the planned case, which ought
 # to be faster and more deterministic, and "ought to" is not a measurement.
 { pkgs, guestModule }:
 

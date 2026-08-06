@@ -35,7 +35,7 @@ type QEMUSpec struct {
 	ServiceMAC string // MAC for that NIC; empty = QEMU default (fine single-node, collides on a shared fleet bridge)
 	SystemTap  string // host tap for the guest's system NIC (private DRBD subnet; -> eth1); empty = none
 	SystemMAC  string // MAC for that NIC; empty = QEMU default
-	WitnessTap string // host tap for the guest's private witness NIC (guest<->host cloud-witness reach, V3.6c; -> eth3); empty = none
+	WitnessTap string // host tap for the guest's private witness NIC (guest<->host cloud-witness reach; -> eth3); empty = none
 	WitnessMAC string // MAC for that NIC; empty = QEMU default
 	// NetMode selects the substrate for the *service + system* NICs:
 	// NetBridge (default) = host taps qemu opens by name (`ifname=`, the install.sh bridge-
@@ -62,7 +62,7 @@ type QEMUSpec struct {
 	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
 	Unit        string // transient systemd unit name for the guest; empty = GuestUnit
 	// DataDir is qemu's firmware/BIOS blob directory, passed as `-L`. Empty = qemu's
-	// compiled-in default (correct when qemu is a distro/Nix package). The V3.6a relocatable
+	// compiled-in default (correct when qemu is a distro/Nix package). The relocatable
 	// bundle sets it to <prefix>/share/qemu: that qemu's built-in datadir is a /nix/store path
 	// absent on a stock host, so SeaBIOS/vgabios would not be found and the guest would not boot.
 	DataDir string

@@ -51,7 +51,7 @@ pkgs.testers.runNixOSTest {
     node1.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz", timeout=120)
     assert_healthy_promoter(node1, "first start")
 
-    # The M3.4 maintenance cycle stops then restarts the daemon (enter/exitMaintenance):
+    # The maintenance cycle stops then restarts the daemon (enter/exitMaintenance):
     # the resource stays Primary + services up throughout, and the restart must re-adopt
     # cleanly. This is the path where the bug bit a single-node managed upgrade.
     node1.succeed("systemctl stop drbd-reactor.service")

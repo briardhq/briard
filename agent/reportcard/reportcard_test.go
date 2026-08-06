@@ -39,7 +39,7 @@ func TestAssessCapableAdmits(t *testing.T) {
 }
 
 // Each refusal path must fire with an actionable fix, and each must block admission. These are the
-// load-bearing failable assertions for V3.6a (c): the card refuses the unfit WITH the fix named.
+// load-bearing failable assertions: the card refuses the unfit WITH the fix named.
 func TestAssessRefusalsCarryFixes(t *testing.T) {
 	cases := []struct {
 		name    string // scenario

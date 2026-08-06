@@ -57,8 +57,8 @@ func versionBanner(version string) string {
 }
 
 // ConfigFromEnv builds a Config from the environment, mirroring the driver's
-// single-node contract. Multi-node peer wiring + witness topology is V1.1a; the
-// cloud-enrollment config source is V1.1d.
+// single-node contract. Multi-node peer wiring + witness topology is separate; the
+// cloud-enrollment config source is the controller.
 func ConfigFromEnv() Config {
 	node := env("NODE", "guest")
 	role := model.Role(env("ROLE", string(model.RoleAnchor)))
@@ -131,7 +131,7 @@ func ConfigFromEnv() Config {
 		UpgradeBudget:   durEnv("UPGRADE_BUDGET", 15*time.Minute),                   // the OS-upgrade bound, incl. the degraded wait before a revert
 		ControllerURL:   os.Getenv("CONTROLLER_URL"),                                // "" -> standalone, no north-bound report
 		ControllerToken: os.Getenv("CONTROLLER_TOKEN"),                              // bearer on seam calls; "" -> no auth
-		AssignmentCache: env("ASSIGNMENT_CACHE", "/var/lib/briard/assignment.json"), // V2.0f cold-boot cache
+		AssignmentCache: env("ASSIGNMENT_CACHE", "/var/lib/briard/assignment.json"), // cold-boot cache
 		NotifyURL:       os.Getenv("NOTIFY_URL"),                                    // ntfy topic URL for alerts; "" -> log-only
 		TelemetryPath:   os.Getenv("TELEMETRY_PATH"),                                // out-of-band soak collector file; "" -> don't write
 		MetricsWindow:   durEnv("METRICS_WINDOW", time.Hour),                        // cloud aggregate rollup bucket; soak shortens it to exercise rollover

@@ -187,7 +187,7 @@ const (
 	OutcomeFailed     = "failed"      // the op failed with no clean revert (e.g. a wedged rollback)
 )
 
-// Directive kinds the agent understands. V1.1d proves the down-channel with cheap,
+// Directive kinds the agent understands. The down-channel carries cheap,
 // safe directives plus "upgrade" (routed to guest.Manager).
 const (
 	DirectiveNoop    = "noop"    // acknowledge only -- proves the round-trip

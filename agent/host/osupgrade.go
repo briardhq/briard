@@ -44,7 +44,7 @@ import (
 // This used to carry a hard ordering constraint -- the whole-OS pin had to be written before
 // the reboot, because the fresh boot's briard-converge refused to let the payload serve while
 // the running closure disagreed with it, so pinning afterwards deadlocked the guest against
-// its own gate. B.53 removed that pin: a system closure is a property of the node, not of the
+// its own gate. There is no such pin: a system closure is a property of the node, not of the
 // data. The constraint went with it, and so did the rollback leg's matching re-pin. Recorded
 // because the disappearance is the interesting part -- the sequence below is shorter than the
 // one that was designed, and shorter for a reason worth keeping in view.
@@ -66,14 +66,14 @@ const shutdownGrace = 90 * time.Second
 // failover is not a decision a node makes about itself, so the node-local path declines and
 // leaves everything exactly as it found it.
 //
-// B.54 is what taught us this. The reboot path used to run here regardless, and the health-gate
+// The reboot path must not run here regardless: the health-gate
 // then asked a Primary-shaped question -- PayloadActive && probe -- of a node that comes back
 // Secondary, because a peer legitimately took over while it was down. On a Secondary the payload
 // never runs (drbd-reactor promotes exactly one node), so the gate could not pass and EVERY HA
 // reboot upgrade false-rolled-back. The first fix considered was to demote deliberately before
 // going down; that is the right operation but the wrong owner. Demote-then-reboot is a handover,
 // a handover has to be scheduled against the other nodes (both anchors must not go at once), and
-// only the cloud sees the flock -- V3.17(c2-iv) and the open question under V3.17(b2).
+// only the cloud sees the flock.
 //
 // So the node's job is to recognise the case and refuse it, which is also why the refusal is a
 // clean no-op rather than a partial attempt: nothing has moved when it returns.

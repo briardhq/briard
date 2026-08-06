@@ -3,7 +3,7 @@
 # upgrade target, so ha-upgrade.nix can drive the payload-upgrade primitives and
 # prove the REAL recorder migration (v52 — statistics_meta.unit_class) survives with
 # its data intact. Same payload slot as ha-guest.nix; only the image pair (from the
-# V3.2a fixture, guest-image/pkgs/home-assistant-image-pair) + the staged target differ.
+# fixture, guest-image/pkgs/home-assistant-image-pair) + the staged target differ.
 { pkgs, ... }:
 {
   imports = [ ./configuration.nix ];

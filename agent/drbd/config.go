@@ -115,7 +115,7 @@ func (r Resource) writeExplicit(b *strings.Builder, witness Peer, anchors []Peer
 // WitnessSplit recognises a forwarded-witness mesh: exactly one diskless
 // peer and every disk anchor carrying a WitnessLocal. Returns the witness + the
 // disk anchors so Config renders explicit connections. Otherwise ok=false and the
-// resource renders as a plain connection-mesh — so single-node and the V3.6b
+// resource renders as a plain connection-mesh — so single-node and the paired
 // LAN-witness case (a diskless peer but no WitnessLocal) are unchanged.
 func (r Resource) witnessSplit() (witness Peer, anchors []Peer, ok bool) {
 	var diskless []Peer

@@ -35,8 +35,8 @@ func main() {
 
 	guest := flag.Bool("guest", false, "run as the in-guest control agent (serve the host channel)")
 	deadman := flag.Bool("deadman", false, "run as the in-guest host-agent deadman")
-	reportCard := flag.Bool("report-card", false, "inspect the host for briard readiness and exit (V3.6a install gate; exit 0 = admit, 1 = refused)")
-	fetchInstall := flag.String("fetch-install", "", "fetch+verify the signed artifact set into <dir> and exit (V3.6a install; env BRIARD_CHANNEL_URL + BRIARD_KEYRING)")
+	reportCard := flag.Bool("report-card", false, "inspect the host for briard readiness and exit (exit 0 = admit, 1 = refused)")
+	fetchInstall := flag.String("fetch-install", "", "fetch+verify the signed artifact set into <dir> and exit (install; env BRIARD_CHANNEL_URL + BRIARD_KEYRING)")
 	flag.Parse()
 
 	// The machine report card -- the free-local installer's first gate.
@@ -106,7 +106,7 @@ func runGuest(ctx context.Context) error {
 	// The cost was concrete and load-bearing -- the guest did all its real shutdown work in ~25s
 	// and then systemd sat on this unit for the full 90s TimeoutStopSec before SIGKILLing it,
 	// which was 90 of the 94 seconds an OS reboot upgrade took. Worse, that SIGKILL is exactly
-	// the power cut V3.17(c2-ii) exists to avoid, arriving on the one machine whose job is not
+	// the power cut the clean-shutdown path exists to avoid, arriving on the one machine whose job is not
 	// losing data.
 	//
 	// Two mechanisms, because one is fast and the other is certain:

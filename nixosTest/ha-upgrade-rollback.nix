@@ -1,6 +1,6 @@
 # The forced-failure path + rollback-with-history-intact.
 #
-# The V3.2b sibling (ha-upgrade.nix) proves a REAL recorder migration *succeeds* with
+# The sibling (ha-upgrade.nix) proves a REAL recorder migration *succeeds* with
 # its data intact. This proves the other half: when the upgrade breaks something that
 # worked before, the health-gate (agent/guest/entrygate) TRIPS, and the
 # pre-upgrade {code + data} snapshot is a valid rollback point that still holds the
@@ -10,7 +10,7 @@
 # regression produces a real `migration_error`, and (2) the real gate returns Rollback on
 # HA's real config-entry states. The live swap-and-reserve under the maintenance bracket
 # is Manager orchestration, unit-tested in agent/guest (managed-upgrade.nix, which proved it end
-# to end on the dummy, was retired with V3.17(c2-v); V3.17(f) rebuilds that proof) — see
+# to end on the dummy, was retired; the lab rollback demo rebuilds that proof) — see
 # the rollback section for why it can't run in a lib.nix rig.
 #
 # The break is a REAL regressed migration, authored deterministically: the briard_canary
@@ -146,8 +146,8 @@ pkgs.testers.runNixOSTest {
     # which is virtio-serial-only — so a bare `systemctl stop <payload>` here makes the running
     # promoter demote + unmount the volume (exactly the hazard the bracket exists to avoid).
     # The real Manager doing the full swap + re-serve is unit-tested in agent/guest; the nested
-    # end-to-end proof (managed-upgrade.nix) was retired with V3.17(c2-v) and is V3.17(f)'s to rebuild
-    # (broken upgrade → gate trips → {code+data} rollback → healthy re-serve; B.28/B.30). What THIS
+    # end-to-end proof (managed-upgrade.nix) was retired and is the lab demo's to rebuild
+    # (broken upgrade → gate trips → {code+data} rollback → healthy re-serve; see the service-install tests0). What THIS
     # test uniquely proves — needing REAL HA — is the two halves that rig can't: the gate trips on a
     # REAL entry regression (above), and the rollback point holds the pre-migration DB with its
     # history intact (here).

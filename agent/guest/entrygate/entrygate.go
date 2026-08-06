@@ -45,7 +45,7 @@ const (
 	// previously-loaded entry landing here is the core regression signal.
 	StateSetupError State = "setup_error"
 	// StateMigrationError is a config-entry migration failure — the upgrade-specific
-	// class (cousin of the recorder schema migration V3.2b proved). Always a
+	// class (cousin of the recorder schema migration). Always a
 	// high-confidence trigger: it only happens because the version bumped, so it is
 	// never an environmental confounder.
 	StateMigrationError State = "migration_error"

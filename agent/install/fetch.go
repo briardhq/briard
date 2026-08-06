@@ -4,7 +4,7 @@
 // It reuses the release keyring (selfupdate.Keyring) as the single verify-or-refuse
 // trust root, but scales to the multi-GB guest image by signing a small MANIFEST rather than
 // each artifact. The keyring verifies the manifest's detached Ed25519 signature (small, held
-// in memory, the exact V3.4c primitive); the manifest then pins every artifact by SHA-256 +
+// in memory, the exact self-update primitive); the manifest then pins every artifact by SHA-256 +
 // size, and each artifact is STREAMED to disk with its hash checked against the signed
 // manifest — never the whole 2.5 GB image in memory. A signed list of hashes is the standard
 // way to extend one signature over large blobs, and it keeps the trust root identical to the
@@ -79,7 +79,7 @@ type Manifest struct {
 
 // Fetcher downloads and verifies the signed artifact set into a staging directory. BaseURL is
 // the release channel root (the manifest + artifacts sit directly under it); Keyring is the
-// V3.4c trust root; Client/Logf are optional (nil → a bounded-timeout client / a discard log).
+// release trust root; Client/Logf are optional (nil → a bounded-timeout client / a discard log).
 type Fetcher struct {
 	BaseURL string
 	Keyring *selfupdate.Keyring

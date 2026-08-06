@@ -1,5 +1,5 @@
 # The maintenance-mode CONTRACT suite. "stop drbd-reactor == maintenance mode" is
-# an abuse that rides on properties nothing enforced; B.28 was a violation of them caught only
+# an abuse that rides on properties nothing enforced; the promote-vs-stop deadlock was a violation of them caught only
 # incidentally, through a flaky managed-upgrade. This asserts the contract DIRECTLY, so the next
 # violation fails a named gate instead of hiding.
 #
@@ -20,7 +20,7 @@
 #   #4 the resume is CLEAN                     — the daemon re-ADOPTS the already-Primary,
 #                                                already-running payload: no demote, no bounce.
 #
-# HERMETIC SINCE V3.17(e4). It used to boot a nested guest under QEMU and drive the lifecycle
+# HERMETIC. Driving it through a nested guest and the agent's verbs would add nothing: drive the lifecycle
 # through the agent's reactor.*/payload.* verbs over virtio-serial (the driver's PAUSE_ONLY hook).
 # Every check above is a read of DRBD or systemd state INSIDE the node, so none of it needed a
 # host on the far side of a channel; moving it onto lib.nix is what lets the fixture guest disk

@@ -83,7 +83,7 @@ pkgs.testers.runNixOSTest {
         "d /var/lib/briard 0755 root root -"
         "d /run/briard 0755 root root -"
       ];
-      environment.systemPackages = [ pkgs.curl ]; # V3.4c: probe the release HTTP host is up
+      environment.systemPackages = [ pkgs.curl ]; # probe the release HTTP host is up
 
       # The FROZEN pivot: it does not self-update (changing it is a rare base-install update),
       # so bugs in the volatile agent can't touch the mechanism. Type=notify + ExecStartPost is
@@ -178,7 +178,7 @@ pkgs.testers.runNixOSTest {
     machine.fail("test -e ${trialMarker}")     # no trial marker → no revert code path ran
     print("4) power loss mid-arm ran committed v2, no commit, no revert code")
 
-    # === 5) V3.4c END-TO-END: a SIGNED artifact fetched over HTTP is verified, staged, trialed
+    # === 5) END-TO-END: a SIGNED artifact fetched over HTTP is verified, staged, trialed
     #        through the frozen pivot, and committed. The fetch+verify+stage+arm is the REAL
     #        agent/selfupdate code (not a manual install), driven against a live HTTP release host
     #        and a real Ed25519 keyring. ===
@@ -204,7 +204,7 @@ pkgs.testers.runNixOSTest {
     assert " v4" in committed(), f"signed fetch did NOT commit, committed={committed()!r}"
     print("5) signed artifact fetched over HTTP, verified, trialed, committed v4")
 
-    # === 6) V3.4c REFUSE-AND-STAY end-to-end: a TAMPERED artifact (valid-looking but not signed
+    # === 6) REFUSE-AND-STAY end-to-end: a TAMPERED artifact (valid-looking but not signed
     #        by the release key) and an UNSIGNED fetch are both refused — verify fails before any
     #        disk write, so nothing stages and the committed binary is kept.
     #        [[verification-assertions-must-fail]] — the refusal must actually fire. ===
@@ -224,6 +224,6 @@ pkgs.testers.runNixOSTest {
     assert " v4" in committed(), f"an unsigned fetch changed the committed binary, committed={committed()!r}"
     print("6) tampered + unsigned artifacts refused over HTTP — committed v4 kept (refuse-and-stay)")
 
-    print("V3.4b/c: the frozen Type=notify pivot commits good updates (incl. signed HTTP fetch) and reverts/refuses broken, lost, or unsigned ones")
+    print("the frozen Type=notify pivot commits good updates (incl. signed HTTP fetch) and reverts/refuses broken, lost, or unsigned ones")
   '';
 }

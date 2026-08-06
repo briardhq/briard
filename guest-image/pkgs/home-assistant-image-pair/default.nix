@@ -1,5 +1,5 @@
 # The HA upgrade-pair fixture: two digest-pinned HA images that straddle a
-# real recorder schema migration, so V3.2b/c/d can drive a *real* `Manager.Upgrade`
+# real recorder schema migration, so the upgrade tests can drive a *real* `Manager.Upgrade`
 # (not a dummy) through the pipeline and assert the DB actually migrated + survived.
 #
 # Same hermetic-pin discipline as ./home-assistant-image: pull the
@@ -14,8 +14,8 @@
 # stayed 53 across the ENTIRE 2026 line (2026.1 … 2026.7.1 all = 53).
 #
 #   ⇒ FINDING: there is NO intra-2026 recorder schema migration. A literal
-#     `2026.x → 2026.y` pair (as V3.2 was first phrased) crosses zero migrators —
-#     it would be the silent no-op V3.2a is told to avoid. The pair MUST straddle
+#     `2026.x → 2026.y` pair crosses zero migrators —
+#     it would be the silent no-op this fixture exists to avoid. The pair MUST straddle
 #     the 2025 line, where the bumps actually live.
 #
 # Chosen pair — the tightest one that crosses a migrator that TOUCHES SQLITE (HA's
@@ -39,12 +39,12 @@
 # distinguish pre/post, so v52's ADD COLUMN is effectively a no-op on our fresh
 # from-DB (the backfill has ~no rows too). What a real migration provably moves is the
 # schema_changes ledger: HA-to must detect 51 < 53 and record migrators 52+53. So
-# V3.2b/d assert on schema_version 51↔53 (+ history preserved), not on the column.
+# The upgrade tests assert on schema_version 51↔53 (+ history preserved), not on the column.
 #
 # One month of application delta (2025.11 → 2025.12) keeps unrelated integration
 # churn out of the way, isolating the recorder migration — the point of the fixture.
 #
-# Reversibility (feeds the rollback-safety analysis + V3.2d): HA recorder
+# Reversibility (feeds the rollback-safety analysis + the upgrade testsd): HA recorder
 # migrations are FORWARD-ONLY — there is no v53→v51 down-migration. Our rollback
 # does NOT need one: it restores the whole pre-upgrade btrfs snapshot of the data
 # subvolume (recorder DB + `.storage`), which brings back the schema-51 DB file

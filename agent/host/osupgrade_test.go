@@ -72,7 +72,7 @@ func newTestUpgrade(t *testing.T, fixture string) *osUpgrade {
 	return newOSUpgrade(cfg, nil, dialStatus(t, fixture), guest.Config{}, func(string, ...any) {})
 }
 
-// The B.54 gate. A reboot is a failover on an HA pair, and scheduling a failover is the cloud's
+// The handover gate. A reboot is a failover on an HA pair, and scheduling a failover is the cloud's
 // job -- so a node that would hand its work to a peer declines instead of demoting itself.
 func TestRebootUpgradeDeclinesWhenAPeerCanTakeOver(t *testing.T) {
 	u := newTestUpgrade(t, "status-primary.json") // node2 is connected, diskful, UpToDate
@@ -103,7 +103,8 @@ func TestRebootUpgradeDeclinesWhenAPeerCanTakeOver(t *testing.T) {
 // status-lone-anchor is the case that pins the predicate down. A sole diskful anchor beside a
 // connected witness is Primary AND fully quorate AND has nobody to take over -- so it is the one
 // fixture where "quorate without me" and "someone can take over" disagree. Swap the gate to the
-// quorum-shaped test B.54 warns against and this test goes red while every other one stays green:
+// quorum-shaped test this gate warns against, and this test goes red while every other one
+// stays green:
 // the node would sail through, reboot, and take the house down to install an update.
 func TestRebootUpgradeProceedsWithNoSuccessor(t *testing.T) {
 	for _, fixture := range []string{
@@ -156,7 +157,7 @@ func TestRebootUpgradeDeclinesWhenTheClusterIsUnreadable(t *testing.T) {
 // no payload verb, no data snapshot, and exactly one activation on the failing run.
 //
 // What they cannot do is prove the rollback LEG. Restoring the point means stopping a real VM
-// and reverting a real qcow2, neither of which exists in a unit test; that is V3.17(f)'s, on
+// and reverting a real qcow2, neither of which exists in a unit test; that is the lab7(f)'s, on
 // the shipped disk. What is proven here is the decision to go there, and that nothing was put
 // back in band on the way.
 
@@ -328,7 +329,7 @@ func TestSwitchUpgradeCommitsWithoutTouchingTheWorkload(t *testing.T) {
 		t.Errorf("want the rollback point taken then dropped, got %q", got)
 	}
 	if !x.ran("nix-collect-garbage") {
-		t.Error("the displaced generation was never collected (V3.17d: commit is GC's trigger)")
+		t.Error("the displaced generation was never collected (commit is GC's trigger)")
 	}
 	// The quiesce is the promoter hold, and nothing else.
 	if !x.ran("systemctl stop drbd-reactor.service") || !x.ran("systemctl start drbd-reactor.service") {
@@ -356,7 +357,7 @@ func TestSwitchUpgradeRollsBackThroughTheDiskNotAnInBandSwitchBack(t *testing.T)
 		t.Fatal("a gate that never passes must not commit")
 	}
 	// It went to the rollback leg. That leg then fails here, because a unit test has no disk to
-	// restore -- proving it was ATTEMPTED is the assertion this rig can carry; V3.17(f) proves
+	// restore -- proving it was ATTEMPTED is the assertion this rig can carry; the lab demo (f) proves
 	// it works, on the shipped artifact.
 	if !strings.Contains(err.Error(), "rollback") {
 		t.Errorf("a tripped gate must go to the rollback leg; got %v", err)

@@ -1,5 +1,5 @@
 // Command briard-selfupdate-stub is a TEST-ONLY harness for the self-update pivot and the
-// V3.4c signed-fetch path (nixosTest/agent-selfupdate.nix), built by nixosTest/selfupdate-stub.nix.
+// Signed-fetch path (nixosTest/agent-selfupdate.nix), built by nixosTest/selfupdate-stub.nix.
 // It is not shipped with the product — it exists only so the mechanism can be exercised
 // hermetically, without a full nested-VM guest bring-up.
 //

@@ -14,7 +14,7 @@ import (
 // "AGE-SECRET-KEY-…") is needed only to *restore* and stays with the household. The host
 // generates the pair once and holds it in its node-local state, exportable so the user
 // can escrow the Identity off-box — without it, a fully-lost home cannot decrypt its own
-// backups (durable cross-node/off-site key custody is the DR follow-on/B.10).
+// backups (durable cross-node/off-site key custody is the DR follow-on).
 type Key struct {
 	Identity  string // AGE-SECRET-KEY-… (private; restore only)
 	Recipient string // age1…            (public; seal a backup)
@@ -24,7 +24,7 @@ type Key struct {
 // one (0600) on first use. The host holds this in its node-local state so every backup
 // seals to the *same* recipient — any backup is then restorable with the one identity.
 // The file is the household's key of record; the host should surface it for the user to
-// escrow off-box (without it, a fully-lost home can't decrypt its backups —/B.10).
+// escrow off-box (without it, a fully-lost home can't decrypt its backups).
 func LoadOrCreateKey(path string) (Key, error) {
 	b, err := os.ReadFile(path)
 	if err == nil {

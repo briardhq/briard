@@ -2,7 +2,7 @@
 # NESTED QEMU and drives DRBD bring-up over the virtio-serial channel, converging to
 # quorate Primary, then holds it in its observe loop. This is the integration test the
 # net.Pipe unit tests stand in for, and the end-to-end proof that the host path
-# promoted out of the driver actually works. Also covers B.22a+B.23 reconnect: a frozen
+# promoted out of the driver actually works. Also covers reconnect: a frozen
 # guest drops the channel and the agent re-dials + resyncs past the stale in-flight reply
 # rather than going blind. Heavy (a nested VM + a multi-GB guest disk), so it rides the
 # `integration` tag; `nix flake check` boots no VM tests. Run:
@@ -44,7 +44,7 @@ pkgs.testers.runNixOSTest {
     host.succeed("truncate -s 512M /tmp/data.img")
 
     # Run the product agent (host mode = no --guest): boots the guest, drives the
-    # ordered bring-up (data -> VIP, no payload -- V3.15 ships zero services), then holds it in
+    # ordered bring-up (data -> VIP, no payload -- the shipped disk runs none), then holds it in
     # the observe loop so systemd-run stays up. Same env contract the driver used (ConfigFromEnv).
     host.succeed(
         "systemd-run --unit=briard-agent --collect "
@@ -64,7 +64,7 @@ pkgs.testers.runNixOSTest {
     # The whole point: L1 reaches Briard's front door at the agent-claimed VIP. This boots the
     # SHIPPED disk, so what answers here is the node itself, not a workload baked in for the test.
     host.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=90)
-    # The V1.0 piece beyond the driver: the standing observe loop reports the *correct*
+    # The piece beyond the driver: the standing observe loop reports the *correct*
     # converged NodeStatus -- quorate primary AND healthy (a failable assertion:
     # health follows the real probe, so it only flips true once the front door actually serves).
     host.wait_until_succeeds(
@@ -72,7 +72,7 @@ pkgs.testers.runNixOSTest {
         timeout=60,
     )
 
-    # --- B.22a + B.23: the host recovers a dropped control channel ---
+    # --- the host recovers a dropped control channel ---
     # Freeze the nested guest (SIGSTOP the guest QEMU) so the host's next control call
     # blocks and hits its 5 s deadline; the wire watcher then closes the channel
     # (ErrChannelDown) -- the event that, older, blinded the host to the guest
@@ -94,7 +94,7 @@ pkgs.testers.runNixOSTest {
         f"journalctl -u briard-agent --since='{since}' | grep -q 'healthy=true'",
         timeout=60,
     )
-    print("host recovered a dropped control channel (B.22a re-dial + B.23 resync)")
+    print("host recovered a dropped control channel (re-dial + resync)")
     print(host.succeed("journalctl -u briard-agent | tail -30"))
   '';
 }

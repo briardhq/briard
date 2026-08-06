@@ -119,6 +119,6 @@ pkgs.testers.runNixOSTest {
     assert qemu_before == host.succeed("pgrep -f guest.qcow2").strip().splitlines()[0], "guest changed on recovery"
     host.succeed("curl -fsS http://192.168.1.100/healthz")
 
-    print("V3.4d: a lone node holds (keeps serving) when its host agent dies — the deadman never self-outages")
+    print("a lone node holds (keeps serving) when its host agent dies — the deadman never self-outages")
   '';
 }

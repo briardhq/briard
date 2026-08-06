@@ -2,7 +2,7 @@
 //
 // It is a MODE of the agent binary, not a second one. The binary was already a multitool
 // (--guest, --deadman, --report-card, --fetch-install), and the decisive argument against a
-// separate CLI is self-update: V3.4b built a single-binary story, so a second binary would need
+// separate CLI is self-update is a single-binary story, so a second binary would need
 // its own signing, staging and update path PLUS a version-lockstep story with the agent — and a
 // CLI speaking api.Directive to a differently-versioned agent is a bug class that one binary
 // makes structurally impossible.

@@ -5,7 +5,7 @@
 # promote and start the ordered unit {promote → data mount → payload → VIP}, then
 # assert HA actually boots and serves at the VIP — and that its recorder SQLite +
 # `.storage` landed on the DRBD btrfs subvolume. Single node:
-# this validates the payload wiring, not failover (that's M1.2), and HA is heavy
+# this validates the payload wiring, not failover (that is ha-failover), and HA is heavy
 # enough that one instance is the right cost.
 { pkgs, guestModule }:
 
@@ -66,7 +66,7 @@ pkgs.testers.runNixOSTest {
     health = node1.succeed("curl -fsS http://192.168.1.100/healthz")
     assert "service healthy" in health, f"/healthz with HA installed said: {health!r}"
 
-    # The M1.1 claim: HA's state landed on the DRBD subvolume — the recorder SQLite
+    # The claim: HA's state landed on the DRBD subvolume — the recorder SQLite
     # and the `.storage` config, so they replicate + snapshot as one unit.
     node1.wait_until_succeeds("test -f /var/lib/briard/ha/home-assistant_v2.db", timeout=60)
     node1.succeed("test -d /var/lib/briard/ha/.storage")

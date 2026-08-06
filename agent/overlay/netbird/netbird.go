@@ -136,7 +136,7 @@ func (p *Provider) Health(ctx context.Context) (overlay.Health, error) {
 		PeersUp: connected,
 		// Relayed when every connected peer is on relay (no direct path at all).
 		// A single direct peer flips it false. On hosted netbird.io behind the
-		// fleet's shared outer NAT this is the norm (see V1.5 NB.2 finding).
+		// fleet's shared outer NAT this is the norm.
 		Relayed: connected > 0 && relayed == connected,
 	}, nil
 }

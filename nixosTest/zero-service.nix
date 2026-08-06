@@ -4,7 +4,7 @@
 # the VIP comes up, and the front door answers there.
 #
 # It is the counterpart to every other test in this directory, which select the dummy fixture
-# into the payload slot. Before V3.15 that fixture was the slot's DEFAULT, so the shipped disk
+# into the payload slot. That fixture is never the default, so the shipped disk
 # carried a tick counter and nothing anywhere booted the shape a stranger actually installs —
 # the gap this test closes and then keeps closed.
 #

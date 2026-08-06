@@ -305,7 +305,7 @@ func TestApplyDirectiveUpgradeEscalates(t *testing.T) {
 	}
 }
 
-// The V2.2b cert handshake: a cert-request makes the node generate a keypair + CSR and queue
+// The cert handshake: a cert-request makes the node generate a keypair + CSR and queue
 // it for upload; the follow-up cert directive pairs the returned cert with the node's stashed
 // key and writes both to the volume. The key is node-generated and never came from the cloud.
 func TestApplyDirectiveCert(t *testing.T) {

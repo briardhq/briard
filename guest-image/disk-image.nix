@@ -7,7 +7,7 @@
 # The deliberately-broken generation that used to live here (`.brokenSystem`: the payload
 # container run with BRIARD_BROKEN=1) went with managed-upgrade.nix (c2-v). It was
 # PAYLOAD-derived, which is what dated it: the OS upgrade it fed no longer touches the payload
-# at all, and V3.17(f)'s broken generation breaks the FRONT DOOR instead — an ordinary delta on
+# at all, and the lab rollback demo's broken generation breaks the FRONT DOOR instead — an ordinary delta on
 # the shipped disk, fetched over the cache like any other target, needing no argument here.
 #
 # stageImages (default none) bakes extra payload image tarballs into the disk and warms
@@ -35,7 +35,7 @@
 # payloadModule (default null) selects a service into the payload slot. The DEFAULT — none — is
 # the shipped artifact: `install.sh` lays this disk down and the node comes up running no
 # workload at all. Tests that need a payload to write checkable data pass the fixture
-# (nixosTest/dummy-payload.nix), which is why there is a second disk build at all; V3.16's
+# (nixosTest/dummy-payload.nix), which is why there is a second disk build at all; a runtime install's
 # runtime service install removes the need for it, and this argument with it.
 #
 # bakeTargets (default true) decides whether the upgrade-target generations above are also
@@ -121,7 +121,7 @@ let
         "net.ifnames=0" # predictable eth0/eth1 (the tapped service NIC -> eth1, the VIP)
       ];
       # Forward the journal to ttyS0 so the captured serial log shows systemd +
-      # drbd-reactor activity during an upgrade (debugging M3.3).
+      # drbd-reactor activity during an upgrade.
       services.journald.extraConfig = "ForwardToConsole=yes\nMaxLevelConsole=info";
 
       # drbd.conf includes the .res files the agent drops at runtime into a
@@ -154,7 +154,7 @@ let
         # then Serve() returns nil on the clean EOF when the host disconnects (wire.go)
         # -- so `agent --guest` exits 0. The reconnect design (host.go) needs it
         # back on the port for the *next* host connection, which a genuine disconnect
-        # (host-agent restart -> V3.4 self-update; or a re-adopt) produces. `on-failure`
+        # (host-agent restart -> self-update; or a re-adopt) produces. `on-failure`
         # would NOT restart a clean exit, leaving the port dead and the new host's
         # handshake blocked. A virtio-serial read blocks (never EOF-loops) while no host
         # is connected, so a reopened port just waits -- no restart flapping. StartLimit
@@ -216,7 +216,7 @@ let
   #
   # BAKING A TARGET IS THE OLD WAY, and it is being unwound. It existed because the
   # guest had no substituter, so the only way a closure could ever reach it was at image-build
-  # time — the very gap V3.17 was filed for. Each baked target is a WHOLE SECOND OS CLOSURE in
+  # time — the very gap the binary cache closes. Each baked target is a WHOLE SECOND OS CLOSURE in
   # the image, so this list is what made the fixture disk expensive, not the ~8 MB payload.
   # A test target belongs on a real (in-test) binary cache instead — cheaper, and a truer
   # rehearsal of how a field node receives every generation. `v1System`/`rebootSystem` are the

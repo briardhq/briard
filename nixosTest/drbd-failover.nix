@@ -4,7 +4,7 @@
 # (quorum majority) and a real failure. Kill the elected primary and assert the
 # survivors — which still hold quorum (2 of 3) — promote one of their own,
 # reclaim the VIP, and serve the dummy's last persisted tick (replicated under
-# protocol C). The minority self-fence is the separate M0.2b (drbd-fence).
+# protocol C). The minority self-fence is the separate drbd-fence test.
 { pkgs, guestModule }:
 
 let

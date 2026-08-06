@@ -67,7 +67,7 @@ func (h *hostSelfUpdater) Restart(ctx context.Context) error { return h.restart(
 
 // systemdRestart restarts unit in a DETACHED transient unit (systemd-run), so the restart job
 // isn't in the cgroup of the agent process it is about to replace and can't be torn down with it
-// -- the same decoupling V3.4a proved for the guest. --collect reaps the transient unit after it
+// -- the same decoupling used for the guest. --collect reaps the transient unit after it
 // exits so a repeated update doesn't leave stale failed units behind.
 func systemdRestart(ctx context.Context, unit string) error {
 	cmd := exec.CommandContext(ctx, "systemd-run", "--collect",

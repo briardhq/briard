@@ -1,5 +1,5 @@
 #!/bin/sh
-# publish-cache.sh — V3.17(a): publish the guest OS closure to our nix binary
+# publish-cache.sh — publish the guest OS closure to our nix binary
 # cache, so a field guest can receive a new system closure.
 #
 # THE MODEL (settled 2026-07-30, after the first attempt failed against nix).

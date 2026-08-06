@@ -1,4 +1,4 @@
-# V1.2a (converge-and-serve, per-service OCI form) — the PRIMARY converge case
+# Converge-and-serve, per-service OCI form — the PRIMARY converge case
 #. The payload writes the service data, so its OCI image is the
 # Data-format identity. The data carries the pinned image ref — here an IMMUTABLE
 # CONTENT DIGEST (the image id), proving the pin is by content, not a mutable tag — and a
@@ -13,7 +13,7 @@
 let
   h = import ./lib.nix { inherit pkgs guestModule; };
   # A distinct "v1" payload image (a label makes it a different digest from the default
-  # v0), pre-staged on every node — the warm-standby that M1.1 does in production.
+  # v0), pre-staged on every node — the warm-standby production does.
   dummyV1 = pkgs.dockerTools.buildImage {
     name = "briard-dummy";
     tag = "v1";
