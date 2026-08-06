@@ -83,9 +83,9 @@ type upgrader interface {
 	UpgradePayload(ctx context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error)
 	Upgrade(ctx context.Context, target string) (rolledBack bool, err error)
 	RebootUpgrade(ctx context.Context, target string) (rolledBack bool, err error)
-	Stage(ctx context.Context, closure string, src guestagent.StageSource) error             // V3.17b: pull the closure in BEFORE anything switches to it
+	Stage(ctx context.Context, closure string, src guestagent.StageSource) error             //b: pull the closure in BEFORE anything switches to it
 	ActivationMethod(ctx context.Context, target string) (guest.Activation, []string, error) // V3.17c1: switch-only or reboot-only, decided before activating
-	WriteCert(ctx context.Context, cert, key string) error                                   // V1.6b: apply a renewed cert to the vol
+	WriteCert(ctx context.Context, cert, key string) error                                   //: apply a renewed cert to the vol
 }
 
 // selfUpdater is the slice of the host-agent self-update the agent-update directive drives
@@ -150,7 +150,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 		// required spec.Name, which silently made the SHIPPED node un-upgradable: a fresh
 		// install has the zero ServiceSpec, so every OS update it was ever offered came back
 		// "failed". That condition dates from when every anchor carried a payload and
-		// "no service" meant "nothing to upgrade"; V3.15 made zero services the shipped state
+		// "no service" once meant "nothing to upgrade"; zero services is the shipped state
 		// and the two stopped being the same statement. The system closure is a property of
 		// the NODE, so what happens to run on top of it cannot be a precondition for updating it.
 		if up == nil || d.Payload == "" {
@@ -303,7 +303,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 			return failed(err.Error())
 		}
 		// Staged + armed. The host loop restarts the unit once this outcome is acked, so the
-		// V3.4b pivot trials it; convergence is confirmed via NodeStatus.AgentVersion, not here.
+		// The pivot trials it; convergence is confirmed via NodeStatus.AgentVersion, not here.
 		logf("directive agent-update: staged + armed %s (restart pending)", u.Version)
 		return done
 	default:
@@ -312,9 +312,9 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 	}
 }
 
-// escalate pushes an alert when an upgrade fails (/ V1.3): upgrades are rare, so this
+// escalate pushes an alert when an upgrade fails: upgrades are rare, so this
 // isn't fatigue -- and a failure includes a *wedged* rollback (the RollbackTimeout expired
-// mid-recovery), the case B.9 exists to surface instead of hanging silently. Best-effort;
+// mid-recovery), the case the rollback bound exists to surface instead of hanging silently. Best-effort;
 // nil notifier (witness) is a no-op.
 func escalate(ctx context.Context, n notify.Notifier, service, kind, target string, cause error) {
 	if n == nil {

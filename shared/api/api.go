@@ -71,7 +71,7 @@ type NodeStatus struct {
 	Healthy  bool              `json:"healthy"`
 	// Tenant is the tenant this node was assigned at registration. Single-tenant
 	// today (DefaultTenant); the cloud treats it as advisory -- authoritative binding of
-	// tenant to the node's identity is V2.1b, so the controller keys storage on its own
+	// tenant to the node's identity is the cloud's job, so the controller keys storage on its own
 	// tenant, not this self-asserted value. Empty on a node that hasn't registered.
 	Tenant string `json:"tenant,omitempty"`
 	// Image is the payload OCI ref this node is currently serving. It makes a
@@ -146,7 +146,7 @@ type CloudDiag struct {
 // StoreStats is per-table row counts plus the on-disk size (DBBytes 0 for the in-memory Fake).
 // The soak watches these for unbounded growth: NodeStates must stay flat (upsert = one row per
 // node, so a climb means ingest is leaking rows per heartbeat), Events grow only on transitions
-// (legitimate), and the metric tiers are held by V2.1e retention.
+// (legitimate), and the metric tiers are held by retention policy.
 type StoreStats struct {
 	NodeStates    int64 `json:"node_states"`
 	Events        int64 `json:"events"`
@@ -188,7 +188,7 @@ const (
 )
 
 // Directive kinds the agent understands. V1.1d proves the down-channel with cheap,
-// safe directives; V1.2 adds "upgrade" (routed to guest.Manager).
+// safe directives plus "upgrade" (routed to guest.Manager).
 const (
 	DirectiveNoop    = "noop"    // acknowledge only -- proves the round-trip
 	DirectiveLog     = "log"     // agent logs Payload -- push a marker/instruction to a node
@@ -252,7 +252,7 @@ const (
 	//                        (keeps its data); a blank joiner (anchor/witness) brings up and resyncs
 	//                        as SyncTarget. The cloud computes the mesh and is the authorized sender
 	//                       ; a stub injects it in the test. Blank-join only — re-homing
-	//                        an already-seeded island is V3.6c.
+	//                        an already-seeded island is cloud-composed.
 	DirectiveHandover = "handover" // Payload = "" (plain), "keep-masked", or "unmask". Give this node's
 	//                        Work to a peer -- a PLANNED failover, which is what lets a
 	//                        healthy node reboot into a new generation while its peer serves the house.
@@ -272,7 +272,7 @@ const (
 )
 
 // CertBundle is a renewed cert the controller pushes down (JSON-encoded into a DirectiveCert's
-// Payload). Cert-only since V2.2b: the node generated the keypair and holds the private key, so
+// Payload). Cert-only: the node generated the keypair and holds the private key, so
 // only the signed certificate crosses the wire ([[cloud-issues-certs-not-node]] — the key never
 // leaves home). The cloud/controller schedules + issues (it holds the DNS token + does DNS-01);
 // the node pairs this cert with its stashed key and applies both to the replicated volume.
@@ -294,8 +294,7 @@ type AgentUpdate struct {
 	Sig     string `json:"sig"`     // base64 detached Ed25519 signature over the exact artifact bytes
 }
 
-// MeshPeer is one node's placement in a DRBD pairing mesh. The sender (the cloud, or the
-// V3.6b test) computes the whole mesh and sends the same peer set to every node; each renders it
+// MeshPeer is one node's placement in a DRBD pairing mesh. The sender (the cloud, or a pairing test) computes the whole mesh and sends the same peer set to every node; each renders it
 // into its DRBD .res. Disk empty marks the diskless witness (the quorum tiebreaker).
 type MeshPeer struct {
 	Name    string `json:"name"`
@@ -321,7 +320,7 @@ type MeshSpec struct {
 }
 
 // MeshWitness carries the host-side cloud-witness forwarder wiring for a managed pairing.
-// Non-nil only when the mesh's diskless voter is the forwarded V3.1d cloud witness, reached through
+// Non-nil only when the mesh's diskless voter is the forwarded cloud witness, reached through
 // each anchor's OWN host witness-forwarder over a private guest↔host link ([[cloud-witness-v3-1d]],
 // [[logic-on-host-by-default]]). The recipient anchor uses it to (a) render the explicit-connection
 // .res (LocalAddr → drbd.Peer.WitnessLocal; the diskless peer's mesh Address is the host forwarder

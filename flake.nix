@@ -13,7 +13,7 @@
         system = "x86_64-linux";
         overlays = [ self.overlays.default ];
       };
-      # V3.7f — the release id, DERIVED FROM THE TREE. Shape `<epoch>.<commit-date>.<short-rev>`,
+      # The release id, DERIVED FROM THE TREE. Shape `<epoch>.<commit-date>.<short-rev>`,
       # e.g. `v3.20260806.92d4eee`: the epoch carries the only high-level semantics we have (this
       # is an epoch scheme, not semver); the commit date is quasi-incremental and readable at a
       # glance (same-day collisions are expected and fine); the short rev makes it unique AND
@@ -36,7 +36,7 @@
         overlay = self.overlays.default;
       };
       # The cloud-coupled tests + the cloud operator apps, layered in ONLY when the
-      # private half is present. The public tree (extracted per V3.7a) simply does not carry
+      # private half is present. The public tree simply does not carry
       # `outputs-private.nix`, so `.#store`, `.#witness-*` and `nix run .#regen-schema` cease
       # to exist rather than break — the whole point of the delete-and-build assertion.
       private =
@@ -97,10 +97,10 @@
         });
         drbd-reactor = final.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = final.callPackage ./nixosTest/dummy-service/package.nix { };
-        reverse-proxy = final.callPackage ./reverse-proxy/package.nix { }; # V1.6a/V3.15 front door at the VIP
+        reverse-proxy = final.callPackage ./reverse-proxy/package.nix { }; # front door at the VIP
         # HA as a digest-pinned upstream OCI image — the real payload.
         home-assistant-image = final.callPackage ./guest-image/pkgs/home-assistant-image { };
-        # V3.2a — the upgrade-pair fixture: {from = 2025.11.0 (schema 51); to =
+        # The upgrade-pair fixture: {from = 2025.11.0 (schema 51); to =
         # 2025.12.0 (schema 53)}, straddling the recorder v52 `unit_class` migration.
         home-assistant-upgrade-pair = final.callPackage ./guest-image/pkgs/home-assistant-image-pair { };
       };
@@ -109,9 +109,9 @@
         drbd-reactor = pkgs.callPackage ./guest-image/pkgs/drbd-reactor { };
         dummy-service = pkgs.callPackage ./nixosTest/dummy-service/package.nix { };
         home-assistant-image = pkgs.callPackage ./guest-image/pkgs/home-assistant-image { };
-        # V3.2a upgrade-pair, surfaced flat + by name so the FOD sha256 can be
+        # The upgrade-pair, surfaced flat + by name so the FOD sha256 can be
         # filled with `nix build .#home-assistant-image-2025_11` (see the pair's
-        # refresh procedure) and V3.2b can build each end directly.
+        # refresh procedure) and each end can be built directly.
         home-assistant-image-2025_11 = (pkgs.callPackage ./guest-image/pkgs/home-assistant-image-pair { }).from;
         home-assistant-image-2025_12 = (pkgs.callPackage ./guest-image/pkgs/home-assistant-image-pair { }).to;
         # The nixpkgs-pinned Postgres, surfaced by name so the lab soak (soak-demo.sh, a
@@ -165,7 +165,7 @@
 
       devShells = forAllSystems (pkgs: {
         # V0 dev shell: the Go toolchain + LSP/lint. Harness deps (qemu,
-        # drbd-utils, nixosTest plumbing) get added with S0.5/S0.6.
+        # drbd-utils, nixosTest plumbing) are added as needed.
         default = pkgs.mkShell {
           packages = with pkgs; [
             go

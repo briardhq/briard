@@ -51,7 +51,7 @@ type Health struct {
 // The Manager captures a Baseline before quiesce (old payload still serving), then after
 // the floor reports ready calls Assess to settle and judge the post-upgrade signal. A
 // Rollback verdict trips the {code+data} rollback; Hold keeps the upgrade but surfaces
-// it (freeze/notify delivery is V3.5 — until then Hold leans on the rollback window +
+// it (Hold leans on the rollback window +
 // user-as-sensor); Pass keeps it silently. A failure to capture or assess degrades to
 // the floor alone — S1 never blocks or reverts an upgrade because its own telemetry
 // failed (the safe direction).
@@ -151,7 +151,7 @@ type Config struct {
 	// rest. 0 = no GC (unbounded, the older behaviour).
 	SnapshotRetention int
 	// RollbackTimeout bounds recovery. Rollback runs on a detached context (a
-	// tripped upgrade deadline must not cancel recovery — M3.2), so it was unbounded: a
+	// tripped upgrade deadline must not cancel recovery), so it was unbounded: a
 	// wedged guest hung recovery forever, silently. This caps it, so a stuck rollback
 	// returns a deadline error the caller can escalate (the notifier) instead of
 	// hanging. Zero defaults; the detached context still means the upgrade deadline
@@ -177,7 +177,7 @@ func NewManager(ctl control, cfg Config) *Manager {
 		cfg.gateInterval = 2 * time.Second
 	}
 	if cfg.healthPollTimeout == 0 {
-		cfg.healthPollTimeout = 15 * time.Second // B.13: bound each detached health poll (> the 5s probe)
+		cfg.healthPollTimeout = 15 * time.Second // bound each detached health poll (> the 5s probe)
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
@@ -186,7 +186,7 @@ func NewManager(ctl control, cfg Config) *Manager {
 		cfg.idFn = func() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
 	}
 	if cfg.RollbackTimeout == 0 {
-		cfg.RollbackTimeout = 5 * time.Minute // B.9: bound recovery so a wedged guest can't hang it forever
+		cfg.RollbackTimeout = 5 * time.Minute // bound recovery so a wedged guest can't hang it forever
 	}
 	return &Manager{ctl: ctl, cfg: cfg}
 }
@@ -512,7 +512,7 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 		return ref, m.rollbackPayload(ctx, spec, ref, e)
 	}
 	m.cfg.Logf("upgrade %s: healthy, kept", spec.Name)
-	m.gcSnapshots(ctx, spec) // V1.2b: bound accumulated snapshots (best-effort)
+	m.gcSnapshots(ctx, spec) // bound accumulated snapshots (best-effort)
 	return ref, nil
 }
 
@@ -687,7 +687,7 @@ func (m *Manager) CaptureBaseline(ctx context.Context) Readiness {
 
 // Assess runs the differential S1 gate above the liveness floor. It returns a
 // non-nil error only on a Rollback verdict (the caller trips {code+data} rollback); a
-// Hold keeps the upgrade but is surfaced loudly (freeze/notify delivery is V3.5), and a
+// Hold keeps the upgrade but is surfaced loudly, and a
 // Pass keeps it silently. A nil assessor, uncaptured baseline, or an assess failure is a
 // no-op — never an auto-rollback on our own signal breaking.
 func (m *Manager) Assess(ctx context.Context, r Readiness) error {
