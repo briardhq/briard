@@ -140,7 +140,7 @@ func (r Resource) witnessSplit() (witness Peer, anchors []Peer, ok bool) {
 // ReactorConfig renders the drbd-reactor promoter snippet: the ordered unit that
 // runs on the primary only, in start order (reverse on demote). drbd-reactor —
 // not this code — drives that lifecycle. start lists the systemd
-// units in the order they must come up (workload → VIP; DESIGN §2, §9.1).
+// units in the order they must come up (workload → VIP).
 func ReactorConfig(resource string, start []string) string {
 	quoted := make([]string, len(start))
 	for i, u := range start {

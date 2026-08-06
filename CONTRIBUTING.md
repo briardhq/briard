@@ -99,19 +99,14 @@ nix build .#tests.drbd-failover -L      # one test
 nix build .#drbd                        # a whole tag
 ```
 
-## A note on comment markers
+## Where the design lives
 
-Comments throughout the tree cite short internal identifiers — `V3.6d`, `B.40`, `M1.1`, `S0.5`,
-and section references like `DESIGN §7.4`. These point into our private planning and design
-documents. They are kept for provenance, so a decision recorded in a comment can be traced to the
-reasoning behind it, and dropping them would destroy that trail without making the code any clearer.
+[ARCHITECTURE.md](ARCHITECTURE.md) is the public account of the design, written to be read rather
+than referenced. Comments in the tree explain what the code does and why it is shaped the way it
+is; the longer decision history sits in our own planning documents, which are not published.
 
-You cannot open the documents they refer to, and you do not need to: every comment that carries one
-also says what it means in plain language. Treat them as footnote markers and ignore them. New
-contributions do not need to invent them.
-
-[ARCHITECTURE.md](ARCHITECTURE.md) is the public account of the same design, written to be read
-rather than referenced.
+Nothing here should require them. If a comment only makes sense with a document you cannot open,
+that is a bug in the comment — please report it.
 
 ## Issues, discussions, and security
 

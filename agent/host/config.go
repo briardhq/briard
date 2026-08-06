@@ -75,7 +75,7 @@ func ConfigFromEnv() Config {
 	}
 	cfg := Config{
 		QEMUBinary:  env("QEMU", "qemu-system-x86_64"),
-		QEMUDataDir: os.Getenv("QEMU_DATADIR"), // "" -> qemu default; the V3.6a bundle sets <prefix>/share/qemu
+		QEMUDataDir: os.Getenv("QEMU_DATADIR"), // "" -> qemu default; the bundle sets <prefix>/share/qemu
 		Accel:       env("ACCEL", "kvm:tcg"),
 		MemoryMB:    atoi(os.Getenv("MEMORY_MB"), 2048),
 		Cores:       atoi(os.Getenv("CORES"), 2),
@@ -93,8 +93,8 @@ func ConfigFromEnv() Config {
 		AdminSock:  env("ADMIN_SOCK", "/run/briard/admin.sock"),
 		ServiceTap: os.Getenv("SERVICE_TAP"),
 		SystemTap:  os.Getenv("SYSTEM_TAP"),
-		WitnessTap: os.Getenv("WITNESS_TAP"),  // eth3 private witness link (V3.6c); "" -> no witness NIC
-		NetMode:    os.Getenv("NET_MODE"),     // "" (bridge, default) | "macvtap" (V3.6d, §5)
+		WitnessTap: os.Getenv("WITNESS_TAP"),  // eth3 private witness link; "" -> no witness NIC
+		NetMode:    os.Getenv("NET_MODE"),     // "" (bridge, default) | "macvtap"
 		NetWrapBin: os.Getenv("NET_WRAP_BIN"), // the fd-passing launch wrapper; required for NET_MODE=macvtap
 		SerialLog:  os.Getenv("GUEST_SERIAL"),
 		// Host-side witness-forwarder identity. Bin + the anchor cert/key/ca; a managed
@@ -130,11 +130,11 @@ func ConfigFromEnv() Config {
 		BringUpBudget:   durEnv("BRINGUP_BUDGET", 5*time.Minute),
 		UpgradeBudget:   durEnv("UPGRADE_BUDGET", 15*time.Minute),                   // the OS-upgrade bound, incl. the degraded wait before a revert
 		ControllerURL:   os.Getenv("CONTROLLER_URL"),                                // "" -> standalone, no north-bound report
-		ControllerToken: os.Getenv("CONTROLLER_TOKEN"),                              // bearer on seam calls (V2.0g); "" -> no auth
+		ControllerToken: os.Getenv("CONTROLLER_TOKEN"),                              // bearer on seam calls; "" -> no auth
 		AssignmentCache: env("ASSIGNMENT_CACHE", "/var/lib/briard/assignment.json"), // V2.0f cold-boot cache
-		NotifyURL:       os.Getenv("NOTIFY_URL"),                                    // ntfy topic URL for alerts (V1.3); "" -> log-only
-		TelemetryPath:   os.Getenv("TELEMETRY_PATH"),                                // out-of-band soak collector file (V2.1h); "" -> don't write
-		MetricsWindow:   durEnv("METRICS_WINDOW", time.Hour),                        // cloud aggregate rollup bucket (V2.1f); soak shortens it to exercise rollover
+		NotifyURL:       os.Getenv("NOTIFY_URL"),                                    // ntfy topic URL for alerts; "" -> log-only
+		TelemetryPath:   os.Getenv("TELEMETRY_PATH"),                                // out-of-band soak collector file; "" -> don't write
+		MetricsWindow:   durEnv("METRICS_WINDOW", time.Hour),                        // cloud aggregate rollup bucket; soak shortens it to exercise rollover
 		// The installed service (the upgrade target); empty on a diskless node, and empty
 		// BY DEFAULT — a node is installed before it is given anything to run, so
 		// SERVICE_IMAGE unset means "no service", where it used to mean the test fixture. That
@@ -161,7 +161,7 @@ func ConfigFromEnv() Config {
 		Version:       env("AGENT_VERSION", buildVersion),
 	}
 	if role == model.RoleDiskless {
-		cfg.Diskless = true // no metadata, no promoter (M5.2c)
+		cfg.Diskless = true // no metadata, no promoter
 	} else {
 		// The chain at BRING-UP reflects what is baked in. A runtime install rewrites it
 		//, which is why installing needs the maintenance bracket: this list is already

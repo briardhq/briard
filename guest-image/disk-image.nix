@@ -129,7 +129,7 @@ let
       environment.etc."drbd.conf".text = ''include "/etc/drbd.d/*.res";'';
       systemd.tmpfiles.rules = [
         "d /etc/drbd.d 0755 root root -"
-        "d /run/briard 0755 root root -" # the deadman contact stamp (V3.4d) + kmsg cursor live here
+        "d /run/briard 0755 root root -" # the deadman contact stamp + kmsg cursor live here
       ];
 
       # The in-guest control agent: opens the virtio-serial port and serves the
@@ -142,7 +142,7 @@ let
         after = [ "systemd-tmpfiles-setup.service" ];
         path = [
           pkgs.drbd # drbdadm/drbdsetup, for the drbd.* verbs
-          pkgs.drbd-reactor # drbd-reactorctl, for reactor.evict — the planned handover (V3.17c2-iv-6)
+          pkgs.drbd-reactor # drbd-reactorctl, for reactor.evict — the planned handover
           pkgs.systemd # systemctl, for payload.* / reactor.* / os.switch
           pkgs.nix # nix-env, for os.switch
           pkgs.coreutils # readlink, for os.system

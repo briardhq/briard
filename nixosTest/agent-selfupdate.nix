@@ -43,13 +43,13 @@ let
   readyV1 = candidate "ready" "v1"; # the initial committed binary
   readyV2 = candidate "ready" "v2"; # a good update
   readyV3 = candidate "ready" "v3"; # a good update used only in the power-loss case
-  readyV4 = candidate "ready" "v4"; # the V3.4c signed artifact fetched over HTTP
+  readyV4 = candidate "ready" "v4"; # the signed artifact fetched over HTTP
   evilCand = candidate "ready" "evil"; # different bytes, NOT signed by the release key (tamper)
   crashCand = candidate "crash" ""; # exits 1 immediately → start fails → revert
   hangCand = candidate "hang" ""; # blocks without READY → TimeoutStartSec → revert
 
   # The two frozen wrappers — dumb shell, agent-INDEPENDENT (a bug in the volatile agent can
-  # never wedge the update mechanism), verbatim DESIGN §8.8.
+  # never wedge the update mechanism), verbatim.
   briardExec = pkgs.writeShellScript "briard-exec" ''
     set -eu
     if [ -e ${updateFlag} ]; then

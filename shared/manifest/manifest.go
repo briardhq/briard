@@ -23,7 +23,7 @@
 //
 //  3. Its CONTENT HASH IS THE SERVICE IDENTITY, replacing the single OCI digest that
 //     .payload-image held. That transitively pins the whole container set, preserves the
-//     content-addressed / node-independent property of DESIGN §7.7, and drops into the existing
+//     content-addressed / node-independent property, and drops into the existing
 //     upgrade path unchanged: a new manifest is a new identity -> announce -> snapshot ->
 //     switch -> health-gate -> roll back to the previous manifest, already on the volume.
 package manifest
@@ -64,11 +64,11 @@ var ErrInvalid = errors.New("manifest: invalid")
 
 // Manifest describes one installable service. A service is one or more containers sharing a
 // network namespace (a pod) and one data subvolume, with per-container plain subdirectories
-// inside it — the DESIGN §16.3 layer-1 shape, and a requirement rather than a preference:
+// inside it — the layer-1 shape, and a requirement rather than a preference:
 // `data.restore` runs `btrfs subvolume delete`, which REFUSES on a subvolume that contains
 // nested subvolumes, so per-container storage cannot itself be a subvolume.
 //
-// DESIGN §16.3 layer 2 (service user areas — Immich originals, Jellyfin libraries) is v5's, so
+// Layer 2 (service user areas — Immich originals, Jellyfin libraries) is v5's, so
 // there is deliberately no field for it here: the catalog starts at entries with no user area.
 type Manifest struct {
 	// Name is the service slug — its unit prefix, its subvolume name, and the handle a user

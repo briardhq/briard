@@ -69,7 +69,7 @@ let
   '';
 
   # The service's data as ONE subvolume with a per-container subdirectory inside it — the shape
-  # DESIGN §16.3 layer 1 requires, and the only shape the existing rollback verbs can handle:
+  # what layer 1 requires, and the only shape the existing rollback verbs can handle:
   # `data.restore` does `btrfs subvolume delete`, which REFUSES on a subvolume containing nested
   # subvolumes. So per-container storage must be plain directories, never nested subvolumes.
   # In production this is what the install step creates once (it replicates with the volume);

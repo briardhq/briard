@@ -1,6 +1,6 @@
-"""Briard Canary — a controllable HA config-entry test integration (V3.2d).
+"""Briard Canary — a controllable HA config-entry test integration.
 
-Two jobs, both in service of testing the health-gate (DESIGN §7.4):
+Two jobs, both in service of testing the health-gate:
 
 1. **A real, self-inflicted regressed migration.** The integration loads cleanly on
    the `from` HA release and fails its config-entry *migration* on the `to` release, so

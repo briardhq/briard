@@ -325,7 +325,7 @@ func TestUpgradeRollsBackDataAndManifest(t *testing.T) {
 	// volume and takes every other service on the node down. This is the invariant the
 	// whole quiesce design turns on, so assert it directly.
 	if strings.Contains(joined, "stop:briard-home-assistant-pod.service") {
-		t.Fatalf("quiesce stopped the POD — that unmounts the shared volume (V3.16i): %v", f.steps)
+		t.Fatalf("quiesce stopped the POD — that unmounts the shared volume: %v", f.steps)
 	}
 	if !strings.Contains(joined, "stop:briard-home-assistant-ha.service") {
 		t.Fatalf("quiesce never stopped the container, so the data bind was never released: %v", f.steps)

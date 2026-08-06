@@ -1,7 +1,7 @@
 # V3.6b — runtime anchor pairing: grow a single-node DRBD green into a 3-node mesh (2 anchors +
 # a diskless witness) at RUNTIME, without the static-PEERS-edit + restart the fleet tests bake.
 #
-# This is the substrate proof for the pairing mechanism (the DESIGN §16.2 "second anchor joins
+# This is the substrate proof for the pairing mechanism (the "second anchor joins
 # blank" join). The host agent's role (a DirectivePair -> cfg.applyPair -> Adjust/BringUp) is
 # validated at-rest in agent/host/pair_test.go + agent/guestagent (the drbd.adjust verb); HERE we
 # drive the exact DRBD operation that verb runs -- rewrite the .res + `drbdadm adjust` -- to prove

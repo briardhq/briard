@@ -4,7 +4,7 @@
 #
 # A node is { name; id; diskless ? false; }. Addresses follow the id: node-id N
 # lives at 10.0.0.<N+1>, which matches the framework's 10.0.0.<nodeNumber> on eth1
-# (the private DRBD subnet — DESIGN §3; the VIP stays on 192.168.1.100).
+# (the private DRBD subnet; the VIP stays on 192.168.1.100).
 { pkgs, guestModule }:
 
 let

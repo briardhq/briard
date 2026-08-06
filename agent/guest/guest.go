@@ -138,7 +138,7 @@ type Config struct {
 	// drbd-reactor-managed, so Upgrade pauses the promoter for this snippet around the
 	// swap and resumes after. Quiesce is a surgical stop (ignore-dependencies), so the
 	// VIP/data stay up and no target re-raise is needed. Empty = no promoter
-	// coordination (unit tests / non-promoter payloads). DESIGN §7.4 (quiesce note).
+	// coordination (unit tests / non-promoter payloads).
 	ReactorSnippet string
 	// ReadinessAssessor, if set, layers the differential S1 health-gate above the
 	// HTTP-200 floor: Upgrade/UpgradePayload capture its Baseline before quiesce
@@ -259,8 +259,7 @@ func (m *Manager) Switch(ctx context.Context, closure string) error {
 	return m.ctl.Switch(ctx, closure)
 }
 
-// Stage pulls closure into the guest's store before anything needs it there (
-// DESIGN §8.5). It is separate from Switch — rather than folded into it — because the two
+// Stage pulls closure into the guest's store before anything needs it there. It is separate from Switch — rather than folded into it — because the two
 // have opposite network contracts: staging is the one step that may fetch, and switching
 // (like rollback, and like a promoting peer's converge) must work with no network at all.
 // Keeping them apart is what lets every node hold the code warm and a failover stay local.

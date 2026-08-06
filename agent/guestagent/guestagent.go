@@ -76,12 +76,12 @@ const (
 	verbDataRestore   = "data.restore"   // replace the live subvolume with a snapshot
 	verbDataGC        = "data.gc"        // prune old pre-upgrade snapshots (retention, V1.2b)
 	verbOSSystem      = "os.system"      // readlink -f /run/current-system -> closure store path
-	verbOSStage       = "os.stage"       // nix-store --realise: pull a closure INTO the store (V3.17b)
-	verbOSComponents  = "os.components"  // read a closure's boot-critical parts, for the reboot decision (V3.17c1)
+	verbOSStage       = "os.stage"       // nix-store --realise: pull a closure INTO the store
+	verbOSComponents  = "os.components"  // read a closure's boot-critical parts, for the reboot decision
 	verbOSSwitch      = "os.switch"      // point the system profile at a closure + activate it
-	verbOSStageBoot   = "os.stageboot"   // make a closure BOOTABLE without making it the default (V3.17c2)
-	verbOSPowerOff    = "os.poweroff"    // ask the guest OS to shut itself down cleanly (V3.17c2)
-	verbOSGC          = "os.gc"          // drop old profile generations, then collect the store (V3.17d)
+	verbOSStageBoot   = "os.stageboot"   // make a closure BOOTABLE without making it the default
+	verbOSPowerOff    = "os.poweroff"    // ask the guest OS to shut itself down cleanly
+	verbOSGC          = "os.gc"          // drop old profile generations, then collect the store
 	verbPayloadPin    = "payload.pin"    // pin the payload OCI image the data was written by (§7.7)
 	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
 )
@@ -153,12 +153,12 @@ const (
 	verbReactorPause  = "reactor.pause"  // systemctl stop drbd-reactor.service
 	verbReactorResume = "reactor.resume" // systemctl start drbd-reactor.service
 	verbReactorActive = "reactor.active" // systemctl is-active drbd-reactor.service -> bool (B.46 interim)
-	verbReactorEvict  = "reactor.evict"  // drbd-reactorctl evict: hand the work to a peer (V3.17c2-iv-6)
-	verbHello         = "hello"          // protocol handshake: version + capabilities (B.8)
-	verbCertWrite     = "cert.write"     // write a renewed cert/key to the DRBD volume (V1.6b)
-	verbResources     = "sys.resources"  // read appliance resource telemetry (V1.7b, soak trends)
-	verbBackupSave    = "backup.save"    // tar+age-encrypt .storage/config to an off-site path (V3.3)
-	verbBackupRestore = "backup.restore" // age-decrypt+extract a backup into the data dir (V3.3)
+	verbReactorEvict  = "reactor.evict"  // drbd-reactorctl evict: hand the work to a peer
+	verbHello         = "hello"          // protocol handshake: version + capabilities
+	verbCertWrite     = "cert.write"     // write a renewed cert/key to the DRBD volume
+	verbResources     = "sys.resources"  // read appliance resource telemetry
+	verbBackupSave    = "backup.save"    // tar+age-encrypt .storage/config to an off-site path
+	verbBackupRestore = "backup.restore" // age-decrypt+extract a backup into the data dir
 )
 
 // guestCapabilities is the verb set the guest advertises in its handshake -- the honest
@@ -266,9 +266,7 @@ type systemRequest struct {
 // generation switch), so naming WHERE the bytes come from and WHOSE signature to accept
 // cannot widen that. What it must never do is *weaken* the check, so `require-sigs` is
 // never relaxed — an override swaps the trusted key, it does not remove the gate. The
-// nixosTest harness uses this to point a guest at a cache served inside the test
-// , and the deferred flock peer-cache (A′, DESIGN §7.6 "substitute from the
-// peer's binary cache") is the same shape.
+// nixosTest harness uses this to point a guest at a cache served inside the test; a future flock peer-cache (one node downloads, then serves the rest over the LAN) is the same shape.
 type stageRequest struct {
 	Path    string `json:"path"`
 	From    string `json:"from,omitempty"`
@@ -1657,7 +1655,7 @@ func (g *Client) PayloadActiveSince(ctx context.Context, unit string) (uint64, e
 }
 
 // Snapshot takes a read-only btrfs snapshot of dataDir at dest (a subvolume on the
-// same DRBD volume, so it replicates with it -- DESIGN §5/§7.4).
+// same DRBD volume, so it replicates with it).
 func (g *Client) Snapshot(ctx context.Context, dataDir, dest string) error {
 	return g.c.call(ctx, verbDataSnapshot, snapshotRequest{DataDir: dataDir, Path: dest}, nil)
 }

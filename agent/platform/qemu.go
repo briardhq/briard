@@ -14,9 +14,8 @@ import (
 )
 
 // QEMUSpec describes the guest VM to boot. The Linux v0 backend shells out to
-// qemu-system directly (libvirt is a later backend behind this same boundary,
-// DESIGN §8.1/§8.3). Accel is a QEMU accel list, e.g. "kvm:tcg" -- KVM where
-// available, TCG fallback (the Windows-Home / no-nested-virt case, §8.3).
+// qemu-system directly (libvirt is a later backend behind this same boundary). Accel is a QEMU accel list, e.g. "kvm:tcg" -- KVM where
+// available, TCG fallback (the Windows-Home / no-nested-virt case).
 type QEMUSpec struct {
 	Binary      string // qemu-system-x86_64
 	Accel       string // e.g. "kvm:tcg"
@@ -61,7 +60,7 @@ type QEMUSpec struct {
 	// default -- a bug boots the OLD system.
 	BootStaging bool
 	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
-	Unit        string // transient systemd unit name for the guest; empty = GuestUnit (DESIGN §8.8)
+	Unit        string // transient systemd unit name for the guest; empty = GuestUnit
 	// DataDir is qemu's firmware/BIOS blob directory, passed as `-L`. Empty = qemu's
 	// compiled-in default (correct when qemu is a distro/Nix package). The V3.6a relocatable
 	// bundle sets it to <prefix>/share/qemu: that qemu's built-in datadir is a /nix/store path
@@ -146,7 +145,7 @@ func qemuArgs(s QEMUSpec) []string {
 	// comes first -> eth1: it is present on *every* fleet node, including a witness,
 	// so it earns the low index and a witness needs no placeholder. The service NIC
 	// (the VIP, on the LAN) comes second -> eth2 on a data node -- the two-subnet
-	// model, DESIGN §3. The witness NIC (a private guest<->host link the host's
+	// model. The witness NIC (a private guest<->host link the host's
 	// witness-forwarder answers) comes third -> eth3: uniform on a
 	// managed/pair-capable guest, idle until a pairing addresses it (no hotplug, no
 	// reboot -- extends c-ii's uniform layout). eth3 assumes the uniform layout
@@ -232,7 +231,7 @@ func macArg(mac string) string {
 // the running guest over the persisted control socket after a restart, and stops
 // it only for the §2 self-fence VM-destroy backstop. (A `systemd-run --scope` was
 // tried first and failed the detach test — its payload stayed in the caller's
-// cgroup and died with the agent; see DESIGN §8.8.)
+// cgroup and died with the agent.)
 const GuestUnit = "briard-guest.service"
 
 // Guest is a running guest VM, identified by its transient systemd unit.
@@ -302,7 +301,7 @@ func secureQMPDir(sock string) error {
 }
 
 // Adopt returns a handle to an already-running guest (re-adopt after an agent
-// restart, DESIGN §8.8) without launching QEMU. The caller reconnects over the
+// restart) without launching QEMU. The caller reconnects over the
 // persisted control socket; the guest's bring-up is idempotent, so
 // re-driving it is a no-op on an already-converged node.
 func Adopt(s QEMUSpec) *Guest {

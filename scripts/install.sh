@@ -4,7 +4,7 @@
 #   curl -fsSL https://get.briard.io/install.sh | sh
 #
 # Brings a stock single-node Linux host to GREEN: a wired L2 bridge enslaving the host
-# NIC, a guest VM (booted by our BUNDLED qemu -- no distro qemu, DESIGN §8.4.1) holding
+# NIC, a guest VM (booted by our BUNDLED qemu -- no distro qemu) holding
 # the VIP, a single-node DRBD data volume (guest-side), and Briard answering at the VIP
 # on the LAN. No cloud, no name (rung 0).
 #

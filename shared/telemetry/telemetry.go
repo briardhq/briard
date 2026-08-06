@@ -1,7 +1,7 @@
 // Package telemetry holds the node's resource-footprint telemetry -- the numeric input to
 // the soak's *trend* oracle. It lives outside shared/api deliberately: this
 // data does NOT cross the host↔cloud wire (shared/api is the closed, audited allowlist of
-// what leaves the house -- DESIGN §12 / §5's privacy-as-schema). It rides only the internal
+// what leaves the house -- privacy-as-schema). It rides only the internal
 // paths: the host↔guest control channel (the guest returns it to the host) and the
 // host→lab collector file the soak reads out-of-band. Removing it from shared/api is the
 // point -- the cloud stops receiving agent/payload RSS+FDs, load, log/store sizes, guest

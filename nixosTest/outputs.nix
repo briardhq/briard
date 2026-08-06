@@ -26,8 +26,8 @@ let
   # checkable data.
   shippedGuestModule = ../guest-image/configuration.nix;
   guestModule = ./dummy-guest.nix; # configuration.nix + the dummy fixture in the slot
-  haGuestModule = ../guest-image/ha-guest.nix; # same guest, HA in the payload slot (M1.1)
-  haUpgradeGuestModule = ../guest-image/ha-upgrade-guest.nix; # HA on the V3.2a from-image, to warm-staged
+  haGuestModule = ../guest-image/ha-guest.nix; # same guest, HA in the payload slot
+  haUpgradeGuestModule = ../guest-image/ha-upgrade-guest.nix; # HA on the from-image, to warm-staged
 
   # HA in the slot: real Home Assistant boots and serves at the VIP, its recorder
   # SQLite + .storage landing on the DRBD subvolume.
@@ -280,7 +280,7 @@ in
     # QEMU over the virtio-serial channel. Needs nested KVM.
     integration = {
       agent-bringup = agentBringup;
-      agent-readopt = agentReadopt; # V3.4a: an agent restart re-adopts the running guest (DESIGN §8.8)
+      agent-readopt = agentReadopt; # V3.4a: an agent restart re-adopts the running guest
       agent-deadman = agentDeadman; # V3.4d: a lone node holds (never self-outages) when its agent dies
       os-stage = osStage; # V3.17b: a closure the guest does NOT have, fetched over a cache
     };
@@ -340,6 +340,6 @@ in
     agent = agentPkg;
     driver = driverPkg;
     qemu-bundle = qemuBundle.bundle; # V3.6a: the relocatable qemu the free-local installer ships
-    net-wrap = netWrap; # V3.6d macvtap launch wrapper; the fleet (B.39) runs on it too
+    net-wrap = netWrap; # V3.6d macvtap launch wrapper; the fleet runs on it too
   };
 }

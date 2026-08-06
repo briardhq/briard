@@ -21,7 +21,7 @@ type fakeControl struct {
 	system                  string   // current system path (SystemPath)
 	switches                []string // closures passed to Switch, in order
 	switchErr               error    // Switch returns this (converge can't reach the staged closure)
-	stagedBoot              []string // closures passed to StageBoot, in order (V3.17c2)
+	stagedBoot              []string // closures passed to StageBoot, in order
 	stageBootErr            error
 	snapDataDir, snapTo     string
 	snapErr                 error
@@ -36,7 +36,7 @@ type fakeControl struct {
 	componentsErr           error
 	collected               int // CollectGarbage calls
 	collectErr              error
-	staged                  []string // closures passed to Stage, in order (V3.17b)
+	staged                  []string // closures passed to Stage, in order
 	stagedFrom              []guestagent.StageSource
 	stageErr                error
 	certs                   []string // cert|key pairs passed to WriteCert, in order
@@ -44,7 +44,7 @@ type fakeControl struct {
 	gcKeep                  int
 	ops                     []string // ordered log of maintenance/lifecycle ops (for sequencing)
 	paused, resumed         int
-	cluster                 model.Cluster // what OSReady reads about this node ([B.68])
+	cluster                 model.Cluster // what OSReady reads about this node
 	clusterErr              error
 	activeHook              func(ctx context.Context) // B.13: inspect the ctx PayloadActive receives
 	health                  bool                      // PayloadHealth in-guest result (used when healthVerb is set)
@@ -286,7 +286,7 @@ func TestAwaitReadyPollsOnDetachedContext(t *testing.T) {
 		t.Fatal("awaitReady should return the health-gate deadline error")
 	}
 	if pollCtxCancelled {
-		t.Fatal("health poll ran on the upgrade ctx: a mid-call deadline would close the channel and break rollback (B.13)")
+		t.Fatal("health poll ran on the upgrade ctx: a mid-call deadline would close the channel and break rollback")
 	}
 }
 
@@ -546,7 +546,7 @@ func TestRollbackBoundedByTimeout(t *testing.T) {
 			t.Fatal("expected a rollback error from the wedged restore")
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("UpgradePayload hung — the rollback is not bounded (B.9)")
+		t.Fatal("UpgradePayload hung — the rollback is not bounded")
 	}
 }
 

@@ -63,7 +63,7 @@ func deriveMAC(node, role string) string {
 type Config struct {
 	// Guest VM (mapped onto platform.QEMUSpec).
 	QEMUBinary  string
-	QEMUDataDir string // qemu `-L` firmware dir; "" = qemu's default (set for the V3.6a relocatable bundle)
+	QEMUDataDir string // qemu `-L` firmware dir; "" = qemu's default (set for the relocatable bundle)
 	Accel       string
 	MemoryMB    int
 	Cores       int
@@ -112,7 +112,7 @@ type Config struct {
 	// for them. Set alongside Promoter by installedService, for the same reason and from
 	// the same source; zero when no service is installed.
 	ServiceRendered quadlet.Rendered
-	Diskless        bool // this node is a diskless witness (M5.2c)
+	Diskless        bool // this node is a diskless witness
 	FreshInit       bool // seed a fresh cluster (skip initial sync); exactly one node
 
 	// System/DRBD NIC address (the private subnet, §3). When SystemDev is set, the
@@ -127,11 +127,11 @@ type Config struct {
 	StatusEvery     time.Duration // observe cadence
 	BringUpBudget   time.Duration // bounds the launch -> converge phase
 	ControllerURL   string        // fleet controller base URL; "" -> don't report up (standalone)
-	ControllerToken string        // bearer presented on every seam call (V2.0g); "" -> no auth
-	AssignmentCache string        // where the cloud Assignment is cached for cold-boot (V2.0f); "" -> no persistence
+	ControllerToken string        // bearer presented on every seam call; "" -> no auth
+	AssignmentCache string        // where the cloud Assignment is cached for cold-boot; "" -> no persistence
 	NotifyURL       string        // alert endpoint (ntfy topic URL, V1.3); "" -> log-only notifier
-	TelemetryPath   string        // where resource telemetry is written for the out-of-band soak collector (V2.1h); "" -> don't write
-	MetricsWindow   time.Duration // rollup bucket for the cloud aggregate pipeline (V2.1f); 0 -> 1h (production)
+	TelemetryPath   string        // where resource telemetry is written for the out-of-band soak collector; "" -> don't write
+	MetricsWindow   time.Duration // rollup bucket for the cloud aggregate pipeline; 0 -> 1h (production)
 	// UpgradeBudget bounds a whole-OS upgrade: stage, activate, health-gate, and — if the gate
 	// never passes — the wait before it reverts. It is therefore also THE NUMBER THAT DECIDES
 	// HOW LONG A BROKEN UPDATE LEAVES A NODE DEGRADED, which is why it is worth naming rather
@@ -251,7 +251,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// hoisted so the reconnect loop can rebuild the Manager on a fresh connection.
 	guestCfg := guest.Config{
 		HealthURL:         cfg.HealthURL,
-		Resource:          cfg.Resource.Name, // what OSReady asks about this node ([B.68])
+		Resource:          cfg.Resource.Name, // what OSReady asks about this node
 		ReactorSnippet:    cfg.ReactorSnippet,
 		SnapshotRetention: cfg.SnapshotRetention,
 		// The Manager's own step-by-step lines went NOWHERE until now: with no Logf, NewManager
@@ -433,7 +433,7 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 	spec := guestagent.BringUpSpec{
 		Resource:  cfg.Resource,
 		Diskless:  cfg.Diskless,
-		FreshInit: cfg.FreshInit, // exactly one node seeds; the rest sync from it (V1.1a)
+		FreshInit: cfg.FreshInit, // exactly one node seeds; the rest sync from it
 		Promoter:  cfg.Promoter,
 		// The guest's /run is tmpfs, so a reboot took these with it while the host's cache kept
 		// the manifest. Re-rendered here, before ReactorStart, or the promoter starts a chain
@@ -596,7 +596,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		sys := cfg.currentSystem(ctx, r)
 		st, err := cfg.snapshot(ctx, r, img, sys)
 		if errors.Is(err, guestagent.ErrChannelDown) {
-			return err // channel dead -> Run re-dials (B.22a); a verb error just reports degraded
+			return err // channel dead -> Run re-dials; a verb error just reports degraded
 		}
 		st.Overlay = cfg.overlayStatus(ctx) // V1.5: remote-reach signal (nil when no overlay)
 		st.Tenant = tenant                  // V2.0f: tag the report with the assigned tenant

@@ -27,8 +27,7 @@ import (
 // requires the VM to be stopped; qemu-img refuses to write an image QEMU still has open.
 //
 // INTERNAL, not external. An external snapshot makes a NEW file the active layer, so "which
-// file is live" becomes state the agent must carry across restarts -- the bookkeeping
-// DESIGN §8.8 exists to avoid. Internal snapshots live inside the same qcow2, so the disk
+// file is live" becomes state the agent must carry across restarts -- bookkeeping the transient-service design exists to avoid. Internal snapshots live inside the same qcow2, so the disk
 // path never changes. Two properties fall out, both load-bearing: it costs metadata rather
 // than data (measured: creating one on a fully-allocated 2.5 GB image is ~0.5 s and does not
 // grow the file), and the snapshot is visible offline via `qemu-img snapshot -l`, which is

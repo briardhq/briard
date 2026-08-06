@@ -147,7 +147,7 @@
       #   nix build .#tests.<name> -L                            (one test, e.g. drbd-fence)
       # `nix flake check` stays light: it evaluates the flake + builds the config
       # closures, but boots no VM tests — use a tag for that. These are Tier-1 hermetic
-      # tests, NOT the lab/ soak fleet (cmd/soak, never `nix build`). DESIGN §9.2.
+      # tests, NOT the lab/ soak fleet (cmd/soak, never `nix build`).
       # The per-tag aggregates themselves are generated above the attrset; `.#store`
       # is there only when the private half is.
       all = mkTag "all" allTests;

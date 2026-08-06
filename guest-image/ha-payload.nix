@@ -16,7 +16,7 @@
     imageFile = pkgs.home-assistant-image;
     dataDir = "/var/lib/briard/ha"; # the HA data subvolume on the DRBD volume
     mountPath = "/config"; # HA's data dir inside the container
-    port = 8123; # HA's listen port — what the front door proxies to (V3.15)
+    port = 8123; # HA's listen port — what the front door proxies to
     # HA has no /healthz. /manifest.json is static and unauthenticated, so a 200 means HA's
     # HTTP stack is up — the same readiness signal ha-payload.nix waits on, rather than `/`,
     # which redirects into onboarding/auth depending on how far along the instance is.

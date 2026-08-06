@@ -34,7 +34,7 @@ func main() {
 	}
 
 	guest := flag.Bool("guest", false, "run as the in-guest control agent (serve the host channel)")
-	deadman := flag.Bool("deadman", false, "run as the in-guest host-agent deadman (V3.4d)")
+	deadman := flag.Bool("deadman", false, "run as the in-guest host-agent deadman")
 	reportCard := flag.Bool("report-card", false, "inspect the host for briard readiness and exit (V3.6a install gate; exit 0 = admit, 1 = refused)")
 	fetchInstall := flag.String("fetch-install", "", "fetch+verify the signed artifact set into <dir> and exit (V3.6a install; env BRIARD_CHANNEL_URL + BRIARD_KEYRING)")
 	flag.Parse()
@@ -72,7 +72,7 @@ func main() {
 
 	if *deadman {
 		// The host-agent deadman runs as its OWN guest service (briard-deadman), decoupled from
-		// the per-connection guest agent (which crash-loops while the host is down) — DESIGN §8.7.
+		// the per-connection guest agent (which crash-loops while the host is down).
 		if err := guestagent.RunDeadman(ctx); err != nil {
 			log.Fatalf("deadman: %v", err)
 		}

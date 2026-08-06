@@ -36,7 +36,7 @@ let
   serveImage = "briard-payload:serve";
   vip = "192.168.1.100"; # v0 fixed service VIP (baked, not a knob — CONTRIBUTING.md: no new flags)
   # The VIP's *device* is agent-determined in prod (net.configure writes VIP_DEV
-  # to vipEnvPath — DESIGN §3). This baked default is the fallback: the nixosTest
+  # to vipEnvPath). This baked default is the fallback: the nixosTest
   # framework (VIP co-located with DRBD on eth1) and single-node/legacy guests
   # (their lone NIC is eth1) both use it; a data node's agent overrides to eth2.
   vipDev = "eth1";
@@ -105,7 +105,7 @@ in
       default = [ ];
       description = ''
         Extra payload image tarballs pre-staged into local podman storage at boot
-        (V1.2/§7.7): warm-standby *upgrade targets* a rolling update can pin without a
+       : warm-standby *upgrade targets* a rolling update can pin without a
         pull on the failover path. Each is a dockerTools image derivation; being
         referenced here bakes it into the disk closure. The serving image is unchanged
         (converge/warm still decide what :serve points at) — these are just resident and
@@ -153,7 +153,7 @@ in
     nix.settings = {
       substituters = [ "https://cache.briard.io" ];
       trusted-public-keys = [
-        "cache.briard.io-1:HPewy0Rte7JoAP7SS6InoWeIy+MpFRicMCt0EUE6Jig=" # ALPHA key (V3.17a, [B.74])
+        "cache.briard.io-1:HPewy0Rte7JoAP7SS6InoWeIy+MpFRicMCt0EUE6Jig=" # ALPHA key
       ];
     };
 
@@ -167,7 +167,7 @@ in
     # rather than adding anything, and its default HandlePowerKey=poweroff is what we want.
     systemd.services.systemd-logind.wantedBy = [ "multi-user.target" ];
 
-    # DRBD 9: the out-of-tree 9.2.16 module (the one with quorum — DESIGN §2/§8.2),
+    # DRBD 9: the out-of-tree 9.2.16 module (the one with quorum),
     # built against the default 6.18 LTS kernel and loaded at boot. /proc/drbd then
     # reports a 9.x module.
     boot.extraModulePackages = [ config.boot.kernelPackages.drbd ];
@@ -183,7 +183,7 @@ in
 
     environment.systemPackages = [
       pkgs.drbd # userland: drbdadm, drbdsetup
-      pkgs.drbd-reactor # failover orchestrator (in-repo package — DESIGN §8.2)
+      pkgs.drbd-reactor # failover orchestrator (in-repo package)
     ];
 
     # drbd-reactor daemon: runs from boot watching DRBD, idle until a promoter
@@ -330,7 +330,7 @@ in
     # storage at boot, the warm-standby that (in prod) a `podman pull` of the published
     # digest does before the rollout. Idempotent; independent of which image serves.
     systemd.services.briard-payload-stage = lib.mkIf (havePayload && cfg.stagedImages != [ ]) {
-      description = "Pre-stage upgrade-target payload images into local podman storage (V1.2)";
+      description = "Pre-stage upgrade-target payload images into local podman storage";
       wantedBy = [ "multi-user.target" ];
       after = [ "briard-payload-warm.service" ];
       path = [ pkgs.podman ];
@@ -360,7 +360,7 @@ in
     # reason — and did so at promotion, i.e. during a failover, which is the worst moment to
     # withhold service or to start a heavy activation.
     systemd.services.briard-converge = {
-      description = "Gate the payload on code↔data identity (DESIGN §7.7)";
+      description = "Gate the payload on code↔data identity";
       wantedBy = [ ];
       after = [ "briard-data.service" "briard-payload-warm.service" ];
       requires = [ "briard-data.service" ];

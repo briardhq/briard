@@ -36,7 +36,7 @@ func TestPayloadConstantsMatchGuestImage(t *testing.T) {
 			nv = strings.ReplaceAll(nv, "${btrfsRoot}", root)
 		}
 		if nv != c.goVal {
-			t.Errorf("constant drift: Go %s = %q but guest-image %s = %q — the host/guest pairing is broken (V3.16j)",
+			t.Errorf("constant drift: Go %s = %q but guest-image %s = %q — the host/guest pairing is broken",
 				c.goName, c.goVal, c.nixName, nv)
 		}
 	}
@@ -49,7 +49,7 @@ func nixLet(t *testing.T, src, name string) string {
 	re := regexp.MustCompile(name + `\s*=\s*"([^"]*)"`)
 	m := re.FindStringSubmatch(src)
 	if m == nil {
-		t.Fatalf("guest-image config no longer defines %q — the V3.16j pairing test cannot find it", name)
+		t.Fatalf("guest-image config no longer defines %q — the pairing test cannot find it", name)
 	}
 	return m[1]
 }

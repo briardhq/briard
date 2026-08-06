@@ -136,7 +136,7 @@ pkgs.testers.runNixOSTest {
     assert passes >= 20, f"poller barely ran ({passes} PASS) — not a real window"
     assert fails == 0, f"VIP dropped {fails} tick(s) across the agent restart — the guest was disturbed"
 
-    print("agent restart was transparent to the guest (V3.4a): same qemu, Primary held, VIP uninterrupted")
+    print("agent restart was transparent to the guest: same qemu, Primary held, VIP uninterrupted")
     print(host.succeed("journalctl -u briard-agent | tail -30"))
   '';
 }

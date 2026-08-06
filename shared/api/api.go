@@ -62,7 +62,7 @@ type Assignment struct {
 	Role   model.Role `json:"role"`
 }
 
-// NodeStatus is the periodic state a node reports up. Per DESIGN §12 this
+// NodeStatus is the periodic state a node reports up. This
 // carries health *signals*, never user-home contents.
 type NodeStatus struct {
 	NodeName string            `json:"node_name"`
@@ -165,8 +165,8 @@ type OverlayStatus struct {
 
 // Directive is an instruction the controller sends down (upgrade, config, role change).
 type Directive struct {
-	ID      string `json:"id,omitempty"`      // stable intent id the node echoes in its outcome (V2.3)
-	Kind    string `json:"kind"`              // e.g. DirectiveNoop, DirectiveLog; "upgrade" (V1.2)
+	ID      string `json:"id,omitempty"`      // stable intent id the node echoes in its outcome
+	Kind    string `json:"kind"`              // e.g. DirectiveNoop, DirectiveLog; "upgrade"
 	Payload string `json:"payload,omitempty"` // opaque to transport; interpreted by the agent
 }
 
@@ -296,11 +296,11 @@ type AgentUpdate struct {
 
 // MeshPeer is one node's placement in a DRBD pairing mesh. The sender (the cloud, or the
 // V3.6b test) computes the whole mesh and sends the same peer set to every node; each renders it
-// into its DRBD .res. Disk empty marks the diskless witness (the quorum tiebreaker, DESIGN §2).
+// into its DRBD .res. Disk empty marks the diskless witness (the quorum tiebreaker).
 type MeshPeer struct {
 	Name    string `json:"name"`
 	NodeID  int    `json:"node_id"`
-	Address string `json:"address"`        // ip:port on the replication subnet (DESIGN §3)
+	Address string `json:"address"`        // ip:port on the replication subnet
 	Disk    string `json:"disk,omitempty"` // "" = diskless witness
 }
 
@@ -346,10 +346,10 @@ const (
 	ReportPath    = "/v1/report"    // node -> controller: status up, directives down
 	ClusterPath   = "/v1/cluster"   // read the aggregate fleet view + verdict
 	DirectivePath = "/v1/directive" // admin: enqueue a directive for a node
-	HistoryPath   = "/v1/history"   // read a node's event history: ?node=<name>&after=<seq> (V2.1g)
-	MetricsPath   = "/v1/metrics"   // POST: node uploads hourly aggregates; GET: read ?node=&metric=&since= (V2.1f)
-	DiagPath      = "/v1/diag"      // read the controller's self-diagnostics (footprint + store size) (V2.4)
-	ReadyzPath    = "/readyz"       // deploy readiness: 200+serving when the schema matches this binary, else 503 (V2.5d)
+	HistoryPath   = "/v1/history"   // read a node's event history: ?node=<name>&after=<seq>
+	MetricsPath   = "/v1/metrics"   // POST: node uploads hourly aggregates; GET: read ?node=&metric=&since=
+	DiagPath      = "/v1/diag"      // read the controller's self-diagnostics (footprint + store size)
+	ReadyzPath    = "/readyz"       // deploy readiness: 200+serving when the schema matches this binary, else 503
 )
 
 // Readyz is a controller instance's deploy-readiness self-report: the /readyz body,
@@ -370,7 +370,7 @@ type Readyz struct {
 type ReportRequest struct {
 	Status   NodeStatus         `json:"status"`
 	CSR      []byte             `json:"csr,omitempty"`
-	Outcomes []DirectiveOutcome `json:"outcomes,omitempty"` // terminal results of prior directives (V2.3)
+	Outcomes []DirectiveOutcome `json:"outcomes,omitempty"` // terminal results of prior directives
 }
 
 // ReportResponse carries any directives queued for the reporting node.

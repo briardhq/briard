@@ -102,7 +102,7 @@ func Backoff(attempt int) time.Duration {
 	return d
 }
 
-// Timings tunable at construction; DESIGN §8.8's invariant binds them to the self-update pivot.
+// Timings tunable at construction; the self-update invariant binds them to the self-update pivot.
 const (
 	// DefaultDeadman is the base T_deadman: the minimum silence before the deadman fires. It sits
 	// comfortably above the self-update window (see the invariant below) so a routine agent
@@ -113,7 +113,7 @@ const (
 	DefaultJitter = 60 * time.Second
 
 	// SelfUpdateWindow is the worst-case host-agent self-update trial before the pivot's
-	// Type=notify TimeoutStartSec (≥180s, DESIGN §8.8) reverts it, plus the revert + re-adopt
+	// Type=notify TimeoutStartSec (≥180s) reverts it, plus the revert + re-adopt
 	// margin. The INVARIANT (asserted in the tests): DefaultDeadman > SelfUpdateWindow — so a trial
 	// always converges or auto-reverts before the deadman can fire. Threshold-only; no protocol.
 	SelfUpdateWindow = 180*time.Second + 60*time.Second

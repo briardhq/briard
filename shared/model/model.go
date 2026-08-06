@@ -41,7 +41,7 @@ type QuorumState struct {
 // who could?". Read-only ground truth, like QuorumState — the agent follows it.
 type PeerState struct {
 	Name      string `json:"name"`      // the peer's resource-config name (its node name)
-	NodeID    int    `json:"node_id"`   // DRBD node-id; distinct from address (V3.1d)
+	NodeID    int    `json:"node_id"`   // DRBD node-id; distinct from address
 	Connected bool   `json:"connected"` // connection-state == Connected right now
 	Role      string `json:"role"`      // Primary | Secondary | Unknown (DRBD's spelling, verbatim)
 	Diskful   bool   `json:"diskful"`   // has real storage — false for a diskless witness/client
@@ -88,7 +88,7 @@ func (c Cluster) PeerCanTakeOver() bool {
 // ServiceSpec describes the payload the unit should run.
 type ServiceSpec struct {
 	Name    string // e.g. "home-assistant"
-	Image   string // pinned OCI image ref (DESIGN §8.5)
+	Image   string // pinned OCI image ref
 	DataDir string // path on the DRBD volume
 
 	// Units is the ordered set of systemd units the promoter starts for this service, between

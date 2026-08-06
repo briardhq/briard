@@ -32,17 +32,17 @@ type fakeUpgrader struct {
 	called            bool
 	sysCalled         bool
 	convCalled        bool
-	activation        guest.Activation // ActivationMethod's verdict; "" -> switch (V3.17c1)
+	activation        guest.Activation // ActivationMethod's verdict; "" -> switch
 	activationReasons []string
 	activationErr     error
 	activationFor     string                 // the closure ActivationMethod was asked about
-	staged            string                 // Stage's closure (V3.17b)
+	staged            string                 // Stage's closure
 	stagedFrom        guestagent.StageSource // zero in production
 	stageErr          error                  // when set, staging fails and nothing may switch
-	rebootTarget      string                 // RebootUpgrade's closure (V3.17c2)
+	rebootTarget      string                 // RebootUpgrade's closure
 	rebootErr         error                  // when set, the reboot upgrade fails
 	rebootRolledBack  bool                   // ...and whether it got the node back
-	sysRolledBack     bool                   // ...and the same answer for the switch method (V3.17c2-v)
+	sysRolledBack     bool                   // ...and the same answer for the switch method
 }
 
 func (f *fakeUpgrader) UpgradePayload(_ context.Context, spec model.ServiceSpec, oldImage, newImage string) (guest.SnapshotRef, error) {

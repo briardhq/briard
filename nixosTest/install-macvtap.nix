@@ -179,7 +179,7 @@ pkgs.testers.runNixOSTest {
     print(f"pre-wipe data volume fsid={pre}")
 
     # The honest cattle-reset gesture: stop briard (the agent AND its detached guest unit -- the
-    # guest runs as a sibling transient service, DESIGN §8.8, so stopping the agent alone leaves
+    # guest runs as a sibling transient service, so stopping the agent alone leaves
     # qemu holding the overlay AND the macvtap chardev), then remove ONLY /opt/briard.
     host.succeed("systemctl stop briard-agent.service briard-guest.service")
     host.succeed("rm -rf /opt/briard")
@@ -213,6 +213,6 @@ pkgs.testers.runNixOSTest {
     post = fsid(host)
     print(f"post-reinstall data volume fsid={post} (pre-wipe={pre})")
     assert post == pre, f"PET LOST: data volume reformatted across reinstall ({pre} -> {post})"
-    print("pet volume survived the cattle wipe: the guest reattached it (B.22b)")
+    print("pet volume survived the cattle wipe: the guest reattached it")
   '';
 }

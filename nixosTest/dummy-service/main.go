@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	dataDir      = "/var/lib/briard/dummy" // the payload's data subvolume on the DRBD volume (M0.2, §5)
+	dataDir      = "/var/lib/briard/dummy" // the payload's data subvolume on the DRBD volume
 	listenAddr   = ":8080"
 	startupDelay = 3 * time.Second // "slow start" — enough to exercise the health-gate; kept short for test speed
 	tickInterval = 1 * time.Second

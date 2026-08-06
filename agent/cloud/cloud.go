@@ -32,7 +32,7 @@ type HTTP struct {
 	reportURL   string
 	registerURL string
 	metricsURL  string
-	token       string // bearer presented on every call (V2.0g); "" -> none
+	token       string // bearer presented on every call; "" -> none
 	hc          *http.Client
 }
 
@@ -145,8 +145,8 @@ func (h *HTTP) ReportMetrics(ctx context.Context, node string, aggs []api.Metric
 type Stub struct {
 	Assignment   api.Assignment
 	Directives   []api.Directive
-	CSR          []byte                 // last CSR uploaded via Report (V2.2b)
-	Outcomes     []api.DirectiveOutcome // last directive outcomes uploaded via Report (V2.3)
+	CSR          []byte                 // last CSR uploaded via Report
+	Outcomes     []api.DirectiveOutcome // last directive outcomes uploaded via Report
 	Metrics      []api.MetricAggregate  // last ReportMetrics batch
 	MetricsCalls int
 }
