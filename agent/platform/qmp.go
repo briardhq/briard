@@ -86,7 +86,7 @@ func dialQMP(ctx context.Context, path string) (*qmpConn, error) {
 	return q, nil
 }
 
-// execute sends one command and returns its result. Asynchronous events (SHUTDOWN,
+// Execute sends one command and returns its result. Asynchronous events (SHUTDOWN,
 // POWERDOWN, RESET, …) can arrive at any time, including between the command and its reply,
 // so they are skipped rather than mistaken for one -- the single subtlety of the protocol.
 func (q *qmpConn) execute(cmd string, args any) (json.RawMessage, error) {

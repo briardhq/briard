@@ -1,4 +1,4 @@
-# M0.3 — 2 disk nodes + 1 diskless witness (M0b): DRBD-9 diskless quorum.
+# 2 disk nodes + 1 diskless witness (M0b): DRBD-9 diskless quorum.
 #
 # The product's primary topology: two real nodes plus a cloud
 # tiebreaker. The witness runs DRBD *diskless* (a quorum voter with no data copy)

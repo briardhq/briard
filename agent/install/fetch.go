@@ -151,7 +151,7 @@ func (f *Fetcher) FetchVerified(ctx context.Context, dest string) error {
 	return nil
 }
 
-// fetchArtifact streams <BaseURL>/<a.Name> into dir/<a.Name>, computing its SHA-256 as it goes
+// FetchArtifact streams <BaseURL>/<a.Name> into dir/<a.Name>, computing its SHA-256 as it goes
 // and refusing the moment the byte count exceeds a.Size or the final hash disagrees with the
 // signed manifest. The write is bounded by a.Size+1 so a longer-than-declared body is caught
 // rather than silently truncated.
@@ -202,7 +202,7 @@ func (f *Fetcher) fetchArtifact(ctx context.Context, dir string, a Entry) error 
 	return nil
 }
 
-// get fetches <BaseURL>/<name> and returns its body, refusing a non-200 or an over-limit
+// Get fetches <BaseURL>/<name> and returns its body, refusing a non-200 or an over-limit
 // response. Used for the small manifest + signature; artifacts stream via fetchArtifact.
 func (f *Fetcher) get(ctx context.Context, name string, limit int64) ([]byte, error) {
 	resp, err := f.do(ctx, name)
@@ -223,7 +223,7 @@ func (f *Fetcher) get(ctx context.Context, name string, limit int64) ([]byte, er
 	return data, nil
 }
 
-// do issues a bounded GET for <BaseURL>/<name>. The caller owns resp.Body.
+// Do issues a bounded GET for <BaseURL>/<name>. The caller owns resp.Body.
 func (f *Fetcher) do(ctx context.Context, name string) (*http.Response, error) {
 	client := f.Client
 	if client == nil {

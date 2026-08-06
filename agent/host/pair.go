@@ -34,7 +34,7 @@ func (platformWitness) StartForwarder(ctx context.Context, s platform.ForwarderS
 	return platform.StartForwarder(ctx, s)
 }
 
-// applyPair handles a DirectivePair (runtime anchor pairing): parse the target mesh and
+// ApplyPair handles a DirectivePair (runtime anchor pairing): parse the target mesh and
 // reconcile this node's DRBD to it, returning the terminal outcome (announce-before-act).
 // The op is idempotent -- a re-delivered pair directive reconciles to the same mesh -- so a retry
 // re-reports done.
@@ -58,7 +58,7 @@ func (cfg Config) applyPair(ctx context.Context, g guestMesher, w witnessStarter
 	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone}
 }
 
-// reconcileMesh makes this node's DRBD match the target mesh. Both sides first take a
+// ReconcileMesh makes this node's DRBD match the target mesh. Both sides first take a
 // routable replication-subnet address (a single node ran over loopback). Then:
 //   - the existing serving primary (Join=false) ADJUSTS the running resource in place -- its disk
 //     stays attached and UpToDate, quorum just widens as the joiners connect;
@@ -134,7 +134,7 @@ func (cfg Config) reconcileMesh(ctx context.Context, g guestMesher, w witnessSta
 	return g.Adjust(ctx, req)
 }
 
-// bringUpWitness stands up this anchor's host-side path to the cloud witness: address the
+// BringUpWitness stands up this anchor's host-side path to the cloud witness: address the
 // guest's private witness NIC (eth3) so its DRBD can bind the witness-side local address, then start
 // the host witness-forwarder that tunnels that private link to the cloud witness-proxy over mTLS.
 // The forwarder listens at the witness peer's mesh Address (what the guest's DRBD dials); its mTLS

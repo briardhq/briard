@@ -1,4 +1,4 @@
-# V3.6a (assertion c) — the machine report card on a real host. Proves the CLI + Gather path
+# The machine report card on a real host. Proves the CLI + Gather path
 # end-to-end: `briard-agent --report-card` inspects the live host, emits every gate, and exits
 # self-consistently (0 iff admitted). The refuse-with-fix *logic* is proven failable in the Go unit
 # tests (agent/reportcard); this proves the impure reader works on a real Linux host.

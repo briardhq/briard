@@ -29,7 +29,7 @@ func newRedundancyAlerter(n notify.Notifier, node string, peers int, logf func(s
 	return &redundancyAlerter{n: n, node: node, peers: peers, logf: logf, last: -1}
 }
 
-// observe classifies the current status and fires on a full<->reduced transition. Not
+// Observe classifies the current status and fires on a full<->reduced transition. Not
 // quorate (an outage or the minority side of a partition) is out of scope for this
 // warning -- a single node can't distinguish a minority partition from a true outage;
 // that's the controller's fleet view -- so it holds state without firing.

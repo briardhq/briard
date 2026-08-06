@@ -102,7 +102,7 @@ func newOSUpgrade(cfg Config, vm *platform.Guest, client *guestagent.Client, gue
 	return u
 }
 
-// rebind points this at a fresh control channel. The Manager is rebuilt rather than mutated
+// Rebind points this at a fresh control channel. The Manager is rebuilt rather than mutated
 // because it is a thin wrapper over the channel -- there is no state in it worth carrying
 // across, which is also why Run has always rebuilt it on reconnect.
 func (u *osUpgrade) rebind(client *guestagent.Client) {
@@ -110,7 +110,7 @@ func (u *osUpgrade) rebind(client *guestagent.Client) {
 	u.Manager = guest.NewManager(client, u.guestCfg)
 }
 
-// channel reports the control channel this is currently bound to, so Run can notice when the
+// Channel reports the control channel this is currently bound to, so Run can notice when the
 // reboot path has already re-established one and adopt it rather than dial a second. The guest
 // agent serves a single connection at a time, so a second dial would not merely be wasteful --
 // it would block until the first was dropped.
@@ -367,7 +367,7 @@ func describePeers(cl model.Cluster) string {
 	return strings.Join(parts, " ")
 }
 
-// resume ends the maintenance bracket on a guest that is still up -- the commit leg of a
+// Resume ends the maintenance bracket on a guest that is still up -- the commit leg of a
 // switch, and either path's failure BEFORE the guest went down. Nothing else needs undoing:
 // os.stageboot is inert (the disk still boots what it booted before), there is no longer a
 // whole-OS pin to restore, and there is no payload to raise because neither path ever
@@ -382,7 +382,7 @@ func (u *osUpgrade) resume(ctx context.Context) error {
 	return nil
 }
 
-// restore is THE rollback leg -- one for both methods (the (c2) procedure, phase B): stop the
+// Restore is THE rollback leg -- one for both methods (the (c2) procedure, phase B): stop the
 // guest, put the OS disk back, and bring it up on the generation it came from. It runs on a
 // context detached from the upgrade's own deadline (the rule) -- a gate that tripped because
 // time ran out must not then find there is no time left to recover.

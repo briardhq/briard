@@ -164,7 +164,7 @@ func TestConfigFromEnv_ServiceTargetsPayloadUnit(t *testing.T) {
 	}
 }
 
-// V3.15 — zero services is the SHIPPED state: an unset SERVICE_IMAGE means nothing is
+// Zero services is the SHIPPED state: an unset SERVICE_IMAGE means nothing is
 // installed, and the promoter chain must then NOT name the payload unit. The guest does not
 // define that unit with an empty slot, and drbd-reactor fails the whole ordered chain on a
 // unit it cannot find — so getting this wrong takes the VIP down on every fresh install,

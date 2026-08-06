@@ -77,7 +77,7 @@ func newMetricsAggregator(window time.Duration, logf func(string, ...any)) *metr
 	}
 }
 
-// add folds one cycle's sample into its time bucket (now truncated to the window). Only the
+// Add folds one cycle's sample into its time bucket (now truncated to the window). Only the
 // allowlisted, present (non-zero) dashboard metrics are folded; a cycle with none is a no-op.
 func (a *metricsAggregator) add(now time.Time, r *telemetry.NodeResources) {
 	if r == nil {
@@ -104,7 +104,7 @@ func (a *metricsAggregator) add(now time.Time, r *telemetry.NodeResources) {
 	}
 }
 
-// snapshot renders every retained bucket as wire aggregates (min/max/avg + sample count), in
+// Snapshot renders every retained bucket as wire aggregates (min/max/avg + sample count), in
 // bucket-then-metric order -- what the observe loop uploads each cycle.
 func (a *metricsAggregator) snapshot() []api.MetricAggregate {
 	starts := make([]time.Time, 0, len(a.buckets))
@@ -131,7 +131,7 @@ func (a *metricsAggregator) snapshot() []api.MetricAggregate {
 	return out
 }
 
-// prune drops every bucket before now's bucket: after a successful upload the completed
+// Prune drops every bucket before now's bucket: after a successful upload the completed
 // buckets are durably in the cloud, so only the in-flight bucket stays resident to keep
 // accumulating and re-upserting. Called only on upload success -- an unacked bucket is kept
 // and retried next cycle.
@@ -144,7 +144,7 @@ func (a *metricsAggregator) prune(now time.Time) {
 	}
 }
 
-// enforceBound caps retained buckets, dropping the oldest with a log when a sustained cloud
+// EnforceBound caps retained buckets, dropping the oldest with a log when a sustained cloud
 // outage backs them up past maxBuckets -- an honest gap, never a silent truncation (CONTRIBUTING.md).
 func (a *metricsAggregator) enforceBound() {
 	for len(a.buckets) > a.maxBuckets {

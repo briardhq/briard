@@ -1,4 +1,4 @@
-# V3.15 — zero services is the SHIPPED state. This boots the guest exactly as the downloadable
+# Zero services is the SHIPPED state. This boots the guest exactly as the downloadable
 # artifact is built (guest-image/configuration.nix, no payload module) and asserts that a node
 # with nothing installed is a working node: the volume mounts, the promoter chain completes,
 # the VIP comes up, and the front door answers there.

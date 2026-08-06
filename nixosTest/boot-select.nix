@@ -1,4 +1,4 @@
-# V3.17(c2) — which generation a launch boots is decided OUTSIDE the guest's disk.
+# Which generation a launch boots is decided OUTSIDE the guest's disk.
 #
 # The reboot half of an OS upgrade needs a way to say "come up on the new generation THIS
 # time, and if it goes badly, come up on the old one next time" — without writing that

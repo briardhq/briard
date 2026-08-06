@@ -1,4 +1,4 @@
-# M0.2a — 3-node majority topology: kill the primary, VIP + data move to a survivor.
+# 3-node majority topology: kill the primary, VIP + data move to a survivor.
 #
 # Same stock-unit + promoter setup as drbd-promote, now with three full nodes
 # (quorum majority) and a real failure. Kill the elected primary and assert the

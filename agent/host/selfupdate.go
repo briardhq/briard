@@ -22,7 +22,7 @@ type hostSelfUpdater struct {
 	restart func(ctx context.Context, unit string) error // overridable in tests
 }
 
-// newSelfUpdater builds the host selfUpdater from config, or returns nil (self-update off) when
+// NewSelfUpdater builds the host selfUpdater from config, or returns nil (self-update off) when
 // no keyring is provisioned or the keyring fails to parse -- fail closed, never fetch-and-trust.
 func (cfg Config) newSelfUpdater(logf func(string, ...any)) selfUpdater {
 	if len(cfg.UpdateKeyring) == 0 {

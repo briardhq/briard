@@ -1,4 +1,4 @@
-# V3.2a — the HA upgrade-pair fixture: two digest-pinned HA images that straddle a
+# The HA upgrade-pair fixture: two digest-pinned HA images that straddle a
 # real recorder schema migration, so V3.2b/c/d can drive a *real* `Manager.Upgrade`
 # (not a dummy) through the pipeline and assert the DB actually migrated + survived.
 #

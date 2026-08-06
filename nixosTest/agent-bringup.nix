@@ -1,4 +1,4 @@
-# M5.3b / V1.0: the real product `agent` (host mode) boots the real guest disk under
+# The real product `agent` (host mode) boots the real guest disk under
 # NESTED QEMU and drives DRBD bring-up over the virtio-serial channel, converging to
 # quorate Primary, then holds it in its observe loop. This is the integration test the
 # net.Pipe unit tests stand in for, and the end-to-end proof that the host path

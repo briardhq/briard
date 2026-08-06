@@ -33,7 +33,7 @@ type certRequester struct {
 	pendingCSR []byte // DER CSR to upload on the next report; cleared once uploaded
 }
 
-// request generates a keypair + CSR for name, stashing the key and queuing the CSR upload.
+// Request generates a keypair + CSR for name, stashing the key and queuing the CSR upload.
 func (cr *certRequester) request(name string) error {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -56,7 +56,7 @@ func (cr *certRequester) request(name string) error {
 	return nil
 }
 
-// keyFor returns the stashed key paired with name (a cert just arrived), or "" when the node
+// KeyFor returns the stashed key paired with name (a cert just arrived), or "" when the node
 // holds no matching key -- e.g. a restart lost the stash, so the cloud must re-request.
 func (cr *certRequester) keyFor(name string) string {
 	if cr != nil && cr.name == name {

@@ -166,7 +166,7 @@ func (p *Provider) identity(ctx context.Context) (api.NodeIdentity, error) {
 	return api.NodeIdentity{Name: s.Fqdn, Address: addr}, nil
 }
 
-// args appends the daemon socket to a subcommand's flags when configured.
+// Args appends the daemon socket to a subcommand's flags when configured.
 func (p *Provider) args(base ...string) []string {
 	if p.cfg.DaemonAddr != "" {
 		base = append(base, "--daemon-addr", p.cfg.DaemonAddr)

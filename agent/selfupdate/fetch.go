@@ -60,7 +60,7 @@ func (f *Fetcher) FetchAndStage(ctx context.Context, url string, sig []byte) err
 	return nil
 }
 
-// fetch GETs url and returns its body, refusing a non-200 or an over-limit response.
+// Fetch GETs url and returns its body, refusing a non-200 or an over-limit response.
 func (f *Fetcher) fetch(ctx context.Context, url string) ([]byte, error) {
 	client := f.Client
 	if client == nil {

@@ -62,7 +62,7 @@ func (s smtpNotifier) Notify(ctx context.Context, a Alert) error {
 	}
 }
 
-// message renders the alert as an RFC 5322 message (CRLF line endings): Subject is the alert
+// Message renders the alert as an RFC 5322 message (CRLF line endings): Subject is the alert
 // title, the body is the alert body. now stamps the Date header (injected so a test is stable).
 func (s smtpNotifier) message(a Alert, now time.Time) []byte {
 	var b strings.Builder

@@ -1,4 +1,4 @@
-# V3.2d — the forced-failure path + rollback-with-history-intact.
+# The forced-failure path + rollback-with-history-intact.
 #
 # The V3.2b sibling (ha-upgrade.nix) proves a REAL recorder migration *succeeds* with
 # its data intact. This proves the other half: when the upgrade breaks something that

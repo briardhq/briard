@@ -1,4 +1,4 @@
-# M0.5 — a real DRBD 9 resource replicating across two nodes under emulation.
+# A real DRBD 9 resource replicating across two nodes under emulation.
 #
 # Retires the open question ("DRBD under emulation"). Steady-state
 # only: bring a replicated volume up, write to the primary, prove the write

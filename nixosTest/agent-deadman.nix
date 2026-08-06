@@ -28,7 +28,7 @@ pkgs.testers.runNixOSTest {
       environment.systemPackages = [ pkgs.qemu agent pkgs.iproute2 pkgs.curl ];
 
       systemd.services.briard-agent = {
-        description = "Briard host agent (V3.4d deadman proof)";
+        description = "Briard host agent (deadman proof)";
         wantedBy = [ ];
         path = [ pkgs.qemu pkgs.iproute2 pkgs.systemd ];
         serviceConfig = {

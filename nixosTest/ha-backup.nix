@@ -1,4 +1,4 @@
-# V3.3 — off-site encrypted `.storage` backup, restore path exercised.
+# Off-site encrypted `.storage` backup, restore path exercised.
 #
 # The sacred half of a home's data (`.storage` config + YAML; loss = re-pair every
 # device) gets no off-box copy from DRBD replication alone — both replicas share one

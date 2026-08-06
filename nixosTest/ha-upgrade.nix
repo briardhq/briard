@@ -1,4 +1,4 @@
-# V3.2b — a REAL Home Assistant upgrade carrying a REAL recorder schema migration
+# A REAL Home Assistant upgrade carrying a REAL recorder schema migration
 # through the pipeline, with its data intact (closing a known gap: "the update pipeline
 # never processed a real HA upgrade").
 #

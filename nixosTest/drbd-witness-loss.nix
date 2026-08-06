@@ -1,4 +1,4 @@
-# B.15 — witness loss under a WAN outage: the survivor must REFUSE to promote.
+# Witness loss under a WAN outage: the survivor must REFUSE to promote.
 #
 # The 2-node + cloud-witness tier leans on the cloud witness as the
 # tiebreaker. A WAN outage *removes* it (here: block the witness node). With both

@@ -1,4 +1,4 @@
-# M1.1 — Home Assistant rides the payload slot, data on the DRBD volume.
+# Home Assistant rides the payload slot, data on the DRBD volume.
 #
 # The same promoter chain drbd-promote proves for the dummy, now with the real
 # HA image (digest-pinned) in the slot: bring r0 up, let drbd-reactor

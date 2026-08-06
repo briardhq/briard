@@ -1,4 +1,4 @@
-# M0.2b — partition the minority → self-fence (3-node majority).
+# Partition the minority → self-fence (3-node majority).
 #
 # From a healthy 3-node cluster, isolate the elected primary (block its network).
 # It becomes a minority of 1, loses DRBD quorum, and must self-fence: with

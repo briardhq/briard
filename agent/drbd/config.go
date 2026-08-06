@@ -59,7 +59,7 @@ func (r Resource) Config() string {
 	return b.String()
 }
 
-// writeOn renders one node's `on` block. withAddr controls the `address` line:
+// WriteOn renders one node's `on` block. withAddr controls the `address` line:
 // connection-mesh puts each node's address here; the explicit-connection form
 // keeps addresses in the connections (a node's two links use different locals).
 func (r Resource) writeOn(b *strings.Builder, p Peer, withAddr bool) {
@@ -80,7 +80,7 @@ func (r Resource) writeOn(b *strings.Builder, p Peer, withAddr bool) {
 	b.WriteString("\t}\n")
 }
 
-// writeMesh is the plain form: each node carries its address, connection-mesh
+// WriteMesh is the plain form: each node carries its address, connection-mesh
 // wires every pair. Unchanged from the older renderer.
 func (r Resource) writeMesh(b *strings.Builder) {
 	hosts := make([]string, len(r.Peers))
@@ -91,7 +91,7 @@ func (r Resource) writeMesh(b *strings.Builder) {
 	fmt.Fprintf(b, "\tconnection-mesh {\n\t\thosts %s;\n\t}\n", strings.Join(hosts, " "))
 }
 
-// writeExplicit is the forwarded-witness form (the witness-proxy shape): addresses live in the connections. The disk anchors
+// WriteExplicit is the forwarded-witness form (the witness-proxy shape): addresses live in the connections. The disk anchors
 // interconnect directly on their LAN addresses; each anchor reaches the diskless
 // witness through its OWN host forwarder (WitnessLocal → witness.Address). Targets
 // the 2-anchor home — the anchor interconnect is a single pairwise `connection`.
@@ -112,7 +112,7 @@ func (r Resource) writeExplicit(b *strings.Builder, witness Peer, anchors []Peer
 	}
 }
 
-// witnessSplit recognises a forwarded-witness mesh: exactly one diskless
+// WitnessSplit recognises a forwarded-witness mesh: exactly one diskless
 // peer and every disk anchor carrying a WitnessLocal. Returns the witness + the
 // disk anchors so Config renders explicit connections. Otherwise ok=false and the
 // resource renders as a plain connection-mesh — so single-node and the V3.6b

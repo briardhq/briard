@@ -1873,7 +1873,7 @@ func (g *Client) WaitQuorate(ctx context.Context, resource string, interval time
 	})
 }
 
-// waitStatus polls Status until ready(qs) or ctx expires; transient Status errors
+// WaitStatus polls Status until ready(qs) or ctx expires; transient Status errors
 // (guest still coming up) are ignored until then.
 func (g *Client) waitStatus(ctx context.Context, resource string, interval time.Duration, ready func(model.QuorumState) bool) error {
 	for {

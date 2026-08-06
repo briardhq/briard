@@ -1,4 +1,4 @@
-# V3.17(b) — a guest receives a system closure it does not have.
+# A guest receives a system closure it does not have.
 #
 # This is the gap V3.17 was filed for. Every closure a guest could ever switch to had
 # arrived BAKED ONTO ITS DISK at image-build time (system.extraDependencies), so the

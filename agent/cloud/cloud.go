@@ -49,7 +49,7 @@ func NewHTTP(base, token string) *HTTP {
 	}
 }
 
-// auth sets the bearer header on req when a token is configured.
+// Auth sets the bearer header on req when a token is configured.
 func (h *HTTP) auth(req *http.Request) {
 	if h.token != "" {
 		req.Header.Set("Authorization", "Bearer "+h.token)

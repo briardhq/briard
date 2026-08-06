@@ -82,7 +82,7 @@ func (c *conn) call(ctx context.Context, verb string, arg, reply any) error {
 	return c.callResync(ctx, verb, arg, reply, false)
 }
 
-// callResync is call with an optional resync: when resync is set, it skips stale
+// CallResync is call with an optional resync: when resync is set, it skips stale
 // reply frames -- ones whose id != our request id, left in the stream by a *previous*,
 // dropped session -- up to maxResyncSkips, until the matching reply arrives. Over
 // virtio-serial QEMU keeps the guest port open across a host reconnect, so a re-dial can

@@ -1,4 +1,4 @@
-# B.28 — the SIMPLEST deterministic reproduction of the promote-vs-stop systemd deadlock,
+# The SIMPLEST deterministic reproduction of the promote-vs-stop systemd deadlock,
 # stripped of everything downstream (no broken payload, no snapshot/restore, no btrfs race).
 #
 # One node promotes r0 (so drbd-services@r0.target is active and drbd-reactor has written its

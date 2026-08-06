@@ -89,7 +89,7 @@ pkgs.testers.runNixOSTest {
       # so bugs in the volatile agent can't touch the mechanism. Type=notify + ExecStartPost is
       # the entire gate. wantedBy=[] so the testScript controls start ordering after seeding.
       systemd.services.briard-agent = {
-        description = "Briard host agent (V3.4b self-update pivot)";
+        description = "Briard host agent (self-update pivot)";
         wantedBy = [ ];
         serviceConfig = {
           Type = "notify";

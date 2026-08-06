@@ -58,7 +58,7 @@ func (s QEMUSpec) qemuImg() string {
 	return filepath.Join(dir, "qemu-img")
 }
 
-// snapshotCmd runs one `qemu-img snapshot` verb against the guest's OS disk.
+// SnapshotCmd runs one `qemu-img snapshot` verb against the guest's OS disk.
 func (s QEMUSpec) snapshotCmd(ctx context.Context, flag, tag string) error {
 	if s.DiskImage == "" {
 		return fmt.Errorf("platform: no guest disk configured to snapshot")

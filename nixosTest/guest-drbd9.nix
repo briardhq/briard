@@ -1,4 +1,4 @@
-# S0.6 — boot the unit image and assert the 9.x DRBD module loads at runtime,
+# Boot the unit image and assert the 9.x DRBD module loads at runtime,
 # and that the drbd-reactor daemon comes up.
 #
 # This is the harness skeleton M0 builds on: it boots N nodes (here 2) running

@@ -1,4 +1,4 @@
-# M1.2 — kill the primary, HA fails over with config intact at the same VIP.
+# Kill the primary, HA fails over with config intact at the same VIP.
 #
 # drbd-failover proves the mechanism (3-node majority, kill-primary → VIP + data
 # move) for the deterministic dummy; this proves the *differentiated claim* on the

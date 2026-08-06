@@ -1,4 +1,4 @@
-# V2.0a — single-node (peer-less) DRBD is a first-class promoter mode.
+# Single-node (peer-less) DRBD is a first-class promoter mode.
 #
 # Every user starts single-node (onboarding is one node; a second joins later), so the
 # promoter must work with NO peer. This is the regression guard for the drbd-reactor bug

@@ -362,7 +362,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	}
 }
 
-// guestSpec describes this node's guest VM. It is derived from cfg alone, so any launch can
+// GuestSpec describes this node's guest VM. It is derived from cfg alone, so any launch can
 // rebuild it identically — which is what the reboot path needs: it relaunches the
 // same guest with the boot selector armed, and arming the selector must be the *only*
 // difference between the two launches.
@@ -397,7 +397,7 @@ func (cfg Config) guestSpec() platform.QEMUSpec {
 // the guest and then failed is a real error the caller must report and act on.
 var errNoChannel = errors.New("host: control channel never came up")
 
-// bringUp takes the guest from nothing to converged: launch it (or re-adopt one that
+// BringUp takes the guest from nothing to converged: launch it (or re-adopt one that
 // outlived an agent restart), establish the control channel, apply the runtime identity the
 // image does not carry, and converge DRBD.
 //
@@ -577,7 +577,7 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 	return client, nil
 }
 
-// observe reads the node's status on a fixed cadence until ctx is cancelled or the control
+// Observe reads the node's status on a fixed cadence until ctx is cancelled or the control
 // channel drops. A cancelled ctx is a clean shutdown (nil); a dropped channel returns
 // ErrChannelDown so Run reconnects.
 // pending is OWNED BY Run, not by this call: an outcome collected here must survive the channel
@@ -684,7 +684,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	}
 }
 
-// dispatch routes one directive to the subsystem that can act on it, and is the single place
+// Dispatch routes one directive to the subsystem that can act on it, and is the single place
 // that decision is made — the local door and the cloud's down-channel both come
 // through here, so "what does this node do with a directive" cannot drift between them.
 func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, up upgrader, img string, n notify.Notifier, cr *certRequester, su selfUpdater, logf func(string, ...any)) api.DirectiveOutcome {
@@ -719,7 +719,7 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, 
 	return applyDirective(ctx, d, up, cfg.Service, img, n, cr, su, logf, cfg.UpgradeBudget)
 }
 
-// overlayStatus reads the overlay's health for the status snapshot. Nil when no
+// OverlayStatus reads the overlay's health for the status snapshot. Nil when no
 // overlay is configured; on a read error it reports Up=false (a signal) rather
 // than nil -- a transient overlay hiccup must not break the observe loop, since
 // the overlay is off the failover-critical path.
@@ -747,7 +747,7 @@ func resourceLog(r *telemetry.NodeResources) string {
 		r.PayloadRestarts, len(r.KernelErrors))
 }
 
-// resources gathers the node's resource telemetry for the soak trend oracle: the
+// Resources gathers the node's resource telemetry for the soak trend oracle: the
 // host agent's own footprint (measured in-process, so it's present on every node -- witness
 // included -- as the "does the product daemon leak" surface) plus the appliance's, read from
 // the guest via the sys.resources verb. Best-effort throughout: a witness or payload-less
@@ -767,7 +767,7 @@ func (cfg Config) resources(ctx context.Context, r guestReader) *telemetry.NodeR
 	return &res
 }
 
-// writeTelemetry publishes this cycle's resource sample to the out-of-band collector file
+// WriteTelemetry publishes this cycle's resource sample to the out-of-band collector file
 // the soak reads L0-side -- the internal host→lab channel that replaces putting
 // telemetry on the cloud report. Latest-wins via atomic write-rename (a reader never sees a
 // torn sample); no history is kept (the soak samples at rest each cycle). Best-effort: a
@@ -818,7 +818,7 @@ func parseSelfVmRSSKB(status []byte) int64 {
 	return 0
 }
 
-// snapshot reads the node's current state into an api.NodeStatus (the payload reported up the shared/api seam). A failed Status read surfaces as a
+// Snapshot reads the node's current state into an api.NodeStatus (the payload reported up the shared/api seam). A failed Status read surfaces as a
 // non-quorate, unhealthy snapshot rather than a hard error -- the observe loop
 // must ride out transient control-channel hiccups. The read error is returned
 // alongside so the loop can tell a dead channel (ErrChannelDown -> reconnect,
@@ -848,7 +848,7 @@ func (cfg Config) snapshot(ctx context.Context, r statusReader, served, system s
 	return st, nil
 }
 
-// currentImage reports the payload image this node actually serves: the replicated pin
+// CurrentImage reports the payload image this node actually serves: the replicated pin
 // read from the guest (ground truth across a failover), falling back to the configured
 // baked default when no pin is set. Empty for a witness (no payload). A read error falls
 // back to the default rather than blanking the report; the loop re-reads next cycle.
@@ -865,7 +865,7 @@ func (cfg Config) currentImage(ctx context.Context, r guestReader) string {
 	return pin
 }
 
-// currentSystem reports the NixOS system closure this node is running (readlink -f
+// CurrentSystem reports the NixOS system closure this node is running (readlink -f
 // /run/current-system, via the guest) -- ground truth for the whole-OS rollout, correct
 // across a failover (a converged survivor reports the switched-to closure). Empty for a
 // witness (no payload/upgrade) or on a read hiccup; the rollout just re-reads next cycle.

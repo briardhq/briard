@@ -1,4 +1,4 @@
-# V1.2a — converge-at-promotion + code-identity-as-replicated-data.
+# Converge-at-promotion + code-identity-as-replicated-data.
 #
 # The cluster hazard: code is per-node but the DRBD volume replicates. A single-node
 # upgrade leaves peers code-stale with the new data, so a failover onto an old-code

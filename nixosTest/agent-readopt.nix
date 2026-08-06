@@ -30,7 +30,7 @@ pkgs.testers.runNixOSTest {
       # is well-defined. wantedBy=[] so it does not auto-start at boot before the test
       # has created the bridge/tap/overlay; the testScript starts it explicitly.
       systemd.services.briard-agent = {
-        description = "Briard host agent (V3.4a re-adopt proof)";
+        description = "Briard host agent (re-adopt proof)";
         wantedBy = [ ];
         path = [
           pkgs.qemu

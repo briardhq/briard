@@ -37,7 +37,7 @@ const (
 	handoverUnmask     = "unmask"      // release a keep-masked node; evicts nothing
 )
 
-// applyHandover handles a DirectiveHandover. Idempotent in the way that matters: evicting a node
+// ApplyHandover handles a DirectiveHandover. Idempotent in the way that matters: evicting a node
 // that does not hold the resource is a no-op, so a re-delivered directive re-reports done rather
 // than shuffling the house a second time.
 func (cfg Config) applyHandover(ctx context.Context, g guestEvictor, d api.Directive, logf func(string, ...any)) api.DirectiveOutcome {

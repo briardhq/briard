@@ -1,4 +1,4 @@
-# V3.17(c2-iv-6) — a PLANNED handover: `drbd-reactorctl evict` moves the work to a peer.
+# A PLANNED handover: `drbd-reactorctl evict` moves the work to a peer.
 #
 # Every failover proof we have is a FAILURE (drbd-failover crashes the primary, drbd-fence
 # partitions it). The upgrade path needs the opposite: a node that is perfectly healthy giving

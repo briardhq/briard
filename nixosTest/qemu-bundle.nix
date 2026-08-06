@@ -1,4 +1,4 @@
-# V3.6a de-risk — the relocatable qemu bundle.
+# The relocatable qemu bundle.
 #
 # The free-local install ships its own qemu (no distro package) so prod runs exactly the qemu the
 # nixosTests run. The one hard problem: a nixpkgs qemu has /nix/store RPATHs + a /nix/store ELF

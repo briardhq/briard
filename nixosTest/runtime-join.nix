@@ -1,4 +1,4 @@
-# V3.6b — runtime anchor pairing: grow a single-node DRBD green into a 3-node mesh (2 anchors +
+# Runtime anchor pairing: grow a single-node DRBD green into a 3-node mesh (2 anchors +
 # a diskless witness) at RUNTIME, without the static-PEERS-edit + restart the fleet tests bake.
 #
 # This is the substrate proof for the pairing mechanism (the "second anchor joins

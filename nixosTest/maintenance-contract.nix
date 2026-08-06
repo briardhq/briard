@@ -1,4 +1,4 @@
-# B.30 — the maintenance-mode CONTRACT suite. "stop drbd-reactor == maintenance mode" is
+# The maintenance-mode CONTRACT suite. "stop drbd-reactor == maintenance mode" is
 # an abuse that rides on properties nothing enforced; B.28 was a violation of them caught only
 # incidentally, through a flaky managed-upgrade. This asserts the contract DIRECTLY, so the next
 # violation fails a named gate instead of hiding.

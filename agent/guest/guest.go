@@ -371,7 +371,7 @@ func (m *Manager) ActivationMethod(ctx context.Context, target string) (Activati
 	return method, reasons, nil
 }
 
-// probeReady reports whether the payload's health endpoint answers 200. It prefers the in-guest
+// ProbeReady reports whether the payload's health endpoint answers 200. It prefers the in-guest
 // probe (payload.health over the control channel) so the readiness gate survives a networking
 // substrate where the host can't reach the VIP (macvtap); it falls back to a direct host-side GET
 // only when that verb errors — an old guest built before it existed, which is always tap-based, so
@@ -384,7 +384,7 @@ func (m *Manager) probeReady(ctx context.Context) bool {
 	return m.hostProbeReady(ctx)
 }
 
-// hostProbeReady is the legacy host-side GET of the VIP, kept as the fallback for a guest that
+// HostProbeReady is the legacy host-side GET of the VIP, kept as the fallback for a guest that
 // predates the payload.health verb.
 func (m *Manager) hostProbeReady(ctx context.Context) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.cfg.HealthURL, nil)
@@ -426,7 +426,7 @@ func (m *Manager) Restore(ctx context.Context, ref SnapshotRef) error {
 	return m.ctl.Restore(ctx, ref.DataDir, ref.Subvolume)
 }
 
-// gcSnapshots prunes old pre-upgrade snapshots after a kept upgrade, to Config's
+// GcSnapshots prunes old pre-upgrade snapshots after a kept upgrade, to Config's
 // SnapshotRetention. No-op when retention is 0. Best-effort: a GC failure is
 // logged, not fatal -- the upgrade already succeeded, snapshots are only disk hygiene.
 func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
@@ -516,7 +516,7 @@ func (m *Manager) UpgradePayload(ctx context.Context, spec model.ServiceSpec, ol
 	return ref, nil
 }
 
-// rollbackPayload reverts {image + data} together to ref, detached-context like
+// RollbackPayload reverts {image + data} together to ref, detached-context like
 // rollback: re-pin the old image, restore the data snapshot, re-raise the payload.
 func (m *Manager) rollbackPayload(ctx context.Context, spec model.ServiceSpec, ref SnapshotRef, cause error) error {
 	// Detached from the upgrade deadline (recovery must outlive it) but bounded by its
@@ -583,7 +583,7 @@ func (m *Manager) AwaitOSReady(ctx context.Context) error {
 	})
 }
 
-// await is the shared poll loop. Both gates use it so the detachment above is stated and
+// Await is the shared poll loop. Both gates use it so the detachment above is stated and
 // enforced once; the only thing that varies is the question being asked.
 func (m *Manager) await(ctx context.Context, ready func(context.Context) bool) error {
 	for {

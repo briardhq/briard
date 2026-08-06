@@ -1,4 +1,4 @@
-# V1.6a — TLS termination that serves the cert, and survives failover. Completes v0's
+# TLS termination that serves the cert, and survives failover. Completes v0's
 # deferred half of "reachable by name WITH TLS" (proved issuance; nothing served it).
 # briard-reverse-proxy terminates HTTPS at the VIP and forwards to the payload; its cert/key
 # live on the DRBD volume, so they replicate and a survivor serves the SAME cert at the

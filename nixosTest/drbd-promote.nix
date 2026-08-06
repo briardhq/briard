@@ -1,4 +1,4 @@
-# M0.6 — drbd-reactor's promoter runs the ordered failover unit on the primary.
+# drbd-reactor's promoter runs the ordered failover unit on the primary.
 #
 # Steady-state only (no kill): bring r0 up on both nodes, then let drbd-reactor
 # promote exactly one and start the ordered unit {promote → data mount → payload

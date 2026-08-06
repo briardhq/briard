@@ -69,7 +69,7 @@ const healthGate = 5 * time.Minute
 // went wrong. So the undo path never shares a deadline with the thing it undoes.
 const revertBudget = 3 * time.Minute
 
-// applyServicePrewarm renders a catalogued service's units and pulls its images, and stops there
+// ApplyServicePrewarm renders a catalogued service's units and pulls its images, and stops there
 // . It is the warm-standby half on its own: no provisioning, no promoter change, no
 // health gate — nothing that alters what this node is currently serving.
 //
@@ -121,7 +121,7 @@ func (cfg Config) applyServicePrewarm(ctx context.Context, g serviceInstaller, d
 	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone, Detail: "prewarmed"}
 }
 
-// applyServiceInstall installs — or UPGRADES — the catalogued service named by the directive
+// ApplyServiceInstall installs — or UPGRADES — the catalogued service named by the directive
 // payload, returning the terminal outcome (announce-before-act). Install and upgrade are the
 // SAME path: install is an upgrade from "empty" to the target. Idempotent by construction —
 // re-installing the same manifest re-renders identical units and reuses the existing subvolume.
@@ -259,7 +259,7 @@ func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d
 	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone}
 }
 
-// cacheService writes the manifest to the node-local cache. Written only after the health gate
+// CacheService writes the manifest to the node-local cache. Written only after the health gate
 // passes, so a failed install is never the thing a restart converges to.
 func (cfg Config) cacheService(raw []byte) error {
 	if cfg.ServiceCache == "" {
@@ -271,7 +271,7 @@ func (cfg Config) cacheService(raw []byte) error {
 	return os.WriteFile(cfg.ServiceCache, raw, 0o600)
 }
 
-// installedService reads the node-local manifest cache and returns the service spec + promoter
+// InstalledService reads the node-local manifest cache and returns the service spec + promoter
 // chain it implies, and the RENDERED UNITS themselves. Called at bring-up so a restarted agent
 // rebuilds the chain it had, rather than reverting to whatever the environment describes.
 //
@@ -313,7 +313,7 @@ func (cfg Config) installedService(logf func(string, ...any)) (model.ServiceSpec
 	return spec, promoterUnits(rendered.Units), rendered, true
 }
 
-// priorService reads the manifest currently on the volume and renders it — the rollback target for
+// PriorService reads the manifest currently on the volume and renders it — the rollback target for
 // an upgrade. Returns (nil, nil, "") for a fresh install, an idempotent re-install of the same
 // manifest, or a prior that no longer parses/renders (no usable rollback target → treated as
 // fresh; the gate still guards the new service, so the worst case is a rollback to empty rather
@@ -356,7 +356,7 @@ func filesToRemove(have, want map[string]string) []string {
 	return out
 }
 
-// switchService rewrites the promoter start-list to `chain` inside the bracket, quiescing the
+// SwitchService rewrites the promoter start-list to `chain` inside the bracket, quiescing the
 // service's CONTAINER units first so the ones drbd-reactor restarts on resume pick up the freshly
 // rendered /run content. On a fresh install the containers are not running and the stop is a
 // harmless no-op; on an upgrade (same service name ⇒ same unit names) it is what makes the new
@@ -381,7 +381,7 @@ func (cfg Config) switchService(ctx context.Context, g serviceInstaller, chain, 
 	return nil
 }
 
-// quiesce stops the given CONTAINER units, best-effort — a unit that is not running is not a
+// Quiesce stops the given CONTAINER units, best-effort — a unit that is not running is not a
 // failure worth aborting for. Called with the promoter PAUSED, so the stop is not read as a fault.
 //
 // It must be handed CONTAINER units, never the pod. The container holds the data Volume bind, so a
@@ -399,7 +399,7 @@ func (cfg Config) quiesce(ctx context.Context, g serviceInstaller, containerUnit
 	}
 }
 
-// adjustChain writes the reactor start-list. Adjust writes the .res file UNCONDITIONALLY, so the
+// AdjustChain writes the reactor start-list. Adjust writes the .res file UNCONDITIONALLY, so the
 // full resource config must ride along or the definition is truncated; `drbdadm adjust` against an
 // unchanged .res is a no-op, so passing it costs nothing and omitting it would be catastrophic.
 func (cfg Config) adjustChain(ctx context.Context, g serviceInstaller, chain []string) error {
@@ -414,7 +414,7 @@ func (cfg Config) adjustChain(ctx context.Context, g serviceInstaller, chain []s
 	return nil
 }
 
-// revert returns the node to the service it ran before this install — the prior manifest and its
+// Revert returns the node to the service it ran before this install — the prior manifest and its
 // data (an upgrade), or the empty zero-service chain (a fresh install) — and reports the terminal
 // outcome. It runs on a DETACHED, freshly-budgeted context (revertBudget): the most likely trigger
 // is the health gate's deadline expiring, and a revert inheriting that dead deadline could restore
@@ -470,7 +470,7 @@ func (cfg Config) revert(ctx context.Context, g serviceInstaller, d api.Directiv
 	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeRolledBack, Detail: cause.Error()}
 }
 
-// awaitHealthy polls the SERVICE's OWN health endpoint (its port + healthPath from the manifest,
+// AwaitHealthy polls the SERVICE's OWN health endpoint (its port + healthPath from the manifest,
 // probed in-guest at 127.0.0.1) until it comes up, or the gate expires.
 //
 // It does NOT gate on the front door. The reverse-proxy's /healthz reports NODE readiness — on a
@@ -501,7 +501,7 @@ func (cfg Config) awaitHealthy(ctx context.Context, g serviceInstaller, healthUR
 	}
 }
 
-// fetchManifest pulls the named service's signed manifest from the catalog and returns it with
+// FetchManifest pulls the named service's signed manifest from the catalog and returns it with
 // the exact bytes that were signed — the bytes are what gets recorded on the volume, because the
 // content hash of THOSE is the service identity.
 func (cfg Config) fetchManifest(ctx context.Context, name string) (manifest.Manifest, []byte, error) {

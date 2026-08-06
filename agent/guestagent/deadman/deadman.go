@@ -126,7 +126,7 @@ func (m *Monitor) Run(ctx context.Context) error {
 	}
 }
 
-// evaluate runs one deadman tick: read quorum, Decide, and act (reboot / alert / persist). It
+// Evaluate runs one deadman tick: read quorum, Decide, and act (reboot / alert / persist). It
 // returns the updated episode + degraded flag. Pure of timing (now is passed in), so the whole
 // loop behaviour is unit-testable without a ticker or a real clock.
 func (m *Monitor) evaluate(ctx context.Context, now time.Time, ep Episode, degraded bool) (Episode, bool) {

@@ -139,7 +139,7 @@ func (f *frontDoor) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Write([]byte(landingPage))
 }
 
-// health answers the node's readiness. With no service installed the node is ready by
+// Health answers the node's readiness. With no service installed the node is ready by
 // definition — it is running, replicating and able to fail over, which is the whole of what
 // a fresh install promises. With one installed, the service's own health IS the answer.
 func (f *frontDoor) health(w http.ResponseWriter) {
@@ -187,7 +187,7 @@ type certReloader struct {
 	keyTime  time.Time // key file mtime when cached
 }
 
-// getCertificate is the tls.Config.GetCertificate hook (called per handshake): it reloads
+// GetCertificate is the tls.Config.GetCertificate hook (called per handshake): it reloads
 // from disk when the cert/key mtimes changed, otherwise serves the cached cert.
 func (r *certReloader) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if !r.changed() {
@@ -214,7 +214,7 @@ func (r *certReloader) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, e
 	return c, nil
 }
 
-// changed reports whether the cert or key file mtime differs from the cached load (or
+// Changed reports whether the cert or key file mtime differs from the cached load (or
 // nothing is cached / the files can't be stat'd -> attempt a reload).
 func (r *certReloader) changed() bool {
 	ci, cerr := os.Stat(r.certPath)
@@ -227,7 +227,7 @@ func (r *certReloader) changed() bool {
 	return r.cached == nil || !ci.ModTime().Equal(r.certTime) || !ki.ModTime().Equal(r.keyTime)
 }
 
-// load reads the cert/key from disk and caches them with their mtimes.
+// Load reads the cert/key from disk and caches them with their mtimes.
 func (r *certReloader) load() (*tls.Certificate, error) {
 	cert, err := tls.LoadX509KeyPair(r.certPath, r.keyPath)
 	if err != nil {
