@@ -11,10 +11,14 @@
 # subsystems (platform/QEMU launcher, net/http, crypto/tls), roughly halving the binary
 # and shedding the TLS CVE surface the guest never uses. The guest VM runs `agent
 # --guest`; the L1 host runs the untagged (full) binary.
-{ buildGoModule, tags ? [ ] }:
-let
-  version = "0.0.0";
-in
+#
+# version: the release id stamped into the binary (V3.7f). Shape `<epoch>.<commit-date>.<short-rev>`
+# — e.g. `v3.20260806.92d4eee` — computed in flake.nix from `self`, i.e. DERIVED FROM THE TREE and
+# never from a build counter: the same commit yields the same version, hence the same store path,
+# which is what makes a released artifact re-derivable from its tag. The default below is the dev
+# sentinel. A dirty tree cannot produce a release id at all (flake.nix emits `v3.dirty`, which the
+# publish script refuses), because a build nobody can reproduce must not be publishable.
+{ buildGoModule, tags ? [ ], version ? "0.0.0-dev" }:
 buildGoModule {
   pname = "briard-agent" + (if tags == [ ] then "" else "-" + builtins.concatStringsSep "-" tags);
   inherit version;

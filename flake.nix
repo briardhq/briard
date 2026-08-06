@@ -13,8 +13,25 @@
         system = "x86_64-linux";
         overlays = [ self.overlays.default ];
       };
+      # V3.7f — the release id, DERIVED FROM THE TREE. Shape `<epoch>.<commit-date>.<short-rev>`,
+      # e.g. `v3.20260806.92d4eee`: the epoch carries the only high-level semantics we have (this
+      # is an epoch scheme, not semver); the commit date is quasi-incremental and readable at a
+      # glance (same-day collisions are expected and fine); the short rev makes it unique AND
+      # survives a history rewrite, which a commit *count* would not.
+      #
+      # Deliberately NOT a build counter: the same commit must yield the same version, hence the
+      # same store path, or a released artifact could never be re-derived from its tag — which is
+      # exactly the release pipeline's acceptance test.
+      #
+      # A DIRTY TREE HAS NO REV, so it stamps `v3.dirty`, which the publish script refuses: a build
+      # nobody can reproduce must not be publishable. Dev builds keep working — they are just
+      # labelled as what they are, which is what B.43's startup banner then reports.
+      agentVersion =
+        if self ? shortRev
+        then "v3.${builtins.substring 0 8 self.lastModifiedDate}.${self.shortRev}"
+        else "v3.dirty";
       tests = import ./nixosTest/outputs.nix {
-        inherit nixpkgs;
+        inherit nixpkgs agentVersion;
         pkgs = pkgsX;
         overlay = self.overlays.default;
       };

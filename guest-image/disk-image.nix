@@ -53,12 +53,15 @@
 # MAKES each target differ.)
 { nixpkgs, pkgs, overlay, stageImages ? [ ], stageSystemModule ? null
 , rebootSystemModule ? null, guestAgentEnv ? { }, payloadModule ? null
-, bakeTargets ? true, commonModules ? [ ] }:
+, bakeTargets ? true, commonModules ? [ ]
+  # V3.7f: the release id stamped into the guest's agent. Defaulted so every existing caller (the
+  # lab fleet disks, the test variants) keeps building unchanged; flake.nix passes the real one.
+, agentVersion ? "0.0.0-dev" }:
 let
   lib = nixpkgs.lib;
   # The guest VM only ever runs `agent --guest`, so build the trimmed guest-only binary
   # (B.8): no host subsystems / net/http / TLS in the shipped guest closure.
-  briardAgent = pkgs.callPackage ../agent/package.nix { tags = [ "guest" ]; };
+  briardAgent = pkgs.callPackage ../agent/package.nix { tags = [ "guest" ]; version = agentVersion; };
 
   # Common bootable-guest modules, shared by the good and broken generations so the
   # broken one is a minimal, honest delta (only the payload env differs).

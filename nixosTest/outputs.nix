@@ -17,7 +17,10 @@
 # V3.7b: this is the PUBLIC half. Every test that builds a `cloud/` package lives in
 # `outputs-private.nix`, which flake.nix merges in tag-wise when it is present — so this
 # file must stay buildable with `cloud/` and `lab/` absent from the tree.
-{ nixpkgs, pkgs, overlay }:
+{ nixpkgs, pkgs, overlay
+  # V3.7f: the release id stamped into the shipped agent + guest disk. Defaulted so a direct
+  # import (no flake) still evaluates; flake.nix passes the real one, derived from `self`.
+, agentVersion ? "0.0.0-dev" }:
 let
   # The guest as SHIPPED: an empty payload slot (V3.15). Only zero-service.nix boots this —
   # every other framework test selects the fixture, because it needs a payload that writes
@@ -58,7 +61,7 @@ let
   # THE SHIPPED ARTIFACT: the bootable disk `install.sh` lays down, running no service. This
   # is what `.#artifacts.guest-disk` publishes and what the agent-driven bring-up tests boot,
   # so the shape a stranger installs is the shape CI exercises.
-  guestDisk = import ../guest-image/disk-image.nix { inherit nixpkgs pkgs overlay; };
+  guestDisk = import ../guest-image/disk-image.nix { inherit nixpkgs pkgs overlay agentVersion; };
 
   # ⚠️ `dummyGuestDisk` — the shipped disk with the fixture baked into the payload slot — WAS HERE
   # and is DELETED (V3.17e4). It existed for three nested tests, and the interesting part is that
@@ -87,7 +90,7 @@ let
     stageSystemModule = { environment.etc."briard-generation".text = "v1"; };
   };
   driverPkg = pkgs.callPackage ./driver/package.nix { };
-  agentPkg = pkgs.callPackage ../agent/package.nix { }; # the product agent binary (host + --guest)
+  agentPkg = pkgs.callPackage ../agent/package.nix { version = agentVersion; }; # the product agent binary (host + --guest)
 
   # V3.6d: the macvtap fd-passing launch wrapper, installed +x (a bare store source file is 0444,
   # which systemd-run can't exec). Shared by every agent/driver-launched integration test that runs
