@@ -21,7 +21,7 @@
 #
 # Artifact source: BRIARD_ARTIFACTS=<dir> installs from a local, already-verified staging
 # dir (the hermetic install tests, and a future offline install). Unset = the
-# signed network fetch over the V3.4c channel -- assertion (e), not yet wired here.
+# signed network fetch over the channel -- assertion (e), not yet wired here.
 set -eu
 
 # ---- knobs (env-overridable; the test pins the deterministic ones) -----------------

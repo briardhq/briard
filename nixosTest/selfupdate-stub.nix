@@ -1,4 +1,4 @@
-# TEST-ONLY build of the V3.4b self-update trial stub (nixosTest/briard-selfupdate-stub/main.go),
+# TEST-ONLY build of the self-update trial stub (nixosTest/briard-selfupdate-stub/main.go),
 # used by agent-selfupdate.nix to exercise the frozen commit/revert pivot hermetically —
 # NOT part of the shipped agent (agent/package.nix builds only the product binary).
 #

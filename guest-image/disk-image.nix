@@ -5,7 +5,7 @@
 # field updates are incremental NixOS generation switches, not re-imaging.
 #
 # The deliberately-broken generation that used to live here (`.brokenSystem`: the payload
-# container run with BRIARD_BROKEN=1) went with managed-upgrade.nix in V3.17(c2-v). It was
+# container run with BRIARD_BROKEN=1) went with managed-upgrade.nix (c2-v). It was
 # PAYLOAD-derived, which is what dated it: the OS upgrade it fed no longer touches the payload
 # at all, and V3.17(f)'s broken generation breaks the FRONT DOOR instead — an ordinary delta on
 # the shipped disk, fetched over the cache like any other target, needing no argument here.
@@ -30,7 +30,7 @@
 # generation.
 #
 # guestAgentEnv (default none) sets extra environment on the briard-guest-agent unit — used by
-# the V3.4d deadman test to bake a short BRIARD_DEADMAN so the reflex fires in seconds.
+# the deadman test to bake a short BRIARD_DEADMAN so the reflex fires in seconds.
 #
 # payloadModule (default null) selects a service into the payload slot. The DEFAULT — none — is
 # the shipped artifact: `install.sh` lays this disk down and the node comes up running no

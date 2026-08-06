@@ -174,7 +174,7 @@ let
   # time a BARE maintenance pause -- no upgrade / snapshot / btrfs race). Reds at ~90s on the
   # deadlock (drbd-services@r0.target Before=drbd-reactor.service serializes the dying reactor's
   # own promote behind its stop), greens in ms once the drop-in is removed first. Debug tag; NOT
-  # nightly. Hermetic since V3.17e4, same reason as the contract suite above.
+  # nightly. Hermetic same reason as the contract suite above.
   reactorPauseDeadlock = import ./reactor-pause-deadlock.nix { inherit pkgs guestModule; };
 
   # V1.2/V1.6 upgrade + TLS-serving mechanism tests. Hermetic nixosTests on the
@@ -312,7 +312,7 @@ in
       # power-cuts it moments after it rewrote its own bootloader -- and the next boot then
       # sometimes never comes up at all. That failure is the honest consequence of a power cut
       # at the worst possible moment, which is precisely what the product avoids and this
-      # harness cannot. Promote it back to `integration` when B.51's non-nested rig exists.
+      # harness cannot. Promote it back to `integration` when the non-nested rig exists.
       boot-select = bootSelect;
       reactor-pause-deadlock = reactorPauseDeadlock;
       # V3.16 spike: can a service be installed at runtime as a podman pod (quadlet), and does

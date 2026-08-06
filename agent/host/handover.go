@@ -19,7 +19,7 @@ import (
 // the peer, verify who took over, or sequence a roll. `drbd-reactorctl evict` says "not me", not
 // "you": the destination is drbd-reactor's own election. So the only honest thing a node can
 // report is that the eviction RAN, and the only place that can say where the work LANDED is the
-// side that can see every node -- the cloud (V3.17c2-iv-6's sequencer, [[logic-on-host-by-default]]).
+// side that can see every node -- the cloud (the sequencer, [[logic-on-host-by-default]]).
 // A node that claimed more than it can see would be guessing on the house's behalf.
 
 // guestEvictor is the slice of the guest client a handover drives. Narrow on purpose: this path

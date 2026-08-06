@@ -56,7 +56,7 @@ pkgs.testers.runNixOSTest {
       ];
 
       # The nested guest reaches the cache on the L1 host's shim address; nothing here
-      # faces a real network (B.27 — the same reason the fleet's L1 launchers do this).
+      # faces a real network (— the same reason the fleet's L1 launchers do this).
       networking.firewall.enable = false;
     };
 
@@ -85,7 +85,7 @@ pkgs.testers.runNixOSTest {
         "--setenv=GUEST_DISK=/tmp/guest.qcow2 --setenv=DATA_DISK=/tmp/data.img "
         "--setenv=CONTROL_SOCK=/run/briard-ctl.sock --setenv=NODE=guest "
         "--setenv=SERVICE_TAP=svc0 --setenv=SERVICE_MAC=52:54:00:aa:bb:cc --setenv=NET_MODE=macvtap --setenv=NET_WRAP_BIN=${netWrap}/bin/briard-net-wrap "
-        # NO_PAYLOAD: the zero-service promoter chain (V3.15's shipped shape). This test boots
+        # NO_PAYLOAD: the zero-service promoter chain (the shipped shape). This test boots
         # the SHIPPED disk, whose payload slot is empty -- naming a unit that does not exist
         # fails the whole chain and takes the VIP down with it.
         "--setenv=NO_PAYLOAD=1 "

@@ -2,7 +2,7 @@
 // boots the guest VM, drives the agent-owned DRBD bring-up over the control
 // channel, and then continuously observes the node's state into an api.NodeStatus.
 //
-// This is the real host path the M5.3b test `driver` prototyped. The
+// This is the real host path the test `driver` prototyped. The
 // difference from the driver is the standing observe loop: the driver brings up and
 // then just holds the guest alive, whereas the agent keeps reading the node's status.
 // Config comes from the environment for now (host.ConfigFromEnv); reporting the
@@ -73,7 +73,7 @@ type Config struct {
 	// QMPSock is the host end of QEMU's monitor -- the channel to the VM itself, as opposed
 	// to ControlSock, which reaches the guest OS inside it. It is what makes a
 	// clean shutdown possible when the guest agent cannot be reached, and what a forced reset
-	// goes through. Empty = launch with no monitor (the pre-V3.17 behaviour, and what every
+	// goes through. Empty = launch with no monitor (the older behaviour, and what every
 	// test that never stops a VM passes).
 	QMPSock string
 	// AdminSock is the local admin door `briard` submits directives to; "" disables it.
@@ -94,7 +94,7 @@ type Config struct {
 	// Host-side cloud-witness forwarder. A managed pairing directive (MeshSpec.Witness)
 	// starts the witness-forwarder here -- host-side, so the mTLS identity + WAN hop stay off the
 	// guest ([[logic-on-host-by-default]]). ForwarderBin is the witness-forwarder binary; the
-	// Cert/Key/CA are the anchor's mTLS identity (the V2.2 cert path on the replicated volume).
+	// Cert/Key/CA are the anchor's mTLS identity (the cert path on the replicated volume).
 	// Empty ForwarderBin -> a pairing that needs a forwarder fails (the node can't reach the cloud
 	// witness), which is caught before any DRBD change.
 	ForwarderBin string
@@ -135,7 +135,7 @@ type Config struct {
 	// UpgradeBudget bounds a whole-OS upgrade: stage, activate, health-gate, and — if the gate
 	// never passes — the wait before it reverts. It is therefore also THE NUMBER THAT DECIDES
 	// HOW LONG A BROKEN UPDATE LEAVES A NODE DEGRADED, which is why it is worth naming rather
-	// than burying (V3.17c2-iv will need to reason about exactly this interval).
+	// than burying (will need to reason about exactly this interval).
 	//
 	// Configurable so the lab does not have to spend the production interval to observe a
 	// rollback: os-rollback-demo.sh has three gated acts, and at the default that is ~48 minutes
@@ -230,7 +230,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	defer client.Close()
 	// NOTE: no `defer g.Stop()` — an agent shutdown/restart must be transparent to the
 	// guest. g.Stop() is the explicit §2 self-fence VM-destroy backstop,
-	// invoked only on a wedged guest (the B.22b host-side reboot ladder) or by the reboot
+	// invoked only on a wedged guest (the host-side reboot ladder) or by the reboot
 	// path's rollback, which is about to revert the disk out from under it anyway.
 
 	// Remote reach: bring the overlay up after convergence. It's off the
@@ -256,7 +256,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 		SnapshotRetention: cfg.SnapshotRetention,
 		// The Manager's own step-by-step lines went NOWHERE until now: with no Logf, NewManager
 		// installs a no-op, so every "enter maintenance / quiesce / pin image / health-gate
-		// tripped" line has been discarded in the field since V1.2 while looking, in the source,
+		// tripped" line has been discarded in the field while looking, in the source,
 		// like observability. Found while instrumenting the activation verdict and
 		// wondering why the new line never appeared.
 		Logf: logf,
@@ -319,7 +319,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
 	// Observe with reconnect. The guest agent serves one connection then exits
 	// (systemd restarts it), and a per-call deadline also closes the channel — either way
 	// observe returns ErrChannelDown, and we re-dial + re-handshake rather than go blind
-	// forever (the pre-B.22a behaviour: one drop and the host never sees the guest again).
+	// forever (the older behaviour: one drop and the host never sees the guest again).
 	// A warm guest just re-attaches and observe resumes; a guest that stays unreachable
 	// keeps us retrying (escalating to a VM reboot is B.22b). A cancelled ctx is a clean
 	// shutdown.

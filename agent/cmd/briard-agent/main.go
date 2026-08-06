@@ -55,7 +55,7 @@ func main() {
 	// Note what installing this handler COSTS, because it is easy to miss: it removes Go's
 	// default "SIGTERM terminates the process". From here on, every path under this context is
 	// responsible for noticing cancellation itself, and a path parked in a blocking syscall
-	// notices nothing at all. That is precisely how B.54's 90-second shutdown stall happened --
+	// notices nothing at all. That is precisely how the 90-second shutdown stall happened --
 	// see runGuest, which now closes its port and holds a deadline for exactly this reason.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

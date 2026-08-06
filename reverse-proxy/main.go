@@ -1,6 +1,6 @@
 // Command reverse-proxy is Briard's front door at the service VIP. It answers plain HTTP
 // on :80, terminates TLS on :443, and forwards both to the local service — completing v0's
-// deferred half of "reachable by name with TLS" (M2.3 proved issuance; nothing served it).
+// deferred half of "reachable by name with TLS" (proved issuance; nothing served it).
 //
 // It is promoter-owned (runs on the DRBD primary alongside the VIP), reads its cert/key
 // from the DRBD volume — so they replicate and survive failover with the data — and

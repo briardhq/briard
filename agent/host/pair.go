@@ -34,7 +34,7 @@ func (platformWitness) StartForwarder(ctx context.Context, s platform.ForwarderS
 	return platform.StartForwarder(ctx, s)
 }
 
-// applyPair handles a DirectivePair (V3.6b runtime anchor pairing): parse the target mesh and
+// applyPair handles a DirectivePair (runtime anchor pairing): parse the target mesh and
 // reconcile this node's DRBD to it, returning the terminal outcome (announce-before-act).
 // The op is idempotent -- a re-delivered pair directive reconciles to the same mesh -- so a retry
 // re-reports done.
@@ -76,7 +76,7 @@ func (cfg Config) reconcileMesh(ctx context.Context, g guestMesher, w witnessSta
 		// A forwarded cloud-witness mesh (spec.Witness set) reaches the diskless voter through
 		// this node's OWN host forwarder, so every DISK anchor carries a witness-side local
 		// address distinct from its LAN mesh Address -- which flips drbd.Config to the explicit-
-		// connection form (iii-a). The witness peer itself gets none (it is the diskless target).
+		// connection form. The witness peer itself gets none (it is the diskless target).
 		if spec.Witness != nil && p.Disk != "" {
 			peer.WitnessLocal = spec.Witness.LocalAddr
 		}

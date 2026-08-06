@@ -47,7 +47,7 @@ import (
 const UpgradeSnapshot = "briard-preupgrade"
 
 // qemuImg locates the qemu-img binary beside the configured qemu-system binary. Both the Nix
-// package and the V3.6a relocatable bundle ship them in the same bin/ directory, so deriving
+// package and the relocatable bundle ship them in the same bin/ directory, so deriving
 // the path keeps the pair consistent -- picking qemu-img off $PATH could pair a bundled qemu
 // with a distro qemu-img of a different vintage. A bare Binary (found on $PATH itself) falls
 // back to the same treatment for qemu-img.

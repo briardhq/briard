@@ -138,7 +138,7 @@ func TestReconcileMeshWitnessJoinsDisklessNoPromoter(t *testing.T) {
 	}
 }
 
-// forwardedWitnessSpec is a managed pairing whose diskless voter is the V3.6c cloud witness reached
+// forwardedWitnessSpec is a managed pairing whose diskless voter is the cloud witness reached
 // through each anchor's host forwarder: the witness peer's mesh Address is the host-forwarder listen
 // addr, and the MeshWitness block carries the private guest↔host link + the cloud proxy target.
 func forwardedWitnessSpec(self string, join bool, cidr string) api.MeshSpec {

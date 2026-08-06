@@ -179,7 +179,7 @@ func TestInstallOrdersTheBracket(t *testing.T) {
 	}
 	// A fresh install: read the (empty) installed manifest, render+warm, provision, then the
 	// bracket — pause, quiesce the CONTAINER (never the pod — stopping the pod unmounts the shared
-	// volume, V3.16i; here a no-op anyway, nothing is running), rewrite, resume, gate. No snapshot:
+	// volume; here a no-op anyway, nothing is running), rewrite, resume, gate. No snapshot:
 	// nothing is installed yet, so there is no rollback point to take.
 	want := []string{
 		"active?", "manifest?", "render", "warm:briard-home-assistant-ha-image.service", "status", "provision",
@@ -223,7 +223,7 @@ func TestInstallWarmsBeforeTouchingThePromoter(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesWhenTheBracketIsOpen is the B.46 interim guard, and the assertion that it
+// TestInstallRefusesWhenTheBracketIsOpen is the interim guard, and the assertion that it
 // refuses BEFORE writing anything — a refusal must leave the node exactly as it was.
 func TestInstallRefusesWhenTheBracketIsOpen(t *testing.T) {
 	f := &fakeInstaller{primary: true, active: false, healthy: true}
@@ -285,7 +285,7 @@ func priorManifest(t *testing.T) string {
 // TestUpgradeRollsBackDataAndManifest is the (i) contract at the orchestration layer: a broken
 // UPGRADE must put back the prior service's DATA and IDENTITY, not merely take the new one out of
 // the chain. So the path snapshots before the switch, and on a tripped gate it restores the
-// subvolume and re-records the prior manifest — the service-level twin of M3.3's {code+data} OS
+// subvolume and re-records the prior manifest — the service-level twin of the {code+data} OS
 // rollback. (The real btrfs/quadlet/front-door mechanics are the job of service-install-broken.nix;
 // this asserts the host drives them in the right order.)
 func TestUpgradeRollsBackDataAndManifest(t *testing.T) {

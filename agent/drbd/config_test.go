@@ -18,7 +18,7 @@ func witnessResource() Resource {
 	}
 }
 
-// forwardedWitnessResource is the V3.6c 2-anchor + cloud-witness mesh: each anchor reaches the
+// forwardedWitnessResource is the 2-anchor + cloud-witness mesh: each anchor reaches the
 // diskless witness through its OWN host forwarder (WitnessLocal 10.9.9.2 → forwarder 10.9.9.1),
 // while the anchors interconnect directly on the LAN (10.7.0.1/.2).
 func forwardedWitnessResource() Resource {
@@ -34,7 +34,7 @@ func forwardedWitnessResource() Resource {
 }
 
 // A forwarded witness renders explicit `connection` stanzas (not connection-mesh) so the
-// anchor↔witness path can carry a per-connection local address (V3.6c iii-a). Golden-matched
+// anchor↔witness path can carry a per-connection local address. Golden-matched
 // against the nixosTest/witness-proxy.nix shape, re-addressed for the host-side private link.
 func TestResourceConfigForwardedWitness(t *testing.T) {
 	const want = `resource r0 {

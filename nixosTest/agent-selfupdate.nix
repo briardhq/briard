@@ -17,11 +17,11 @@
 # implicit + timerless: the trigger is single-use, so the next start finds no flag and
 # briard-exec falls back to the committed binary.
 #
-# It also proves the V3.4c signed-fetch path end-to-end (scenarios 5-6): a real
+# It also proves the signed-fetch path end-to-end (scenarios 5-6): a real
 # agent/selfupdate.Fetcher pulls a signed artifact over HTTP, verifies it against an Ed25519
 # keyring, and stages+arms it for the same pivot — a good signature commits, a tampered/unsigned
 # one is refused with the committed binary kept. Still hermetic (the release host is a local
-# http.FileServer in the stub; no nested guest — the guest-untouched half is V3.4a's proof).
+# http.FileServer in the stub; no nested guest — the guest-untouched half is the proof).
 #
 # Hermetic (one VM, TCG-friendly), so it rides the default `.#all`. Run one:
 #   nix build .#tests.agent-selfupdate -L

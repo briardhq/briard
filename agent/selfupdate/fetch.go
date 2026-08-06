@@ -15,11 +15,11 @@ import (
 const maxArtifactSize = 128 << 20
 
 // Fetcher downloads a signed agent artifact, verifies it against the release keyring, and — only
-// on a valid signature — stages+arms it for the V3.4b trial (StageNext + Arm). It is the V3.4c
+// on a valid signature — stages+arms it for the trial (StageNext + Arm). It is the V3.4c
 // glue between the CloudClient seam (a DirectiveAgentUpdate offers a URL + signature) and the
 // frozen self-update pivot. It deliberately does NOT restart the unit: arming is enough, and the
 // caller owns the restart (a detached helper, so the process being replaced isn't the one issuing
-// the restart — the V3.4a decoupling).
+// the restart — the decoupling).
 type Fetcher struct {
 	Layout  Layout
 	Keyring *Keyring

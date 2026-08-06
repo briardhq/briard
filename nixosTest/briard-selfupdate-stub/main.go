@@ -1,4 +1,4 @@
-// Command briard-selfupdate-stub is a TEST-ONLY harness for the V3.4b self-update pivot and the
+// Command briard-selfupdate-stub is a TEST-ONLY harness for the self-update pivot and the
 // V3.4c signed-fetch path (nixosTest/agent-selfupdate.nix), built by nixosTest/selfupdate-stub.nix.
 // It is not shipped with the product — it exists only so the mechanism can be exercised
 // hermetically, without a full nested-VM guest bring-up.
@@ -12,7 +12,7 @@
 //	    crash   exit 1 immediately → start fails → ExecStartPost never runs → revert
 //	    hang    block WITHOUT sending READY → TimeoutStartSec trips → start fails → revert
 //
-// As the V3.4c HARNESS it drives the REAL briard.io/agent/selfupdate + briard.io/shared/sdnotify
+// As the HARNESS it drives the REAL briard.io/agent/selfupdate + briard.io/shared/sdnotify
 // against a live HTTP server and $NOTIFY_SOCKET (the unit tests only use fakes):
 //
 //	keygen <privOut> <pubPemOut>          write an Ed25519 seed + the PKIX-PEM release keyring

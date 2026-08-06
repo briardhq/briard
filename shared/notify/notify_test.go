@@ -81,7 +81,7 @@ func (c *captureNotifier) Notify(_ context.Context, a Alert) error {
 }
 
 // Tee fans one alert out to every notifier and joins their errors -- one dead channel must not
-// suppress delivery to the others (V3.5b: the operator copy still goes even if the owner email fails).
+// suppress delivery to the others (the operator copy still goes even if the owner email fails).
 func TestTeeFansOutAndJoinsErrors(t *testing.T) {
 	ok1, ok2 := &captureNotifier{}, &captureNotifier{}
 	bad := &captureNotifier{fail: fmt.Errorf("boom")}

@@ -22,11 +22,11 @@ func runHost(ctx context.Context) error {
 	return host.Run(ctx, host.ConfigFromEnv(), log.Printf)
 }
 
-// runFetchInstall downloads + verifies the signed artifact set into dest (V3.6a assertion e),
+// runFetchInstall downloads + verifies the signed artifact set into dest (assertion e),
 // the network half of install.sh. The channel base URL and the release keyring PEM come from
 // the environment (install.sh sets BRIARD_CHANNEL_URL + BRIARD_KEYRING, the latter the bundled
 // release public key). It lives here, not main.go, so a `-tags guest` build never links
-// install/net/http (the B.8 trim).
+// install/net/http (the trim).
 func runFetchInstall(ctx context.Context, dest string) error {
 	base := os.Getenv("BRIARD_CHANNEL_URL")
 	if base == "" {

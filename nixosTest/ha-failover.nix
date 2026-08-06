@@ -121,7 +121,7 @@ pkgs.testers.runNixOSTest {
     # The recorder SQLite rode the same volume and HA re-opened it intact on
     # the survivor — not quarantined as `.corrupt.<ts>` (the silent-history-loss
     # symptom §7.5 warns of, which an abrupt crash on a torn DB would trigger). This
-    # is the specific SQLite-on-DRBD risk the M1.0 spike exists to retire.
+    # is the specific SQLite-on-DRBD risk the spike exists to retire.
     new_primary.succeed("test -f /var/lib/briard/ha/home-assistant_v2.db")
     new_primary.fail("ls /var/lib/briard/ha/home-assistant_v2.db.corrupt.*")
 

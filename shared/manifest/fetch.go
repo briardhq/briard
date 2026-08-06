@@ -25,7 +25,7 @@ const (
 var ErrNoVerifier = errors.New("manifest: no release keyring — every service manifest refused")
 
 // Verifier checks a detached signature over exact bytes. *selfupdate.Keyring satisfies it, and
-// that is the point: the catalog reuses the V3.4c release trust root rather than introducing a
+// that is the point: the catalog reuses the release trust root rather than introducing a
 // second one. A narrow interface for dependency injection, not a new seam.
 type Verifier interface {
 	Verify(artifact, sig []byte) error

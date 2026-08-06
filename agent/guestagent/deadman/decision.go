@@ -112,7 +112,7 @@ const (
 	// outage staggers reboots across the fleet instead of firing them in lockstep.
 	DefaultJitter = 60 * time.Second
 
-	// SelfUpdateWindow is the worst-case host-agent self-update trial before the V3.4b pivot's
+	// SelfUpdateWindow is the worst-case host-agent self-update trial before the pivot's
 	// Type=notify TimeoutStartSec (≥180s, DESIGN §8.8) reverts it, plus the revert + re-adopt
 	// margin. The INVARIANT (asserted in the tests): DefaultDeadman > SelfUpdateWindow — so a trial
 	// always converges or auto-reverts before the deadman can fire. Threshold-only; no protocol.

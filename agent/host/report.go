@@ -69,7 +69,7 @@ func (cr *certRequester) keyFor(name string) string {
 // dispatch is unit-testable without a live control channel. UpgradePayload is the payload
 // re-pin, and it pins so a failover converges.
 //
-// Upgrade and RebootUpgrade are the two methods of a whole-OS upgrade (V3.17c1 decides which),
+// Upgrade and RebootUpgrade are the two methods of a whole-OS upgrade (decides which),
 // and neither is guest.Manager's: both roll back to a snapshot of the OS disk, which only the
 // host can take or restore, and the reboot one also outlives the channel a Manager is bound
 // to. They report rolledBack separately from err because a node healthy on its old code and a
@@ -88,10 +88,10 @@ type upgrader interface {
 	WriteCert(ctx context.Context, cert, key string) error                                   // V1.6b: apply a renewed cert to the vol
 }
 
-// selfUpdater is the slice of the V3.4c host-agent self-update the agent-update directive drives
+// selfUpdater is the slice of the host-agent self-update the agent-update directive drives
 // -- narrow so the dispatch is unit-testable without a real binary/systemd. Stage fetches +
 // verifies + arms a signed agent binary (refuse-and-stay on a bad signature: current kept); the
-// host loop then triggers Restart once the outcome is acked, so the V3.4b Type=notify pivot
+// host loop then triggers Restart once the outcome is acked, so the Type=notify pivot
 // trials it (Armed reports whether a trial is pending). Current is the running agent version, so
 // a re-offer of the same version is an idempotent no-op. nil on a node with no release keyring
 // provisioned -> the directive refuses.
@@ -102,7 +102,7 @@ type selfUpdater interface {
 	Current() string
 }
 
-// applyDirective acts on a directive from the controller (V1.1d down-channel). The
+// applyDirective acts on a directive from the controller (down-channel). The
 // `upgrade` directive drives guest.Manager.UpgradePayload -- health-gated with
 // auto-rollback, pinning the image so a failover mid-window converges. `current` is the
 // image the node serves right now (read from the guest by the caller): it's the upgrade
@@ -312,7 +312,7 @@ func applyDirective(ctx context.Context, d api.Directive, up upgrader, spec mode
 	}
 }
 
-// escalate pushes an alert when an upgrade fails (B.9 / V1.3): upgrades are rare, so this
+// escalate pushes an alert when an upgrade fails (/ V1.3): upgrades are rare, so this
 // isn't fatigue -- and a failure includes a *wedged* rollback (the RollbackTimeout expired
 // mid-recovery), the case B.9 exists to surface instead of hanging silently. Best-effort;
 // nil notifier (witness) is a no-op.

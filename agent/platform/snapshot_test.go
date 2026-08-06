@@ -12,7 +12,7 @@ import (
 
 // fakeQEMUImg plants a qemu-img script BESIDE a qemu-system binary in a temp dir and returns
 // a spec pointing at it. The layout is the point: qemuImg() must find its sibling, because
-// picking qemu-img off $PATH could pair the V3.6a bundled qemu with a distro qemu-img of a
+// picking qemu-img off $PATH could pair the bundled qemu with a distro qemu-img of a
 // different vintage. The script records its argv and exits with `code`.
 func fakeQEMUImg(t *testing.T, stdout string, code int) (QEMUSpec, string) {
 	t.Helper()

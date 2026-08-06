@@ -1,4 +1,4 @@
-// Command driver is the M5.3b nixosTest host driver -- NOT the product agent.
+// Command driver is the nixosTest host driver -- NOT the product agent.
 // It boots the real guest disk via QEMU and drives DRBD bring-up over the
 // virtio-serial channel, exercising the SAME platform + guestagent code the agent
 // uses (only the config source differs: env here, cloud enrollment in prod). The
@@ -65,7 +65,7 @@ func main() {
 		ServiceMAC: os.Getenv("SERVICE_MAC"),
 		// Net substrate: "" (bridge) opens SERVICE_TAP by name; "macvtap" attaches it as a
 		// macvtap chardev via the NET_WRAP_BIN fd-passing wrapper. Every driver-based test now
-		// sets macvtap (the V3.6d migration is finished); the passthrough stays so a bridge spike
+		// sets macvtap (the migration is finished); the passthrough stays so a bridge spike
 		// can still be run by unsetting NET_MODE, for as long as the fallback is supported.
 		NetMode:    os.Getenv("NET_MODE"),
 		NetWrapBin: os.Getenv("NET_WRAP_BIN"),
@@ -100,7 +100,7 @@ func main() {
 	// it for upgrades). The guest agent serves a single connection then exits on its EOF;
 	// the old pattern (BringUpGuest closes its conn, then the upgrade dials a fresh one)
 	// forced the agent to exit + restart and raced that under nested KVM, hanging the
-	// upgrade's reactor.pause (B.20 -- a test-harness artifact, not a product bug).
+	// upgrade's reactor.pause (-- a test-harness artifact, not a product bug).
 	conn, err := net.Dial("unix", sock)
 	if err != nil {
 		log.Fatalf("control dial: %v", err)

@@ -82,7 +82,7 @@ pkgs.testers.runNixOSTest {
     host.wait_until_succeeds("test $(wc -l < /tmp/vip.log) -ge 3", timeout=15)
 
     # === THE PROOF: kill the host agent and leave it dead well past T_deadman (baked ~8s). ===
-    # The guest keeps running (V3.4a: agent lifecycle decoupled from the guest). Its deadman sees
+    # The guest keeps running (agent lifecycle decoupled from the guest). Its deadman sees
     # no host contact, fires — and, being a lone (quorum-critical) node, must HOLD, not reboot.
     host.succeed("systemctl stop briard-agent")
 

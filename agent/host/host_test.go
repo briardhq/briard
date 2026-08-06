@@ -175,7 +175,7 @@ func TestConfigFromEnv_NoServiceLeavesPayloadOutOfTheChain(t *testing.T) {
 	}
 	t.Setenv("ROLE", string(model.RoleAnchor))
 	cfg := ConfigFromEnv()
-	// reflect, not ==: ServiceSpec gained a []string (Units) in V3.16e, so it is no longer a
+	// reflect, not ==: ServiceSpec gained a []string (Units) , so it is no longer a
 	// comparable struct. This was the only call site relying on equality.
 	if !reflect.DeepEqual(cfg.Service, model.ServiceSpec{}) {
 		t.Errorf("Service = %+v with nothing installed, want the zero spec", cfg.Service)
@@ -282,7 +282,7 @@ func TestConfigFromEnv_MultiPeerMesh(t *testing.T) {
 }
 
 func TestConfigFromEnv_SingleNodeFreshInit(t *testing.T) {
-	// No PEERS -> single self-peer, always FreshInit (the M5.3b single-node contract).
+	// No PEERS -> single self-peer, always FreshInit (the single-node contract).
 	t.Setenv("PEERS", "")
 	t.Setenv("NODE", "guest")
 	cfg := ConfigFromEnv()
@@ -374,7 +374,7 @@ func TestCurrentImage(t *testing.T) {
 	}
 }
 
-// observe returns ErrChannelDown so Run re-dials — the fix for the pre-B.22a gap
+// observe returns ErrChannelDown so Run re-dials — the fix for the older gap
 // where a single dropped channel blinded the host forever.
 func TestObserveReturnsOnChannelDown(t *testing.T) {
 	cfg := Config{Node: "n1", Role: model.RoleAnchor, StatusEvery: time.Millisecond}

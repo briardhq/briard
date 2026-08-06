@@ -27,7 +27,7 @@ pkgs.testers.runNixOSTest {
     host.wait_for_unit("multi-user.target")
     host.succeed("ls -l /dev/kvm")  # nested KVM present in L1
 
-    # The service L2 on the MACVTAP substrate (V3.6d default): a carrier-bearing parent (a veth whose
+    # The service L2 on the MACVTAP substrate (default): a carrier-bearing parent (a veth whose
     # peer is up -- a dummy has no carrier and macvlan bridge-mode won't forward), the guest's service
     # NIC as a macvtap CHILD of it (svc0 -> the guest's eth1, the VIP), and a host-side macvlan SHIM on
     # the same parent so L1 can still reach the guest VIP -- macvtap deliberately isolates host<->guest,
@@ -75,7 +75,7 @@ pkgs.testers.runNixOSTest {
     # --- B.22a + B.23: the host recovers a dropped control channel ---
     # Freeze the nested guest (SIGSTOP the guest QEMU) so the host's next control call
     # blocks and hits its 5 s deadline; the wire watcher then closes the channel
-    # (ErrChannelDown) -- the event that, pre-B.22a, blinded the host to the guest
+    # (ErrChannelDown) -- the event that, older, blinded the host to the guest
     # *forever* (it dialed once and observe never re-dialed).
     qemu = host.succeed("pgrep -f guest.qcow2").strip().splitlines()[0]
     host.succeed(f"kill -STOP {qemu}")

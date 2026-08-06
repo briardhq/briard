@@ -16,7 +16,7 @@
 # thick one -- meaning a future `rm install-bringup.nix` would have silently taken the cattle/pet
 # reinstall proof and the FHS assertions with it. B.40 inverted that: the shared chain moved
 # to install-macvtap.nix and this file was cut to the delta above and renamed. Consequence, which is
-# the point: when the bridge fallback is dropped (V3.13 decides), deleting this file is a clean
+# the point: when the bridge fallback is dropped, deleting this file is a clean
 # delete -- it proves nothing that outlives bridge.
 #
 # Heavy (a nested guest boot on the bundled qemu), rides the `install` nightly tag.

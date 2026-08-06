@@ -1,4 +1,4 @@
-// Package reportcard is the V3.6a machine report card: the admission gate the
+// Package reportcard is the machine report card: the admission gate the
 // free-local installer runs first. It inspects the host for the capabilities a briard node needs
 // -- KVM, TUN/TAP, iproute2, RAM, wired ethernet -- and REFUSES the genuinely unfit with the fix
 // named, rather than half-installing onto a box that can't serve. ("Microsoft says e-waste; we say

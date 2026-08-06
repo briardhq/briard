@@ -42,7 +42,7 @@ func dialAdmin(t *testing.T, sock string, req any) api.DirectiveOutcome {
 	return o
 }
 
-// TestServeLocalRoundTrip is the V3.16b contract in one shot: a directive submitted on the socket
+// TestServeLocalRoundTrip is the contract in one shot: a directive submitted on the socket
 // reaches the observe loop verbatim, and the loop's outcome comes back to the caller.
 func TestServeLocalRoundTrip(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "admin.sock")

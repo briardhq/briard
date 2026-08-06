@@ -44,9 +44,9 @@
 # is a lookup that 404s, which is what `verify` does — so recovery is
 # verify → publish → verify.
 #
-# The signing key is a trust root DISTINCT from the V3.4c release keyring: nix's
+# The signing key is a trust root DISTINCT from the release keyring: nix's
 # own per-path narinfo signatures, not a detached signature over a manifest.
-# Signing is a deliberate act with an offline key, never CI's (V3.7f custody).
+# Signing is a deliberate act with an offline key, never CI's (custody).
 # ⚠️ `keygen`'s default private-key path is ./cache-priv-key.pem — i.e. THIS repo,
 # which is published publicly. It is gitignored as a backstop, but pass
 # CACHE_SIGN_KEY and keep the key outside the tree.

@@ -1,7 +1,7 @@
-// Package install is the free-local installer's signed-artifact fetch (V3.6a assertion e):
+// Package install is the free-local installer's signed-artifact fetch (assertion e):
 // the network half of scripts/install.sh, replacing the BRIARD_ARTIFACTS local-staging path.
 //
-// It reuses the V3.4c release keyring (selfupdate.Keyring) as the single verify-or-refuse
+// It reuses the release keyring (selfupdate.Keyring) as the single verify-or-refuse
 // trust root, but scales to the multi-GB guest image by signing a small MANIFEST rather than
 // each artifact. The keyring verifies the manifest's detached Ed25519 signature (small, held
 // in memory, the exact V3.4c primitive); the manifest then pins every artifact by SHA-256 +

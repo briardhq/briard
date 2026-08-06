@@ -148,7 +148,7 @@ type Config struct {
 	Logf func(format string, args ...any)
 	// SnapshotRetention bounds accumulating pre-upgrade snapshots: after a
 	// successful upgrade, keep this many most-recent snapshots per service and prune the
-	// rest. 0 = no GC (unbounded, the pre-V1.2b behaviour).
+	// rest. 0 = no GC (unbounded, the older behaviour).
 	SnapshotRetention int
 	// RollbackTimeout bounds recovery. Rollback runs on a detached context (a
 	// tripped upgrade deadline must not cancel recovery — M3.2), so it was unbounded: a
@@ -196,7 +196,7 @@ func NewManager(ctl control, cfg Config) *Manager {
 // A runtime-installed service names it explicitly, because its units come from the
 // quadlet renderer and there are several — the SERVING container is the one whose state is the
 // service's state. An empty Unit means the baked slot, whose unit has always been derived from
-// the name, so nothing on the pre-V3.16 path changes.
+// the name, so nothing on the older path changes.
 func unitOf(spec model.ServiceSpec) string {
 	if spec.Unit != "" {
 		return spec.Unit
@@ -287,7 +287,7 @@ func (m *Manager) StageBoot(ctx context.Context, closure string) error {
 // CollectGarbage drops old profile generations and collects the guest store.
 //
 // Its trigger is COMMIT -- the end of a health-green upgrade -- and that placement is the
-// whole safety argument, not a scheduling preference (V3.17c2 phase C). An upgrade is the
+// whole safety argument, not a scheduling preference. An upgrade is the
 // only thing that adds a closure, so collecting where one was just committed is exactly
 // proportional; and because commit IS the bracket closing, "never inside a maintenance
 // bracket" holds by construction. It also means a GC can never run while a rollback is
@@ -456,7 +456,7 @@ func (m *Manager) gcSnapshots(ctx context.Context, spec model.ServiceSpec) {
 // unchanged: that one IS a service operation, and {image + data} rolling back together is the
 // whole point of it.
 
-// CollectStore drops the generation this upgrade displaced, at commit (V3.17c2 phase C).
+// CollectStore drops the generation this upgrade displaced, at commit.
 // Best-effort and deliberately last: the node is healthy on the new code either way, and a
 // store that is one generation fuller is not worth failing a good upgrade over.
 //
@@ -584,7 +584,7 @@ func (m *Manager) AwaitOSReady(ctx context.Context) error {
 	})
 }
 
-// await is the shared poll loop. Both gates use it so the B.13 detachment above is stated and
+// await is the shared poll loop. Both gates use it so the detachment above is stated and
 // enforced once; the only thing that varies is the question being asked.
 func (m *Manager) await(ctx context.Context, ready func(context.Context) bool) error {
 	for {

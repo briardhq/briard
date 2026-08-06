@@ -26,7 +26,7 @@
 # to a manifest whose container never becomes healthy (the dummy's BRIARD_BROKEN mode), proves the
 # health gate WOULD trip (the container stays active but the front door stays 503, and the data is
 # poisoned), and then ROLLS BACK to the prior service with its data intact — the service-level twin
-# of M3.3's {code+data} OS rollback. The host agent's orchestration of that sequence is unit-tested
+# of the {code+data} OS rollback. The host agent's orchestration of that sequence is unit-tested
 # in agent/host/service_test.go (it drives the guest over virtio-serial, absent here); this proves
 # the REAL mechanisms it relies on — a real broken container, a real btrfs snapshot/restore, a real
 # quadlet re-render, and the real front door recovering.
@@ -314,7 +314,7 @@ pkgs.testers.runNixOSTest {
         m.succeed("systemctl daemon-reload")
 
     # --- The maintenance bracket, mirrored (reactor.pause/resume). reactor.pause STOPS drbd-reactor
-    #     with the B.28 promote-vs-stop override removed; stop-services-on-exit defaults false, so the
+    #     with the promote-vs-stop override removed; stop-services-on-exit defaults false, so the
     #     promoted services + DRBD Primary stay UP (the volume stays mounted). Bracket BOTH disk nodes
     #     — both run a promoter, so pausing only the primary would let the peer promote and pull the
     #     volume out from under the maintenance. ---

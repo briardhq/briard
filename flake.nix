@@ -25,7 +25,7 @@
       #
       # A DIRTY TREE HAS NO REV, so it stamps `v3.dirty`, which the publish script refuses: a build
       # nobody can reproduce must not be publishable. Dev builds keep working — they are just
-      # labelled as what they are, which is what B.43's startup banner then reports.
+      # labelled as what they are, which is what the startup banner then reports.
       agentVersion =
         if self ? shortRev
         then "v3.${builtins.substring 0 8 self.lastModifiedDate}.${self.shortRev}"
@@ -116,7 +116,7 @@
         home-assistant-image-2025_12 = (pkgs.callPackage ./guest-image/pkgs/home-assistant-image-pair { }).to;
         # The nixpkgs-pinned Postgres, surfaced by name so the lab soak (soak-demo.sh, a
         # host script — not a nixosTest) provisions an ephemeral PG from the SAME pin the
-        # store nixosTest + schema.sql drift-gate use (B.24: real PG in the soak).
+        # store nixosTest + schema.sql drift-gate use (real PG in the soak).
         postgresql = pkgs.postgresql;
       });
 
@@ -159,7 +159,7 @@
       # / `.#provision-tenant`) — all four drive cloud/store, so they arrive with the private
       # half and are absent from the public tree. x86_64-linux only, like the tests.
       apps.x86_64-linux = private.apps;
-      # The product build artifacts, plus the V1.2 demo guest disks when `lab/` is present
+      # The product build artifacts, plus the demo guest disks when `lab/` is present
       # (they exist only to feed the fleet + lab/scripts demos).
       artifacts = tests.artifacts // (labOutputs.artifacts or { });
 

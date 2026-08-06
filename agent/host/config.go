@@ -12,7 +12,7 @@ import (
 
 // promoterUnits is the ordered drbd-reactor promoter chain for a data node: mount the DRBD
 // volume -> start the service container, if one is installed -> claim the VIP (the same unit
-// order the M5.3b driver drives). The front door is not a member: it rides briard-vip
+// order the driver drives). The front door is not a member: it rides briard-vip
 // (wantedBy + partOf) inside the guest, so it tracks the primary role without the host
 // needing to name it.
 //
@@ -29,7 +29,7 @@ func promoterUnits(service []string) []string {
 
 // bakedSlot is the one-unit chain member of the build-time payload slot. Kept as its own name so
 // the difference between "baked" and "installed at runtime" is visible where it matters, and so
-// deleting the baked slot in V3.16(f) is a search for one identifier.
+// deleting the baked slot (f) is a search for one identifier.
 func bakedSlot() []string { return []string{"podman-briard-payload.service"} }
 
 // buildVersion is the agent's release id, stamped at build time:
@@ -56,7 +56,7 @@ func versionBanner(version string) string {
 	return "briard-agent starting, version " + version
 }
 
-// ConfigFromEnv builds a Config from the environment, mirroring the M5.3b driver's
+// ConfigFromEnv builds a Config from the environment, mirroring the driver's
 // single-node contract. Multi-node peer wiring + witness topology is V1.1a; the
 // cloud-enrollment config source is V1.1d.
 func ConfigFromEnv() Config {
@@ -135,8 +135,8 @@ func ConfigFromEnv() Config {
 		NotifyURL:       os.Getenv("NOTIFY_URL"),                                    // ntfy topic URL for alerts (V1.3); "" -> log-only
 		TelemetryPath:   os.Getenv("TELEMETRY_PATH"),                                // out-of-band soak collector file (V2.1h); "" -> don't write
 		MetricsWindow:   durEnv("METRICS_WINDOW", time.Hour),                        // cloud aggregate rollup bucket (V2.1f); soak shortens it to exercise rollover
-		// The installed service (the V1.2 upgrade target); empty on a diskless node, and empty
-		// BY DEFAULT since V3.15 — a node is installed before it is given anything to run, so
+		// The installed service (the upgrade target); empty on a diskless node, and empty
+		// BY DEFAULT — a node is installed before it is given anything to run, so
 		// SERVICE_IMAGE unset means "no service", where it used to mean the test fixture. That
 		// default is the whole of what makes `install.sh` ship an empty node.
 		// Name is the guest's fixed payload unit slug (podman-briard-payload.service):

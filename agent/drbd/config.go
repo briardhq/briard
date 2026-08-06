@@ -12,7 +12,7 @@ import (
 // WitnessLocal, when set on a disk anchor, is that anchor's own "ip:port" on the
 // private guest↔host witness link (e.g. "10.9.9.2:7789"). Its presence — together
 // with a diskless witness peer whose Address is the host forwarder — switches
-// Config to explicit `connection` stanzas (V3.6c iii-a): the anchor reaches the
+// Config to explicit `connection` stanzas: the anchor reaches the
 // cloud witness through its OWN host's forwarder, so the witness path needs a
 // per-connection local address distinct from the anchor's LAN mesh Address, which
 // connection-mesh (one address per node) cannot express. Empty = the plain
@@ -81,7 +81,7 @@ func (r Resource) writeOn(b *strings.Builder, p Peer, withAddr bool) {
 }
 
 // writeMesh is the plain form: each node carries its address, connection-mesh
-// wires every pair. Unchanged from the pre-V3.6c renderer.
+// wires every pair. Unchanged from the older renderer.
 func (r Resource) writeMesh(b *strings.Builder) {
 	hosts := make([]string, len(r.Peers))
 	for i, p := range r.Peers {

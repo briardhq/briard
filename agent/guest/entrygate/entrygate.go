@@ -62,7 +62,7 @@ type Entry struct {
 
 // Verdict is the gate's decision. Ordered by consequence: Pass keeps the upgrade,
 // Rollback restores the pre-upgrade snapshot, Hold is the ambiguous middle — freeze,
-// alert, one-tap rollback (delivery lands with the V3.5 notify channel; until then a
+// alert, one-tap rollback (delivery lands with the notify channel; until then a
 // Hold leans on the rollback window + user-as-sensor and is surfaced, not acted on).
 type Verdict string
 

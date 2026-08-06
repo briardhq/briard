@@ -2,7 +2,7 @@
 #
 # The V3.2b sibling (ha-upgrade.nix) proves a REAL recorder migration *succeeds* with
 # its data intact. This proves the other half: when the upgrade breaks something that
-# worked before, the V3.2c health-gate (agent/guest/entrygate) TRIPS, and the
+# worked before, the health-gate (agent/guest/entrygate) TRIPS, and the
 # pre-upgrade {code + data} snapshot is a valid rollback point that still holds the
 # recorder history — the safety the whole update strategy rests on.
 #
@@ -142,7 +142,7 @@ pkgs.testers.runNixOSTest {
     # ---- Rollback-with-history-intact: the {code+data} snapshot is a valid rollback point ----
     # The live swap-and-reserve (stop payload → restore subvolume → re-pin `from` → re-serve)
     # is Manager orchestration under the maintenance bracket, and can't run in THIS rig: the
-    # bracket (drbd-reactor pause, B.28-defused) lives in the guest agent's reactor.pause verb,
+    # bracket (drbd-reactor pause-defused) lives in the guest agent's reactor.pause verb,
     # which is virtio-serial-only — so a bare `systemctl stop <payload>` here makes the running
     # promoter demote + unmount the volume (exactly the §7.4 hazard the bracket exists to avoid).
     # The real Manager doing the full swap + re-serve is unit-tested in agent/guest; the nested

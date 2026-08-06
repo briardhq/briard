@@ -451,7 +451,7 @@ func TestUpgradePayloadGCsSnapshotsWhenRetentionSet(t *testing.T) {
 	}
 }
 
-// With retention 0 (default), no GC runs — the pre-V1.2b unbounded behaviour.
+// With retention 0 (default), no GC runs — the older unbounded behaviour.
 func TestUpgradePayloadNoGCWhenRetentionZero(t *testing.T) {
 	srv := codeServer(t, http.StatusOK)
 	f := &fakeControl{active: true, system: "/nix/store/old"}
@@ -680,7 +680,7 @@ func TestHealthZeroServiceUnreadyWhenTheFrontDoorIsDown(t *testing.T) {
 }
 
 // A service-bearing node keeps the old meaning: the unit must be active AND the probe pass.
-// Without this, the B.57 fix could have been "drop the conjunct entirely".
+// Without this, the fix could have been "drop the conjunct entirely".
 func TestHealthWithAServiceStillRequiresTheUnitActive(t *testing.T) {
 	srv := codeServer(t, http.StatusOK)
 	m := newManager(&fakeControl{active: false}, srv.URL) // probe green, unit down
@@ -693,7 +693,7 @@ func TestHealthWithAServiceStillRequiresTheUnitActive(t *testing.T) {
 	}
 }
 
-// B.57's end-to-end half -- a zero-service node must COMMIT an OS upgrade rather than roll it
+// the end-to-end half -- a zero-service node must COMMIT an OS upgrade rather than roll it
 // back -- moved to agent/host with the sequence, and got stronger on the way. The
 // OS path no longer takes a spec at all, so "no service" is not a case it can get wrong; what
 // the host test asserts instead is the harder version of the same thing, on a node whose units

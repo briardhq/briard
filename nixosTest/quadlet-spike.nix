@@ -10,7 +10,7 @@
 # (Immich is four containers) become a pod rather than a redesign.
 #
 # It boots the SHIPPED guest — no payload — and installs a two-container pod onto it, which is
-# exactly the V3.16 gesture. What it is deliberately NOT: installing onto an already-promoted node
+# exactly the gesture. What it is deliberately NOT: installing onto an already-promoted node
 # (that needs the maintenance bracket) or any manifest/catalog machinery. Mechanism only.
 #
 # Runs under the `debug` tag: it answers a design question, and is either promoted into the real

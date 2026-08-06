@@ -15,7 +15,7 @@ func runHost(context.Context) error {
 }
 
 // runFetchInstall is likewise host-only (it pulls in install/net/http): stubbed in the guest
-// build so the B.8 trim holds. The installer runs the untagged host binary.
+// build so the trim holds. The installer runs the untagged host binary.
 func runFetchInstall(context.Context, string) error {
 	return errors.New("agent: built with -tags guest (guest-only); fetch-install is host-only")
 }

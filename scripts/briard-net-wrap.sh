@@ -4,7 +4,7 @@
 # The agent launches the guest via `systemd-run`, i.e. through PID 1 -- so it cannot hand
 # qemu an inherited fd. A macvtap NIC has no ifname qemu can open; its datapath is the
 # /dev/tap<ifindex> chardev, attached as `-netdev tap,fd=N`. This dumb, agent-INDEPENDENT
-# shim (the V3.4b briard-exec pattern) is the guest unit's ExecStart: for each macvtap NIC
+# shim (the briard-exec pattern) is the guest unit's ExecStart: for each macvtap NIC
 # it pins the device MAC (so it matches qemu's mac=), brings it up, opens the chardev on the
 # requested fd, then execs qemu -- which inherits those fds.
 #

@@ -1,5 +1,5 @@
 # The free-local `curl | sh` install on the MACVTAP substrate -- the DEFAULT substrate as of
-# V3.6d, and as of B.40 the test that owns the WHOLE install chain end to end:
+# and as of B.40 the test that owns the WHOLE install chain end to end:
 #   report-card gate -> BUNDLED qemu (no distro qemu on the host) boots the guest -> single-node
 #   DRBD data volume -> payload served at the VIP -> an OFF-BOX LAN client reaches it.
 #

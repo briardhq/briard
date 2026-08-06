@@ -10,7 +10,7 @@
 # limps: reactive state never updates). The patch marks the field `#[serde(default)]`.
 #
 # Asserts a lone node promotes, the split-brain check parses cleanly (no IGNORING, policy
-# detected), and the state survives the M3.4 maintenance stop/restart (enter/exitMaintenance).
+# detected), and the state survives the maintenance stop/restart (enter/exitMaintenance).
 { pkgs, guestModule }:
 
 let

@@ -134,7 +134,7 @@ func qemuArgs(s QEMUSpec) []string {
 		args = append(args, "-smbios", "type=11,value="+BootSelectStaging)
 	}
 	if s.DiskImage != "" {
-		// id= is what a QMP command addresses the drive by (V3.17c2's snapshot work); the
+		// id= is what a QMP command addresses the drive by (the snapshot work); the
 		// name is fixed rather than derived so both sides can hard-code it.
 		args = append(args, "-drive", "file="+s.DiskImage+",if=virtio,media=disk,id="+RootDriveID)
 	}
@@ -170,7 +170,7 @@ func qemuArgs(s QEMUSpec) []string {
 	if s.WitnessTap != "" {
 		// The witness NIC is ALWAYS a plain tap (NetBridge), even under NetMacvtap: it is
 		// the private guest<->host link the witness-forwarder answers, and macvtap would
-		// isolate exactly that path (V3.6c decision).
+		// isolate exactly that path (decision).
 		args = append(args,
 			"-netdev", netdevArg("net3", s.WitnessTap, NetBridge, 0),
 			"-device", "virtio-net-pci,netdev=net3"+macArg(s.WitnessMAC))

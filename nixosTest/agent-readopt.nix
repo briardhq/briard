@@ -62,7 +62,7 @@ pkgs.testers.runNixOSTest {
     host.wait_for_unit("multi-user.target")
     host.succeed("ls -l /dev/kvm")
 
-    # Service L2 on the macvtap substrate (V3.6d default): a carrier-bearing parent, the guest's
+    # Service L2 on the macvtap substrate (default): a carrier-bearing parent, the guest's
     # service NIC as a macvtap child (svc0 -> eth1, the VIP), and a host-side macvlan shim so L1 can
     # reach the VIP (macvtap isolates host<->guest).
     host.succeed(

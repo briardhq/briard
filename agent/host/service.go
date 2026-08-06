@@ -19,7 +19,7 @@ import (
 
 // Runtime service install. The host orchestrates; the guest is dumb hands.
 //
-// THE SHAPE, and why it is a maintenance bracket: since V3.15 a shipped node mounts, PROMOTES and
+// THE SHAPE, and why it is a maintenance bracket: a shipped node mounts, PROMOTES and
 // serves the landing page with zero services, so by the time anyone installs one the resource is
 // already Primary with drbd-reactor actively driving it. Installing means rewriting the promoter's
 // start-list on a live promoted resource — which is an upgrade, from "empty service" to the
@@ -129,7 +129,7 @@ func (cfg Config) applyServicePrewarm(ctx context.Context, g serviceInstaller, d
 // The failure contract is the point of the path: a target that never
 // becomes healthy leaves the node serving what it served before. For a fresh install that is the
 // empty zero-service chain; for an UPGRADE it is the prior manifest AND its data — the service-level
-// twin of M3.3's {code+data} OS rollback. So the path snapshots the data before the switch and, on
+// twin of the {code+data} OS rollback. So the path snapshots the data before the switch and, on
 // a tripped gate, restores both the subvolume and the prior manifest, not just the promoter chain.
 func (cfg Config) applyServiceInstall(ctx context.Context, g serviceInstaller, d api.Directive, logf func(string, ...any)) api.DirectiveOutcome {
 	failed := func(detail string) api.DirectiveOutcome {
@@ -356,7 +356,7 @@ func filesToRemove(have, want map[string]string) []string {
 	return out
 }
 
-// switchService rewrites the promoter start-list to `chain` inside the M3.4 bracket, quiescing the
+// switchService rewrites the promoter start-list to `chain` inside the bracket, quiescing the
 // service's CONTAINER units first so the ones drbd-reactor restarts on resume pick up the freshly
 // rendered /run content. On a fresh install the containers are not running and the stop is a
 // harmless no-op; on an upgrade (same service name ⇒ same unit names) it is what makes the new

@@ -17,7 +17,7 @@ let
   # *payload* OCI image ref. The payload is what writes the service data, so its image is the
   # data-format identity — §7.7's "per-service OCI digest". Converging it is re-creating the
   # container from the pinned image, no OS switch; content-addressed, so node-independent.
-  # Empty/absent => no pin (the pre-V1.2 path is unchanged).
+  # Empty/absent => no pin (the older path is unchanged).
   #
   # There used to be a second form here, codeIdFile (.code-system), naming a whole *system*
   # closure. B.53 removed it: a system closure is a property of the NODE, and this file is
@@ -260,7 +260,7 @@ in
           fi
           mount /dev/drbd0 ${btrfsRoot}
           # First use: the payload's data as a real subvolume (so a pre-upgrade snapshot
-          # can delete+re-create it, M3.1 data.restore) + a sibling snapshots dir. Both
+          # can delete+re-create it data.restore) + a sibling snapshots dir. Both
           # replicate with the volume, so they survive failover. Idempotent. With no service
           # installed there is no data subvolume to create — the volume is mounted and empty,
           # which is the honest state of a node nobody has given a workload to yet.
@@ -373,7 +373,7 @@ in
 
           # This gate never switches the OS generation: the host agent is the single owner
           # of os.switch, so there is no autonomous nix-profile action here to race a
-          # host-managed op on the profile lock (the V2.0b class, impossible by
+          # host-managed op on the profile lock (the class, impossible by
           # construction). The V2.0b /run/briard-maintenance defer marker is therefore gone
           # — with nothing autonomous to coordinate, there is nothing to hold off.
 
@@ -440,7 +440,7 @@ in
     };
 
     # 4. the front door — answer the VIP on :80 and terminate HTTPS on :443, forwarding to
-    #    the payload (V1.6a; widened + renamed from briard-tls in V3.15). Woven into the
+    #    the payload (V1.6a; widened + renamed from briard-tls ). Woven into the
     #    promoter chain via briard-vip (wantedBy + partOf), NOT the drbd-reactor start-list —
     #    so it tracks the primary role (up on promote, down on demote) without touching the
     #    reactor snippet, leaving the six DRBD mechanism tests untouched (same trick as

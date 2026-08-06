@@ -247,7 +247,7 @@ func TestPayloadImage(t *testing.T) {
 }
 
 // PayloadActiveSince reads the unit's ActiveEnterTimestampMonotonic (usec) as the
-// adopt-not-bounce proof for the B.30 maintenance contract: unchanged across a pause/resume
+// adopt-not-bounce proof for the maintenance contract: unchanged across a pause/resume
 // means the promoter re-adopted the running payload. An inactive unit ("") parses to 0.
 func TestPayloadActiveSince(t *testing.T) {
 	const unit = "podman-briard-payload.service"
@@ -341,7 +341,7 @@ func TestHandshakeResyncsPastStaleFrame(t *testing.T) {
 	}
 }
 
-// Before a handshake, Supports is optimistic (true) -- preserving the pre-B.8 "just try
+// Before a handshake, Supports is optimistic (true) -- preserving the older "just try
 // the verb" behaviour for callers that don't negotiate.
 func TestSupportsBeforeHandshakeIsOptimistic(t *testing.T) {
 	if !(&Client{}).Supports("anything") {

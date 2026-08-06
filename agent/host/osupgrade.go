@@ -251,7 +251,7 @@ func (u *osUpgrade) RebootUpgrade(ctx context.Context, target string) (rolledBac
 
 	// Hold the promoter for the shutdown. This is not the switch path's reason -- there the
 	// hold spans a payload stop -- but the shutdown's: drbd-reactor firing a promote into a
-	// system that is tearing down is the B.28 deadlock, and a deadlocked shutdown is a SIGKILL,
+	// system that is tearing down is the deadlock, and a deadlocked shutdown is a SIGKILL,
 	// i.e. the power cut this whole path exists to avoid. There is no matching resume, because
 	// the hold is `systemctl stop drbd-reactor` and the boot discharges it: the guest that
 	// comes back has a reactor that was never stopped. The bracket does not cross the reboot.
@@ -384,7 +384,7 @@ func (u *osUpgrade) resume(ctx context.Context) error {
 
 // restore is THE rollback leg -- one for both methods (the (c2) procedure, phase B): stop the
 // guest, put the OS disk back, and bring it up on the generation it came from. It runs on a
-// context detached from the upgrade's own deadline (B.9's rule) -- a gate that tripped because
+// context detached from the upgrade's own deadline (the rule) -- a gate that tripped because
 // time ran out must not then find there is no time left to recover.
 //
 // It reads both facts it needs off reality rather than taking the caller's word, because the

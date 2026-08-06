@@ -6,7 +6,7 @@
 # official container by per-arch content digest, never a mutable tag, so Nix
 # reproduces it bit-for-bit. This file just pins TWO of them.
 #
-# ── Why this exact pair (the V3.2a decision, 2026-07-23) ───────────────────────
+# ── Why this exact pair (the decision, 2026-07-23) ───────────────────────
 # The recorder DB schema is versioned by `SCHEMA_VERSION` in
 # homeassistant/components/recorder/db_schema.py; upgrades run the ordered
 # migrators in migration.py. Mapping release → schema (read from the tagged

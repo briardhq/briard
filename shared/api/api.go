@@ -97,7 +97,7 @@ type NodeStatus struct {
 	// deliberately does NOT ride this wire: it is a soak leak-instrument, not
 	// product-health, so it stays home on the internal host→lab channel (shared/telemetry).
 	// shared/api is the closed cloud allowlist -- a product-health subset re-enters via the
-	// separate MetricsReport (V2.1f: volume used, load -- rolled up, never raw), NOT on this
+	// separate MetricsReport (volume used, load -- rolled up, never raw), NOT on this
 	// per-report current-state. Expanding that set is a deliberate, visible act.
 }
 
@@ -194,26 +194,26 @@ const (
 	DirectiveLog     = "log"     // agent logs Payload -- push a marker/instruction to a node
 	DirectiveUpgrade = "upgrade" // Payload = the new payload OCI image ref; the agent runs
 	//                              guest.Manager.UpgradePayload (health-gated, auto-rollback),
-	//                              which pins it so a failover converges (V1.2 rolling update).
+	//                              which pins it so a failover converges (rolling update).
 	DirectiveUpgradeSystem = "upgrade-system" // Payload = target system closure store path; the
 	//                              agent runs guest.Manager.Upgrade (whole-OS switch, health-gated,
 	//                              auto-rollback), pinning it so a failover converges.
 	DirectiveCert = "cert" // Payload = a JSON CertBundle (cert-only); the agent pairs it with the
 	//                        key it holds and writes both to the DRBD volume, where the TLS
-	//                        terminator hot-reloads it (V1.6b renewal, cloud-scheduled).
+	//                        terminator hot-reloads it (renewal, cloud-scheduled).
 	DirectiveCertRequest = "cert-request" // Payload = the DNS name; the node generates a keypair +
 	//                        CSR (the private key stays home — [[cloud-issues-certs-not-node]]) and
 	//                        uploads the CSR on its next report (ReportRequest.CSR). The cloud signs
 	//                        it (DNS-01) and returns the cert via DirectiveCert.
 	DirectiveAgentUpdate = "agent-update" // Payload = a JSON AgentUpdate; the node fetches the signed
 	//                        host-agent binary, verifies it against its release keyring, and — only on
-	//                        a valid signature — stages+arms it for the V3.4b Type=notify trial. A
+	//                        a valid signature — stages+arms it for the Type=notify trial. A
 	//                        bad/absent signature is refused, current kept.
 	DirectiveServiceInstall = "service-install" // Payload = a CATALOG NAME (a slug, e.g.
 	//                        "home-assistant"). The node fetches that name's signed manifest from the
-	//                        catalog, verifies it against the V3.4c release keyring, renders quadlet
+	//                        catalog, verifies it against the release keyring, renders quadlet
 	//                        units, provisions the service subvolume (Primary only), and rewrites the
-	//                        promoter chain inside the M3.4 maintenance bracket — health-gated, with
+	//                        promoter chain inside the maintenance bracket — health-gated, with
 	//                        the chain reverted on failure. Deliberately a NAME and not the
 	//                        manifest itself: shipping the document down this channel would make the
 	//                        directive a second delivery path for signed content, and the node would
@@ -251,7 +251,7 @@ const (
 	//                        (runtime anchor pairing). The serving primary adjusts in place
 	//                        (keeps its data); a blank joiner (anchor/witness) brings up and resyncs
 	//                        as SyncTarget. The cloud computes the mesh and is the authorized sender
-	//                       ; a stub injects it in the V3.6b test. Blank-join only — re-homing
+	//                       ; a stub injects it in the test. Blank-join only — re-homing
 	//                        an already-seeded island is V3.6c.
 	DirectiveHandover = "handover" // Payload = "" (plain), "keep-masked", or "unmask". Give this node's
 	//                        work to a peer -- a PLANNED failover, which is what lets a
@@ -283,7 +283,7 @@ type CertBundle struct {
 
 // AgentUpdate is the payload of a DirectiveAgentUpdate: a signed host-agent binary the
 // cloud offers a node for self-update. The node fetches URL, verifies the detached signature
-// Sig against its release keyring (Ed25519), and stages+arms it for the V3.4b Type=notify trial
+// Sig against its release keyring (Ed25519), and stages+arms it for the Type=notify trial
 // ONLY on a valid signature — a bad or absent signature is refused and the running binary is
 // kept ([[cloud-issues-certs-not-node]]'s sibling principle: the node validates, never trusts
 // the transport). Version is the offered release, echoed in NodeStatus.AgentVersion once it

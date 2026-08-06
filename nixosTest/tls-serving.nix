@@ -1,10 +1,10 @@
 # V1.6a — TLS termination that serves the cert, and survives failover. Completes v0's
-# deferred half of "reachable by name WITH TLS" (M2.3 proved issuance; nothing served it).
+# deferred half of "reachable by name WITH TLS" (proved issuance; nothing served it).
 # briard-reverse-proxy terminates HTTPS at the VIP and forwards to the payload; its cert/key
 # live on the DRBD volume, so they replicate and a survivor serves the SAME cert at the
-# SAME VIP after a failover (M2.3's deferred "TLS survives failover", folded in here).
+# SAME VIP after a failover (the deferred "TLS survives failover", folded in here).
 #
-# Also covers V1.6b's DELIVERY end: dropping a renewed cert on the vol is hot-reloaded live
+# Also covers the DELIVERY end: dropping a renewed cert on the vol is hot-reloaded live
 # (no restart), and the survivor serves the renewed cert after failover. The certs are
 # build-time self-signed (real-LE issuance is M2.3; the controller-side renewal SCHEDULER
 # is unit-tested in controller/renew_test.go) — this proves the SERVING + delivery layers

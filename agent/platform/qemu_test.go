@@ -232,7 +232,7 @@ func TestQEMUArgsRootDriveID(t *testing.T) {
 	}
 }
 
-// DataDir renders `-L <dir>` (the V3.6a bundle's firmware path); empty omits it so a
+// DataDir renders `-L <dir>` (the bundle's firmware path); empty omits it so a
 // distro/Nix qemu keeps its compiled-in default.
 func TestQEMUArgsDataDir(t *testing.T) {
 	with := strings.Join(qemuArgs(QEMUSpec{Accel: "tcg", ControlSock: "/s", DataDir: "/opt/briard/qemu/share/qemu"}), " ")

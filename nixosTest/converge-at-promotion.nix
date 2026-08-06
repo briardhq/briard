@@ -20,7 +20,7 @@
 # cannot serve that data safely. Same gate, same fail-safe, aimed at a real property.
 #
 # Baseline first: with no identity pinned, promotion is unchanged (converge is a
-# no-op) — the pre-V1.2 path still works.
+# no-op) — the older path still works.
 { pkgs, guestModule }:
 
 let
@@ -64,7 +64,7 @@ pkgs.testers.runNixOSTest {
         m.succeed("systemctl start drbd-reactor.service")
 
     # BASELINE: no code identity pinned => briard-converge is a no-op, promotion is
-    # unchanged. The primary serves (proves the pre-V1.2 path is intact).
+    # unchanged. The primary serves (proves the older path is intact).
     node1.wait_until_succeeds("curl -fsS http://192.168.1.100:8080/healthz")
 
     def role(m):

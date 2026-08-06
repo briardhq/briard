@@ -661,8 +661,8 @@ func dispatch(x Executor) dispatchFunc {
 			// ActiveEnterTimestampMonotonic (usec since boot) changes ONLY when the unit
 			// re-enters the active state -- i.e. on a (re)start. It is stable across a
 			// promoter pause/resume that merely re-adopts the already-running payload, so an
-			// unchanged value is ground truth for "adopt, don't bounce" (the B.30 maintenance
-			// contract; reused by B.12's per-snippet disable). `--value` prints the raw usec;
+			// unchanged value is ground truth for "adopt, don't bounce" (the maintenance
+			// contract; reused by the per-snippet disable). `--value` prints the raw usec;
 			// 0 when the unit is inactive (never entered active), which parseUint yields for "".
 			out, err := x.Run(ctx, "systemctl", "show", "-p", "ActiveEnterTimestampMonotonic", "--value", req.Unit)
 			if err != nil {
@@ -1465,7 +1465,7 @@ func compatibleGuest(v int) bool {
 }
 
 // Supports reports whether the guest advertised verb in its handshake. Before a handshake
-// (caps nil) it returns true -- optimistic, preserving the pre-B.8 "just try the verb"
+// (caps nil) it returns true -- optimistic, preserving the older "just try the verb"
 // behaviour for callers that don't negotiate.
 func (g *Client) Supports(verb string) bool {
 	if g.caps == nil {
@@ -1617,7 +1617,7 @@ func (g *Client) BackupRestore(ctx context.Context, base, src, identity string) 
 }
 
 // GCSnapshots prunes old pre-upgrade snapshots under dir matching prefix*, keeping the
-// newest keep (V1.2b retention).
+// newest keep (retention).
 func (g *Client) GCSnapshots(ctx context.Context, dir, prefix string, keep int) error {
 	return g.c.call(ctx, verbDataGC, gcRequest{Dir: dir, Prefix: prefix, Keep: keep}, nil)
 }
@@ -1649,7 +1649,7 @@ func (g *Client) PayloadHealth(ctx context.Context, url string) (bool, error) {
 // PayloadActiveSince reports the unit's ActiveEnterTimestampMonotonic (usec since boot),
 // which advances only when the unit (re)enters active -- 0 while inactive. Unchanged across
 // a maintenance pause/resume proves the promoter re-adopted the running payload rather than
-// bouncing it (the B.30 contract's no-restart check).
+// bouncing it (the contract's no-restart check).
 func (g *Client) PayloadActiveSince(ctx context.Context, unit string) (uint64, error) {
 	var usec uint64
 	err := g.c.call(ctx, verbPayloadSince, unitRequest{Unit: unit}, &usec)
