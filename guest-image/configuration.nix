@@ -135,15 +135,25 @@ in
     # Baked, not a knob (CONTRIBUTING.md: no new flags). The split holds because
     # flake.nix pins the `nixos-26.05` channel branch (only Hydra-built revs, so
     # the public cache has everything) and the DRBD kernel module is stock.
-    # NOTE: the public key below is a DEV cache key — regenerate the authoritative
-    # keypair in the release secret environment before the first production publish
-    # and replace this line with that pubkey (`publish-cache.sh keygen`).
+    # ⚠️ The key below is the ALPHA key, and it is provisional BY DECISION (2026-08-06, owner).
+    # It was generated on the development machine — which is also where the R2 publish
+    # credential lives, and it is that CO-LOCATION rather than the key's origin that is the real
+    # weakness: either secret alone is inert (a forged signature has nowhere to be served, and
+    # the bucket serves content that will not verify), but together they are arbitrary code into
+    # every guest. Accepted for the alpha because no guest exists in the field yet, so the blast
+    # radius is zero and rotation costs one line plus a rebuild — and it stops being cheap the
+    # moment a stranger has installed. **[B.74] is the item that retires it; its gate is
+    # advertising a beta in any way, not any particular version.**
+    # Rotating is a THREE-release roll, not an edit to this line: the list is baked into the
+    # closure, so the OLD key is what authorises the update that installs the new one (see
+    # [B.74](3) for the N / N+1 / N+2 sequence). The `-1` suffix is nix's own generation counter
+    # — it matches signatures by name, so the successor is `cache.briard.io-2`.
     # cache.nixos.org + its key are the stock NixOS defaults (these lists merge),
     # so we add only our cache and its key — the guest ends up trusting both.
     nix.settings = {
       substituters = [ "https://cache.briard.io" ];
       trusted-public-keys = [
-        "cache.briard.io-1:pn9KI620aTZsVv/aKL9V9/VJ6Q/VTK8afM/ALXCDSKE=" # DEV key (V3.17a)
+        "cache.briard.io-1:HPewy0Rte7JoAP7SS6InoWeIy+MpFRicMCt0EUE6Jig=" # ALPHA key (V3.17a, [B.74])
       ];
     };
 
