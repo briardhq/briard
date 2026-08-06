@@ -24,16 +24,21 @@ person means tracking that person. Once it is installed, it never calls home.
 ## Install
 
 ```sh
-curl -fsSL https://briard.casa/install.sh | sh
+curl -fsSL https://get.briard.io/install.sh | sh
 ```
 
-> The hosted release channel goes live with the first tagged release. Until then, install
-> [from source](#install-from-source) — the installer is
-> [`scripts/install.sh`](scripts/install.sh) and you can read exactly what it does.
-
 Artifacts are signed, and the installer verifies signature, hash, and size before using
-anything — refusing and leaving the existing install untouched if verification fails. There
-is a manual path if you would rather verify and install offline.
+anything — refusing and leaving the existing install untouched if verification fails. If you
+would rather read before you run, that is precisely why the script is in this repo:
+[`scripts/install.sh`](scripts/install.sh) is what that URL serves, plus the release public
+key embedded at publish time. You can also install [from source](#install-from-source).
+
+**What the channel records.** Downloads are counted from the channel's own request logs — a
+per-day, per-file count of successful fetches, and nothing else is kept. Briard itself never
+reports a download, or anything at all: a free install talks to no server of ours. The count
+is deliberately **not de-duplicated**, because telling a returning visitor from a new one
+would mean tracking someone — so it over-counts, and we would rather say that than imply a
+precision we did not earn.
 
 The installer checks the machine first and **refuses with the reason** if it is not
 suitable, rather than half-installing and leaving you to work out why.
