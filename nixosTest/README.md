@@ -17,9 +17,12 @@ share no code, the seam and the guest image being all they have in common.
 | minority-refuses | `drbd-fence.nix`, `drbd-witness-loss.nix` (isolated minority demotes, never promotes) |
 | data-not-rewound | `drbd-failover.nix`, `ha-failover.nix` (`t2 >= t1` ticks across the kill) |
 | settles-in-slo | `wait_until_succeeds(..., timeout=N)` bounds on the post-kill reconverge |
-| alert-correctness | `lab/scripts/discipline-demo.sh` (red ⇒ alert ⇒ gate blocks; heal ⇒ recovered ⇒ green) |
-| no-silent-restarts | — (new with the soak; hermetic runs are too short for a crash loop) |
-| no-bad-kernel-log | — (new with the soak) |
+| alert-correctness | not here — needs a long-running fleet (red ⇒ alert ⇒ gate blocks; heal ⇒ recovered ⇒ green) |
+| no-silent-restarts | not here — a hermetic run is too short for a crash loop to appear |
+| no-bad-kernel-log | not here — needs sustained runtime |
 
-When a hermetic test adds or changes an assertion in this set, keep the checklist and its Go
-twin in step — the point of the shared spec is that the two never quietly diverge.
+The last three are checked by our long-running soak rather than by these tests; the rows are
+kept so the set stays complete and the gaps are visible rather than implied.
+
+When a test adds or changes an assertion here, update the table with it. The value of the
+checklist is that it says what is actually covered — a stale row is worse than a missing one.

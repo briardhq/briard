@@ -34,9 +34,9 @@ func main() {
 	}
 
 	guest := flag.Bool("guest", false, "run as the in-guest control agent (serve the host channel)")
-	deadman := flag.Bool("deadman", false, "run as the in-guest host-agent deadman")
-	reportCard := flag.Bool("report-card", false, "inspect the host for briard readiness and exit (exit 0 = admit, 1 = refused)")
-	fetchInstall := flag.String("fetch-install", "", "fetch+verify the signed artifact set into <dir> and exit (install; env BRIARD_CHANNEL_URL + BRIARD_KEYRING)")
+	deadman := flag.Bool("deadman", false, "run as the in-guest watchdog for the host agent")
+	reportCard := flag.Bool("report-card", false, "check whether this machine can run briard, then exit (0 = yes, 1 = no, with reasons)")
+	fetchInstall := flag.String("fetch-install", "", "download and verify the signed release into <dir>, then exit (env: BRIARD_CHANNEL_URL, BRIARD_KEYRING)")
 	flag.Parse()
 
 	// The machine report card -- the free-local installer's first gate.

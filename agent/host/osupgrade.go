@@ -427,7 +427,7 @@ func (u *osUpgrade) restore(ctx context.Context, qspec platform.QEMUSpec, prev s
 		// Both outcomes are logged, including the good one. Which stop a rollback used is
 		// invisible from outside otherwise -- the guest is gone either way -- and it is the
 		// single fact that decides whether the node comes back quorate, so it is also the only
-		// thing a test can assert about this leg (lab/scripts/os-rollback-demo.sh).
+		// thing a test can assert about this leg: our end-to-end rollback demo.
 		if e := stopCleanly(rb, u.vm, u.client, u.logf); e != nil {
 			// Carried in the returned error too, not just the log: a forced stop is what
 			// predicts a node returning without quorum, and the alternative to saying so here

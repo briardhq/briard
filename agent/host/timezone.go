@@ -18,7 +18,7 @@ import (
 // is "Local" and a formatted time carries an abbreviation like "EEST" -- and neither is an IANA
 // name. Abbreviations are ambiguous (IST is Ireland, Israel and India) and an offset is not a
 // zone at all: it cannot say when the clocks change, which is the entire question the window
-// predicate asks (cloud/control's Open).
+// predicate asks (the cloud-side window predicate).
 
 // localTimezone returns the machine's IANA zone name, or "" if it cannot be established. root is
 // the filesystem root, so this is testable without touching the machine's real configuration.

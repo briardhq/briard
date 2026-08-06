@@ -403,7 +403,7 @@ func assertLeftTheWorkloadAlone(t *testing.T, x *recExec) {
 // rather than a comment. Both are asserted here, because in the field they fail apart.
 //
 // What this rig cannot show is restore() CHOOSING the clean stop: that needs a running VM and a
-// real qcow2, so it is asserted where those exist (lab/scripts/os-rollback-demo.sh, on the log
+// real qcow2, so it is asserted where those exist (our end-to-end rollback demo, on the log
 // line the else-branch emits).
 
 // newStopRig gives a guest that is already down -- so WaitStopped returns the moment it is asked

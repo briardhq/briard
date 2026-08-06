@@ -156,11 +156,11 @@
       tests = allTests // (tags.debug or { });
 
       # The cloud operator apps (`nix run .#regen-schema` / `.#backup-store` / `.#migrate-store`
-      # / `.#provision-tenant`) — all four drive cloud/store, so they arrive with the private
+      # / `.#provision-tenant`) — all four drive the cloud datastore, so they arrive with the private
       # half and are absent from the public tree. x86_64-linux only, like the tests.
       apps.x86_64-linux = private.apps;
       # The product build artifacts, plus the demo guest disks when `lab/` is present
-      # (they exist only to feed the fleet + lab/scripts demos).
+      # (they exist only to feed the lab fleet and its demos).
       artifacts = tests.artifacts // (labOutputs.artifacts or { });
 
       devShells = forAllSystems (pkgs: {

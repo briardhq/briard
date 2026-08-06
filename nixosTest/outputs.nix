@@ -235,7 +235,7 @@ in
       # hermetic, so it belongs with the other one-node promoter mechanisms. Nightly either way.
       maintenance-contract = maintenanceContract;
       # `witness-proxy` + `witness-tap-link` join this tag from outputs-private.nix —
-      # both build cloud/witness. The three tests above mention the cloud only in prose.
+      # both build the cloud witness. The three tests above mention the cloud only in prose.
     };
 
     # OS/payload rolling upgrade + TLS-serving (multi-node, staged images).
