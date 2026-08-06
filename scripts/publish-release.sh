@@ -116,6 +116,30 @@ stage)
 		printf ']}'
 	} > "$DIR/manifest.json"
 	jq -e . "$DIR/manifest.json" >/dev/null || die "the manifest we just wrote is not valid JSON"
+
+	# install.sh, WITH THE RELEASE PUBKEY EMBEDDED. The source tree carries a placeholder, and
+	# the script dies on it by design ("the embedded key is a build placeholder") — so shipping
+	# the file unsubstituted would publish an installer that refuses to install. It is the one
+	# artifact deliberately OUTSIDE the signed set, because the one-liner fetches it before
+	# anything can verify anything: the key travels with the script over TLS (the standard
+	# installer-carries-the-pubkey pattern), which is why the repo being public and the script
+	# readable is the real answer to the `curl | sh` objection.
+	[ -n "${RELEASE_PUBKEY:-}" ] || die "set RELEASE_PUBKEY to the PKIX PEM public key (embedded into install.sh)"
+	grep -q "BEGIN PUBLIC KEY" "$RELEASE_PUBKEY" || die "$RELEASE_PUBKEY is not a PEM PUBLIC KEY"
+	awk -v keyfile="$RELEASE_PUBKEY" '
+		/^RELEASE_KEYRING_PEM=/ {
+			printf "RELEASE_KEYRING_PEM='"'"'"
+			while ((getline line < keyfile) > 0) print line
+			printf "'"'"'\n"
+			next
+		} { print }' scripts/install.sh > "$DIR/install.sh"
+	chmod 0755 "$DIR/install.sh"
+	grep -q "__BRIARD_RELEASE_KEYRING_PEM__" "$DIR/install.sh" \
+		&& die "the keyring placeholder survived — the published installer would refuse to install"
+	grep -q "BEGIN PUBLIC KEY" "$DIR/install.sh" \
+		|| die "no public key landed in the staged install.sh"
+	sh -n "$DIR/install.sh" || die "the staged install.sh is not valid shell after substitution"
+
 	echo "$V" > "$DIR/VERSION" # not part of the contract; a human-readable marker for the operator
 	say "staged $V — $(jq -r '.artifacts|length' "$DIR/manifest.json") artifacts"
 	jq -r '.artifacts[] | "    \(.name)  \(.size) bytes  \(.sha256[0:16])…"' "$DIR/manifest.json"
@@ -143,9 +167,7 @@ publish)
 	[ -f "$DIR/manifest.json.sig" ] || die "unsigned — run `sign` before publishing"
 	[ -n "${RELEASE_WRITE:-}" ] || die "set RELEASE_WRITE to the channel's write URL"
 	say "publishing $(cat "$DIR/VERSION" 2>/dev/null || echo '?') to $RELEASE_WRITE"
-	# install.sh rides along at the channel root: it is what the one-liner fetches, and it is
-	# deliberately OUTSIDE the signed set — nothing has verified anything at that point yet.
-	cp scripts/install.sh "$DIR/install.sh"
+	[ -f "$DIR/install.sh" ] || die "no install.sh in $DIR — run \`stage\` (it embeds the keyring)"
 	nix run nixpkgs#awscli2 -- s3 sync "$DIR" "$(echo "$RELEASE_WRITE" | sed 's|^s3://\([^?]*\).*|s3://\1|')" \
 		--endpoint-url "https://$(echo "$RELEASE_WRITE" | sed 's|.*endpoint=\([^&]*\).*|\1|')" \
 		--exclude VERSION --no-progress

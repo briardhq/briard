@@ -1,7 +1,7 @@
 #!/bin/sh
 # briard one-command install (V3.6a, assertion b).
 #
-#   curl -fsSL https://briard.casa/install.sh | sh
+#   curl -fsSL https://get.briard.io/install.sh | sh
 #
 # Brings a stock single-node Linux host to GREEN: a wired L2 bridge enslaving the host
 # NIC, a guest VM (booted by our BUNDLED qemu -- no distro qemu, DESIGN §8.4.1) holding
@@ -45,7 +45,7 @@ DATA_SIZE="${BRIARD_DATA_SIZE:-1G}"
 NET_GUARD_SECS="${BRIARD_NET_GUARD_SECS:-45}"
 UNIT_DIR="${BRIARD_UNIT_DIR:-/etc/systemd/system}" # /run/systemd/system for a read-only-/etc host
 NET_PEER="${BRIARD_NET_PEER:-}"       # a LAN host to ping to confirm we kept our footing
-CHANNEL="${BRIARD_CHANNEL_URL:-https://briard.casa/dl}" # signed release channel base (network fetch)
+CHANNEL="${BRIARD_CHANNEL_URL:-https://get.briard.io}" # signed release channel base (network fetch)
 KEYRING="${BRIARD_KEYRING:-$PREFIX/keyring.pem}"       # the bundled release public key (verify root)
 
 # The release signing public key(s), embedded at release time. install.sh is fetched over TLS from
