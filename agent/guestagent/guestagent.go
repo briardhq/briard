@@ -46,7 +46,7 @@ const (
 	verbInitUUID  = "drbd.init-uptodate" // new-current-uuid: declare a fresh resource UpToDate
 	verbReactor   = "drbd.reactor.start" // start drbd-reactor (it then promotes)
 	verbStatus    = "drbd.status"        // drbdsetup status --json -> model.Cluster (QuorumState + peers)
-	verbAdjust    = "drbd.adjust"        // rewrite the .res + `drbdadm adjust` (runtime mesh growth, V3.6b)
+	verbAdjust    = "drbd.adjust"        // rewrite the .res + `drbdadm adjust` (runtime mesh growth)
 )
 
 // Net.configure sets a static address on a guest NIC -- the system/DRBD NIC on the
@@ -74,7 +74,7 @@ const (
 	verbPayloadSince  = "payload.since"  // ActiveEnterTimestampMonotonic -> usec (0=inactive); adopt-not-bounce proof
 	verbDataSnapshot  = "data.snapshot"  // btrfs subvolume snapshot -r <DataDir> <dest>
 	verbDataRestore   = "data.restore"   // replace the live subvolume with a snapshot
-	verbDataGC        = "data.gc"        // prune old pre-upgrade snapshots (retention, V1.2b)
+	verbDataGC        = "data.gc"        // prune old pre-upgrade snapshots (retention)
 	verbOSSystem      = "os.system"      // readlink -f /run/current-system -> closure store path
 	verbOSStage       = "os.stage"       // nix-store --realise: pull a closure INTO the store
 	verbOSComponents  = "os.components"  // read a closure's boot-critical parts, for the reboot decision
@@ -86,7 +86,7 @@ const (
 	verbPayloadImage  = "payload.image"  // read the served image ref (the replicated pin, or "")
 )
 
-// B.53 removed `os.pin` / `os.reqsystem` and the `.code-system` file they wrote and read: the
+// There is no `os.pin` / `os.reqsystem` verb and no `.code-system` file: the
 // whole-OS closure was never a property of the data. The data's identity is per-service — the
 // payload image and the service manifest, both here on the replicated volume — while a system
 // closure is a property of the NODE. Storing one per service volume did not survive the
@@ -152,7 +152,7 @@ const (
 const (
 	verbReactorPause  = "reactor.pause"  // systemctl stop drbd-reactor.service
 	verbReactorResume = "reactor.resume" // systemctl start drbd-reactor.service
-	verbReactorActive = "reactor.active" // systemctl is-active drbd-reactor.service -> bool (B.46 interim)
+	verbReactorActive = "reactor.active" // systemctl is-active drbd-reactor.service -> bool (interim guard)
 	verbReactorEvict  = "reactor.evict"  // drbd-reactorctl evict: hand the work to a peer
 	verbHello         = "hello"          // protocol handshake: version + capabilities
 	verbCertWrite     = "cert.write"     // write a renewed cert/key to the DRBD volume
@@ -258,7 +258,7 @@ type systemRequest struct {
 //
 // From/FromKey are empty in production: the guest substitutes from the caches baked
 // into its image (cache.nixos.org + cache.briard.io, guest-image/configuration.nix),
-// which is the whole point of V3.17(a). When set, they OVERRIDE that list for this one
+// which is the whole point of the cache. When set, they OVERRIDE that list for this one
 // call — fetch only from From, and accept only narinfos signed by FromKey.
 //
 // Letting the host name the source grants it no authority it lacks: it already dictates
@@ -789,7 +789,7 @@ func dispatch(x Executor) dispatchFunc {
 			// fetch -- breaking's "converge is select, never build" in the one place
 			// that cannot afford to wait on a network. os.stage is what puts it there, and
 			// os.stageboot carries the same guard for the same reason. (It lived on os.pin
-			// until B.53 removed the code pin, and belonged here all along: the rule is
+			// once the code pin was removed, and belonged here all along: the rule is
 			// about switching, not about recording.)
 			if err := run("test", "-e", req.Path); err != nil {
 				return nil, fmt.Errorf("os.switch: system %s not staged: %w", req.Path, err)
@@ -870,7 +870,7 @@ func dispatch(x Executor) dispatchFunc {
 			// observe loop). The struct always comes back; nil error.
 			return gatherResources(ctx, x, req), nil
 		case verbReactorActive:
-			// B.46 interim: lets a bracket user refuse to start when the promoter is ALREADY
+			// Interim guard: lets a bracket user refuse to start when the promoter is ALREADY
 			// paused — i.e. when someone else is mid-operation. It cannot prevent the race (a
 			// pause can still land between this check and ours) and is not claimed to; it turns
 			// the likely overlap from silent corruption of the bracket into a loud refusal.
@@ -943,8 +943,8 @@ func dispatch(x Executor) dispatchFunc {
 			return nil, run("systemctl", "stop", "drbd-reactor.service")
 		case verbReactorResume:
 			// Restart the daemon; it re-reads config and adopts the already-Primary services,
-			// with no restart/demote. (No V2.0b maintenance marker to clear -- briard-converge
-			// is a switch-free gate now, so nothing autonomous races a managed op; V2.0c.)
+			// with no restart/demote. (No maintenance marker to clear -- briard-converge is a switch-free gate, so
+			// nothing autonomous races a managed op.)
 			return nil, run("systemctl", "start", "drbd-reactor.service")
 		case verbNetConfigure:
 			var req netConfigureRequest
@@ -1062,7 +1062,7 @@ func RunDeadman(ctx context.Context) error {
 			}
 			return nil
 		},
-		Alert: func(msg string) { fmt.Fprintln(os.Stderr, "briard-deadman:", msg) }, // B.34: real owner delivery
+		Alert: func(msg string) { fmt.Fprintln(os.Stderr, "briard-deadman:", msg) }, // real owner delivery
 		Logf:  func(f string, a ...any) { fmt.Fprintf(os.Stderr, "briard-deadman: "+f+"\n", a...) },
 		State: deadman.FileState{Path: deadmanStatePath},
 	}
@@ -1234,7 +1234,7 @@ func gatherResources(ctx context.Context, x Executor, req resourcesRequest) tele
 		if out, err := x.Run(ctx, "df", "-kP", req.DataDir); err == nil {
 			r.VolumeUsedKB = parseDfUsedKB(out)
 		}
-		// -s: snapshots only (the pre-upgrade RO subvolumes V1.2 accumulates), so this
+		// -s: snapshots only (the pre-upgrade RO subvolumes an upgrade accumulates), so this
 		// tracks snapshot growth, not the live subvolume set.
 		if out, err := x.Run(ctx, "btrfs", "subvolume", "list", "-s", req.DataDir); err == nil {
 			r.SnapshotCount = countLines(out)
@@ -1759,7 +1759,7 @@ func (g *Client) ReactorEvict(ctx context.Context, keepMasked, unmask bool) erro
 }
 
 // ReactorActive reports whether the promoter daemon is running — false meaning someone has it
-// paused, i.e. a maintenance bracket is already open. The B.46 interim: a second bracket user
+// paused, i.e. a maintenance bracket is already open. The interim guard: a second bracket user
 // refuses to start rather than corrupting the first one's bracket from the middle. Advisory by
 // construction, since a pause can still land between this answer and the caller's own.
 func (g *Client) ReactorActive(ctx context.Context) (bool, error) {

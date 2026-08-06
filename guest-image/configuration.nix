@@ -11,7 +11,7 @@
 let
   btrfsRoot = "/var/lib/briard"; # the DRBD btrfs volume mount
   snapDir = "${btrfsRoot}/.snapshots"; # pre-upgrade snapshots, siblings of the data subvolume
-  tlsDir = "${btrfsRoot}/tls"; # cert/key on the DRBD volume (replicated, survive failover — V1.6a)
+  tlsDir = "${btrfsRoot}/tls"; # cert/key on the DRBD volume (replicated, survive failover)
   # The code identity the data was written by, stored on the replicated volume so it travels
   # with the data, and read by a promoting node before it serves: imagePinFile, the
   # *payload* OCI image ref. The payload is what writes the service data, so its image is the
@@ -20,7 +20,7 @@ let
   # Empty/absent => no pin (the older path is unchanged).
   #
   # There used to be a second form here, codeIdFile (.code-system), naming a whole *system*
-  # closure. B.53 removed it: a system closure is a property of the NODE, and this file is
+  # closure. A system closure is a property of the NODE, and this file is
   # per service volume — so the multi-service shape (N volumes, one running OS) would have
   # meant N assertions about a single system. What the data actually demands is per-service
   # and lives beside this: the payload image, and the service manifest.
@@ -58,7 +58,7 @@ in
   # (briard-payload) stays fixed so the promoter snippet and the host agent's ServiceSpec are
   # payload-agnostic.
   #
-  # Selecting a payload is a build-time act only until V3.16 — image identity is already
+  # Selecting a payload is a build-time act here — image identity is already
   # runtime (the unit runs the local `:serve` tag, which converge/pin re-point), so what
   # actually bakes here is the data mount mapping. Moving that onto the DRBD volume beside
   # `.payload-image` is what lets a service be installed at runtime with no OS switch.
@@ -88,8 +88,7 @@ in
       default = 8080;
       description = ''
         The port the payload listens on (host-networked), i.e. what the front door proxies to.
-        Until V3.15 the proxy's backend was hardcoded to :8080 — the dummy's port — so on an HA
-        guest it pointed at nothing and only the dummy was ever actually served over TLS.
+        The proxy reads this rather than assuming a port, so a payload on any port is served.
       '';
     };
     healthPath = lib.mkOption {
@@ -117,7 +116,7 @@ in
   config = {
     system.stateVersion = "26.05";
 
-    # V3.17(a) — binary-cache substituters, the way a new OS closure reaches a
+    # Binary-cache substituters, the way a new OS closure reaches a
     # field guest. Nix takes a *list*, ranks them by the `Priority` each serves in
     # its nix-cache-info (lower wins), and fetches each path from the best one that
     # has it: stock nixpkgs comes from the public CDN at 40, and only our overlaid
@@ -129,7 +128,7 @@ in
     # content, is what keeps the guest off it for stock paths. The upside of that
     # forced choice: if cache.nixos.org is unreachable, ours alone can still
     # complete an update. cache.briard.io is a trust root DISTINCT from the
-    # V3.4c release keyring: nix's own per-path narinfo signatures, verified by the
+    # release keyring: nix's own per-path narinfo signatures, verified by the
     # baked public key below. The matching private key signs at release time via
     # scripts/publish-cache.sh and lives in the release secret store (never here).
     # Baked, not a knob (CONTRIBUTING.md: no new flags). The split holds because
@@ -354,11 +353,10 @@ in
     # lock. A node that cannot satisfy the pin — the image is not staged here — defers instead
     # of serving old code against new-format data. Empty/absent pin => proceed (no-op).
     #
-    # B.53 removed the second half of this gate, which compared /run/current-system against a
-    # whole-OS pin and refused on a mismatch. It went with the pin: the OS closure was never a
-    # property of the data, so refusing service over it deferred a node for no data-safety
-    # reason — and did so at promotion, i.e. during a failover, which is the worst moment to
-    # withhold service or to start a heavy activation.
+    # It gates on the SERVICE identity only, never on the OS closure. A system closure is a
+    # property of the node, not of the data, so refusing to serve over an OS mismatch would
+    # defer a node for no data-safety reason — and would do it at promotion, i.e. during a
+    # failover, which is the worst possible moment to withhold service.
     systemd.services.briard-converge = {
       description = "Gate the payload on code↔data identity";
       wantedBy = [ ];
@@ -374,7 +372,7 @@ in
           # This gate never switches the OS generation: the host agent is the single owner
           # of os.switch, so there is no autonomous nix-profile action here to race a
           # host-managed op on the profile lock (the class, impossible by
-          # construction). The V2.0b /run/briard-maintenance defer marker is therefore gone
+          # construction). There is no /run/briard-maintenance defer marker
           # — with nothing autonomous to coordinate, there is nothing to hold off.
 
           # Payload image — the data-format identity: the
@@ -440,7 +438,7 @@ in
     };
 
     # 4. the front door — answer the VIP on :80 and terminate HTTPS on :443, forwarding to
-    #    the payload (V1.6a; widened + renamed from briard-tls ). Woven into the
+    #    the payload. Woven into the
     #    promoter chain via briard-vip (wantedBy + partOf), NOT the drbd-reactor start-list —
     #    so it tracks the primary role (up on promote, down on demote) without touching the
     #    reactor snippet, leaving the six DRBD mechanism tests untouched (same trick as
@@ -457,7 +455,7 @@ in
       serviceConfig = {
         # No payload => no -backend: the front door then serves Briard's own page and answers
         # its own /healthz, which is what makes a node with nothing installed *ready* rather
-        # than permanently unhealthy (the zombie state V3.15 closes).
+        # than permanently unhealthy (the zombie state).
         ExecStart = "${pkgs.reverse-proxy}/bin/reverse-proxy"
           + " -http :80 -listen :443"
           + lib.optionalString havePayload

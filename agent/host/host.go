@@ -5,9 +5,8 @@
 // This is the real host path the test `driver` prototyped. The
 // difference from the driver is the standing observe loop: the driver brings up and
 // then just holds the guest alive, whereas the agent keeps reading the node's status.
-// Config comes from the environment for now (host.ConfigFromEnv); reporting the
-// status up the north-bound shared/api seam is V1.1d, and cloud-sourced config is
-// V1.1d too. Multi-node peer wiring + witness topology is V1.1a.
+// Config comes from the environment (host.ConfigFromEnv); status is reported up the
+// north-bound shared/api seam.
 package host
 
 import (
@@ -82,7 +81,7 @@ type Config struct {
 	AdminSock  string
 	ServiceTap string
 	SystemTap  string
-	WitnessTap string // host tap for the guest's private witness NIC (eth3, V3.6c); "" = no witness link
+	WitnessTap string // host tap for the guest's private witness NIC (eth3); "" = no witness link
 	SerialLog  string
 	// Net substrate for the service + system NICs. NetMode "" (NetBridge) = host
 	// taps on a bridge, opened by name (today's install.sh substrate); "macvtap" (NetMacvtap) =
@@ -104,7 +103,7 @@ type Config struct {
 
 	// Node identity + DRBD bring-up.
 	Node     string        // this node's name
-	Role     model.Role    // anchor / diskless ("" reserved for plain machines, V3.0a)
+	Role     model.Role    // anchor / diskless ("" reserved for plain machines)
 	Resource drbd.Resource // the DRBD resource this node serves
 	Promoter []string      // drbd-reactor units in start order; nil on a witness
 	// ServiceRendered is the runtime-installed service's units, re-derived from the node-local
@@ -129,7 +128,7 @@ type Config struct {
 	ControllerURL   string        // fleet controller base URL; "" -> don't report up (standalone)
 	ControllerToken string        // bearer presented on every seam call; "" -> no auth
 	AssignmentCache string        // where the cloud Assignment is cached for cold-boot; "" -> no persistence
-	NotifyURL       string        // alert endpoint (ntfy topic URL, V1.3); "" -> log-only notifier
+	NotifyURL       string        // alert endpoint (ntfy topic URL); "" -> log-only notifier
 	TelemetryPath   string        // where resource telemetry is written for the out-of-band soak collector; "" -> don't write
 	MetricsWindow   time.Duration // rollup bucket for the cloud aggregate pipeline; 0 -> 1h (production)
 	// UpgradeBudget bounds a whole-OS upgrade: stage, activate, health-gate, and — if the gate
@@ -174,7 +173,7 @@ type Config struct {
 	// Host-agent self-update. UpdateKeyring is the PEM bundle of trusted Ed25519
 	// release public keys the agent verifies an agent-update artifact against -- empty means
 	// self-update is OFF (an agent-update directive refuses, fail-closed). UpdateBase /
-	// UpdateRunDir locate the flat V3.4b slots (default selfupdate.Default*); UpdateUnit is the
+	// UpdateRunDir locate the flat update slots (default selfupdate.Default*); UpdateUnit is the
 	// systemd unit restarted to trial a staged binary (default "briard-agent.service"). Version
 	// is this agent's running release id -- reported as NodeStatus.AgentVersion and used to make
 	// a re-offer of the running version an idempotent no-op.
@@ -211,7 +210,7 @@ type guestReader interface {
 // up, it never promotes), then observes the node's status until ctx is cancelled.
 // The guest is always stopped on return.
 func Run(ctx context.Context, cfg Config, logf func(string, ...any)) error {
-	logf("%s", versionBanner(cfg.Version)) // B.43: name the running build before anything else
+	logf("%s", versionBanner(cfg.Version)) // name the running build before anything else
 	// A service installed at RUNTIME is not described by the environment, so rebuild it
 	// from the node-local manifest cache before anything derives from cfg. Without this an agent
 	// restart would re-derive the chain from env alone and silently drop the installed service
@@ -586,8 +585,8 @@ func connectAndHandshake(ctx context.Context, sock string) (*guestagent.Client, 
 func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alerter *redundancyAlerter, n notify.Notifier, rep cloud.CloudClient, agg *metricsAggregator, tenant string, local <-chan localRequest, pending *[]api.DirectiveOutcome, logf func(string, ...any)) error {
 	t := time.NewTicker(cfg.StatusEvery)
 	defer t.Stop()
-	cr := &certRequester{}         // V2.2b: node-side CSR handshake state, lives for the observe loop
-	su := cfg.newSelfUpdater(logf) // V3.4c: signed host-agent self-update; nil when no keyring provisioned
+	cr := &certRequester{}         // node-side CSR handshake state, lives for the observe loop
+	su := cfg.newSelfUpdater(logf) // signed host-agent self-update; nil when no keyring provisioned
 	for {
 		// The served image + running system are read from the guest each cycle (the
 		// replicated pin / current-system), so they're correct even on a survivor that
@@ -598,8 +597,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		if errors.Is(err, guestagent.ErrChannelDown) {
 			return err // channel dead -> Run re-dials; a verb error just reports degraded
 		}
-		st.Overlay = cfg.overlayStatus(ctx) // V1.5: remote-reach signal (nil when no overlay)
-		st.Tenant = tenant                  // V2.0f: tag the report with the assigned tenant
+		st.Overlay = cfg.overlayStatus(ctx) // remote-reach signal (nil when no overlay)
+		st.Tenant = tenant                  // tag the report with the assigned tenant
 		// Resource telemetry is a soak leak-instrument, not product-health: it does NOT ride
 		// the report. Measured each cycle and written to the out-of-band collector
 		// file the soak reads L0-side; best-effort, never gates the observe loop.
@@ -634,10 +633,10 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				}
 			})
 		}
-		alerter.observe(ctx, st) // V1.3: edge-triggered redundancy warning (nil-safe on witness/single-node)
+		alerter.observe(ctx, st) // edge-triggered redundancy warning (nil-safe on witness/single-node)
 		if rep != nil {
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			csr := cr.pendingCSR // V2.2b: ride a queued CSR up (nil on every ordinary report)
+			csr := cr.pendingCSR // ride a queued CSR up (nil on every ordinary report)
 			directives, err := rep.Report(rctx, api.ReportRequest{Status: st, CSR: csr, Outcomes: *pending})
 			cancel()
 			if err != nil {
@@ -646,7 +645,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				if csr != nil {
 					cr.pendingCSR = nil // uploaded; keep the key stashed until the cert returns
 				}
-				*pending = nil // V2.3: acked -- collect this cycle's fresh outcomes below
+				*pending = nil // acked -- collect this cycle's fresh outcomes below
 				for _, d := range directives {
 					o := cfg.dispatch(ctx, d, r, up, img, n, cr, su, logf)
 					if o.ID != "" {
@@ -654,7 +653,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 					}
 				}
 				// Once a staged agent-update's outcome has drained (this report acked the
-				// prior cycle's outcomes and none are pending), restart the unit so the V3.4b
+				// prior cycle's outcomes and none are pending), restart the unit so the
 				// pivot trials the new binary. Deferring past the outcome ack keeps announce-
 				// before-act intact; the restart is detached, so the guest is undisturbed.
 				if su != nil && su.Armed() && len(*pending) == 0 {
@@ -690,7 +689,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 // through here, so "what does this node do with a directive" cannot drift between them.
 func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, up upgrader, img string, n notify.Notifier, cr *certRequester, su selfUpdater, logf func(string, ...any)) api.DirectiveOutcome {
 	if d.Kind == api.DirectiveServiceInstall || d.Kind == api.DirectiveServicePrewarm {
-		// V3.16d needs the render/provision/bracket verbs, none of which the narrow upgrader has.
+		// A service install needs the render/provision/bracket verbs, none of which the narrow upgrader has.
 		i, ok := r.(serviceInstaller)
 		if !ok {
 			return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "guest client cannot install a service"}
@@ -709,7 +708,7 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, r guestReader, 
 		return cfg.applyHandover(ctx, e, d, logf)
 	}
 	if d.Kind == api.DirectivePair {
-		// V3.6b runtime anchor pairing needs the guest client's mesh verbs
+		// Runtime anchor pairing needs the guest client's mesh verbs
 		// (adjust/bring-up), not the narrow upgrader; r is that client.
 		m, ok := r.(guestMesher)
 		if !ok {
@@ -819,8 +818,7 @@ func parseSelfVmRSSKB(status []byte) int64 {
 	return 0
 }
 
-// snapshot reads the node's current state into an api.NodeStatus (the payload
-// V1.1d will report up the shared/api seam). A failed Status read surfaces as a
+// snapshot reads the node's current state into an api.NodeStatus (the payload reported up the shared/api seam). A failed Status read surfaces as a
 // non-quorate, unhealthy snapshot rather than a hard error -- the observe loop
 // must ride out transient control-channel hiccups. The read error is returned
 // alongside so the loop can tell a dead channel (ErrChannelDown -> reconnect,
