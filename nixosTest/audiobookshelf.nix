@@ -66,9 +66,9 @@ pkgs.testers.runNixOSTest {
     def header(headers, name):
         return next(l.split(":", 1)[1].strip() for l in headers.splitlines() if l.lower().startswith(name.lower() + ":"))
 
-    def cookie(headers, name):
-        """The value a response set for one cookie, as the browser would send it back."""
-        return next(l.split(":", 1)[1].strip().split(";")[0] for l in headers.splitlines() if l.lower().startswith("set-cookie: " + name.lower() + "="))
+    def cookies(headers):
+        """Every cookie a response set, as the browser would send them back."""
+        return "; ".join(l.split(":", 1)[1].strip().split(";")[0] for l in headers.splitlines() if l.lower().startswith("set-cookie:"))
 
     def as_json(body):
         return json.loads(body)
@@ -121,7 +121,8 @@ pkgs.testers.runNixOSTest {
         assert code == 302, f"the sign-in did not start: {code} {body}"
         at = urllib.parse.urlparse(header(hd, "Location"))
         assert at.scheme == "http" and at.netloc == "briard.local" and at.path == "/oidc/audiobookshelf/authorize", f"sent to authorize at {at.geturl()}"
-        own = cookie(hd, "connect.sid")
+        own = cookies(hd)
+        assert "connect.sid=" in own and "auth_cb=" in own, f"the sign-in's start set {own!r}"
         # A stranger at authorize: the refusal, and no code.
         code, hd2, _ = through_proxy(at.path + "?" + at.query, host="briard.local")
         assert code == 401 and "location:" not in hd2.lower(), f"a stranger at authorize: {code} {hd2}"
