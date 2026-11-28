@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"briard.io/agent/appdir"
+	"briard.io/agent/audiobookshelf"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/hass"
@@ -224,6 +225,14 @@ var known = map[string]entry{
 		},
 		gate:       mealie.KeyPath,
 		gateHeader: mealie.SecretHeader,
+	},
+	audiobookshelf.Name: {
+		// The secret of the provider's client, which the dashboard tells Audiobookshelf through its
+		// API: nothing of it is mounted, and nothing gates it.
+		prepare: func(ctx context.Context, x Executor, m manifest.Manifest, _ string) error {
+			return audiobookshelf.Prepare(ctx, x, m)
+		},
+		householdWrites: []string{audiobookshelf.Books, audiobookshelf.Podcasts},
 	},
 	navidrome.Name: {
 		// The address the reverse proxy reaches the pod network from is the one Navidrome trusts

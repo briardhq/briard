@@ -60,26 +60,10 @@ func (a *app) openGated(w http.ResponseWriter, r *http.Request, name string) {
 		http.NotFound(w, r)
 		return
 	}
-	// Back to the name the browser was on when it is one of the app's own; else the one that
-	// matches how this page was reached -- the household's name on its name, the alias otherwise.
-	host := routes.Normalise(r.URL.Query().Get("host"))
-	if !slices.ContainsFunc(s.Hosts, func(h string) bool { return routes.Normalise(h) == host }) {
-		host = routes.BareHostName(name)
-		if onName(r, a.casaState()) {
-			for _, h := range s.Hosts {
-				if strings.HasSuffix(h, "."+casa.Zone) {
-					host = h
-				}
-			}
-		}
-	}
+	scheme, host := a.nameFor(r, s)
 	to := r.URL.Query().Get("to")
 	if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") {
 		to = "/"
-	}
-	scheme := "http"
-	if strings.HasSuffix(host, "."+casa.Zone) {
-		scheme = a.casaScheme()
 	}
 	u, err := url.Parse(scheme + "://" + host + to)
 	if err != nil {
@@ -154,4 +138,26 @@ func (a *app) gateCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	fmt.Fprint(w, user)
+}
+
+// nameFor is the one of an app's names a browser on this page is sent to, and its scheme: the
+// name the browser was on when it is one of the app's own; else the one that matches how this
+// page was reached -- the household's name on its name, the alias otherwise.
+func (a *app) nameFor(r *http.Request, s routes.App) (scheme, host string) {
+	host = routes.Normalise(r.URL.Query().Get("host"))
+	if !slices.ContainsFunc(s.Hosts, func(h string) bool { return routes.Normalise(h) == host }) {
+		host = routes.BareHostName(s.Name)
+		if onName(r, a.casaState()) {
+			for _, h := range s.Hosts {
+				if strings.HasSuffix(h, "."+casa.Zone) {
+					host = h
+				}
+			}
+		}
+	}
+	scheme = "http"
+	if strings.HasSuffix(host, "."+casa.Zone) {
+		scheme = a.casaScheme()
+	}
+	return scheme, host
 }
