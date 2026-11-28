@@ -5,7 +5,7 @@
 // is signed in by OpenID Connect, with the dashboard as the provider, so it opens from the
 // dashboard with no dialog. Its own "open the provider by yourself" setting stays off, because
 // its phone app reads the same setting and would leave its own sign-in for the provider's the
-// moment it connects; the dashboard's link asks for it for that one visit instead (OpenPath). A
+// moment it connects; the dashboard's link starts the sign-in at its server instead (OpenPath). A
 // phone's app signs in with Audiobookshelf's own password (accounts.go), on every path: nothing
 // of it is gated, and it checks every request itself.
 //
@@ -47,10 +47,12 @@ const (
 	PodcastsPath = "/podcasts"
 )
 
-// OpenPath is where the dashboard sends a browser to open it: its login page, asked to go to the
-// provider by itself for this visit. Its web client lives under this prefix and refuses a
-// sign-in that would come back outside it.
-const OpenPath = "/audiobookshelf/login?autoLaunch=1"
+// OpenPath is where the dashboard sends a browser to open it: the address its server starts a
+// sign-in by the provider at, told to come back to its login page, which takes the token and
+// goes on to the library. Never the login page asked to go to the provider by itself: that page
+// draws its form before it leaves. Its web client lives under this prefix, and its server
+// refuses a sign-in that would come back outside it.
+const OpenPath = "/audiobookshelf/auth/openid?callback=/audiobookshelf/login"
 
 // Callbacks are the paths, on its own names, its server takes the provider's answer at: the
 // browser's, and the one its phone flow goes through.
