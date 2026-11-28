@@ -283,12 +283,13 @@ func TestNavidromeEntryMatchesWhatTheProductAssumes(t *testing.T) {
 }
 
 // FreshRSS's entry is what agent/freshrss and the dashboard assume: installed by its image's own
-// entrypoint in HTTP sign-in with the API on and `owner` as the default user, its state in the
-// data tier where the dashboard reads and keeps it, and reached only through the reverse proxy,
-// which it trusts by the address agent/freshrss's file names -- so private, with nothing
-// published, and no trust, sign-in or OIDC of the entry's own. It names the oldest briard that
-// writes that file: an older one would start it with the image's own trust and no hook, its pages
-// refusing everyone and its installer's user nobody's.
+// entrypoint in HTTP sign-in with the API on and the user's name as the default user's, its
+// state in the data tier where the dashboard reads and keeps it, and reached only through the
+// reverse proxy, which it trusts by the address agent/freshrss's file names -- so private, with
+// nothing published, and no trust, sign-in or OIDC of the entry's own. It names the oldest briard
+// that writes that file and resolves the user's name: an older one would start it with the
+// image's own trust and no hook, its pages refusing everyone, or hand its installer the
+// placeholder's own text.
 func TestFreshRSSEntryMatchesWhatTheProductAssumes(t *testing.T) {
 	m, _, err := manifest.Parse(current(t, freshrss.Name))
 	if err != nil {
@@ -308,7 +309,7 @@ func TestFreshRSSEntryMatchesWhatTheProductAssumes(t *testing.T) {
 		t.Errorf("FreshRSS's state is not the data tier at %s: %v", freshrss.Data, p.Mounts)
 	}
 	install := " " + p.Env["FRESHRSS_INSTALL"] + " "
-	for _, want := range []string{" --auth-type http_auth ", " --default-user owner ", " --api-enabled "} {
+	for _, want := range []string{" --auth-type http_auth ", " --default-user " + manifest.UserPlaceholder + " ", " --api-enabled "} {
 		if !strings.Contains(install, want) {
 			t.Errorf("FreshRSS's install lacks %q: %q", strings.TrimSpace(want), p.Env["FRESHRSS_INSTALL"])
 		}
