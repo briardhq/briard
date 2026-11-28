@@ -491,3 +491,38 @@ func TestCertHotReloadAndProxy(t *testing.T) {
 		t.Errorf("on a bad cert write, served serial = %d, want the last good 2", got)
 	}
 }
+
+// An app that accepts this proxy's word on the client is told both halves of it: the address, and
+// the scheme the client came on. An app that builds its own addresses needs the scheme: behind
+// TLS ended here it would otherwise call itself http, and refuse a sign-in that comes back to
+// the https name the browser is on. An app that has not said it accepts the address is told
+// neither, and a client's own claim of a scheme reaches no app.
+func TestProxyTellsATrustingAppTheScheme(t *testing.T) {
+	var seen http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r.Header.Clone() }))
+	defer backend.Close()
+	p := bareRouter(fixed(routes.Table{Apps: []routes.App{
+		fronted("fixture", "home.example.test", backend.URL),
+	}}))
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+	ask := func() {
+		req, _ := http.NewRequest("GET", srv.URL+"/", nil)
+		req.Host = "home.example.test"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	ask()
+	if v := seen.Values("X-Forwarded-Proto"); len(v) != 0 {
+		t.Errorf("an app that has not said it accepts the proxy's word was told the scheme %v", v)
+	}
+	p.trust.set("fixture", true)
+	ask()
+	if v := seen.Values("X-Forwarded-Proto"); len(v) != 1 || v[0] != "http" || len(seen.Values("X-Forwarded-For")) != 1 {
+		t.Errorf("a trusting app was told the scheme %v and the address %v; want http, as this request came, and one address", v, seen.Values("X-Forwarded-For"))
+	}
+}

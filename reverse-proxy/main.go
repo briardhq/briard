@@ -199,18 +199,17 @@ func newRouter(current func() *routing, fallback *url.URL) *router {
 				if ip, _, err := net.SplitHostPort(r.In.RemoteAddr); err == nil {
 					r.Out.Header.Set("X-Forwarded-For", ip)
 				}
+				// And the scheme the client came on, to the same app: one that builds its own
+				// addresses would otherwise call itself http behind the TLS ended here.
+				r.Out.Header.Set("X-Forwarded-Proto", schemeOf(r.In))
 			}
 			//
 			// The dashboard is ours: built for this proxy, and it needs the scheme the browser
 			// used -- a Secure cookie set over plain http would never come back, and the Home
 			// Assistant origin it hands the browser must match. So X-Forwarded-Proto goes to the
-			// dashboard alone, on the forward the table did not choose.
+			// dashboard always, on the forward the table did not choose.
 			if p.fallback != nil && r.Out.URL.Host == p.fallback.Host {
-				proto := "http"
-				if r.In.TLS != nil {
-					proto = "https"
-				}
-				r.Out.Header.Set("X-Forwarded-Proto", proto)
+				r.Out.Header.Set("X-Forwarded-Proto", schemeOf(r.In))
 			}
 		},
 	}
@@ -484,4 +483,12 @@ func (r *certReloader) load() (*tls.Certificate, error) {
 		r.keyTime = ki.ModTime()
 	}
 	return &cert, nil
+}
+
+// schemeOf is the scheme a client's request came on, as this proxy saw it.
+func schemeOf(r *http.Request) string {
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
 }
