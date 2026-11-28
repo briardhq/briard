@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"briard.io/agent/apps"
+	"briard.io/agent/audiobookshelf"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/hass"
@@ -318,6 +319,54 @@ func TestFreshRSSEntryMatchesWhatTheProductAssumes(t *testing.T) {
 		for _, owned := range []string{"TRUSTED_PROXY", "OIDC_", "LISTEN"} {
 			if strings.HasPrefix(k, owned) {
 				t.Errorf("FreshRSS's entry sets %s, which would overrule what briard tells it", k)
+			}
+		}
+	}
+}
+
+// Audiobookshelf's entry is what agent/audiobookshelf and the dashboard assume: its database in
+// the data tier at the path the dashboard reads it and keeps its one file, a library folder in
+// the files tier for each library the first set-up makes, both the household's to fill, and
+// reached only through the reverse proxy. Its sign-in is written through its API, so the
+// entry sets none of it, and above all not the secret it signs sessions with: given one from
+// outside, the one in its database, which briard reads, is no longer the one it checks with.
+// It names the oldest briard that has the provider it signs in by.
+func TestAudiobookshelfEntryMatchesWhatTheProductAssumes(t *testing.T) {
+	m, _, err := manifest.Parse(current(t, audiobookshelf.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.HostNetwork() || len(m.Ports) != 0 {
+		t.Errorf("Audiobookshelf is reachable other than through the reverse proxy: network %q, ports %v", m.Network, m.Ports)
+	}
+	if m.MinBriard == "" {
+		t.Error("Audiobookshelf names no minBriard: a briard that predates the provider would leave it with no way in from the dashboard")
+	}
+	p := m.Primary()
+	if p.Name != audiobookshelf.Container {
+		t.Errorf("Audiobookshelf's container is %q; the dashboard reads its database in %q", p.Name, audiobookshelf.Container)
+	}
+	for _, want := range []manifest.Mount{
+		{Tier: manifest.TierData, Dir: "config", Path: "/config"},
+		{Tier: manifest.TierFiles, Dir: audiobookshelf.Books, Path: audiobookshelf.BooksPath},
+		{Tier: manifest.TierFiles, Dir: audiobookshelf.Podcasts, Path: audiobookshelf.PodcastsPath},
+	} {
+		if !slices.Contains(p.Mounts, want) {
+			t.Errorf("Audiobookshelf's entry lacks the mount %+v: %v", want, p.Mounts)
+		}
+	}
+	for _, dir := range []string{audiobookshelf.Books, audiobookshelf.Podcasts} {
+		if !apps.HouseholdWrites(m, dir) {
+			t.Errorf("the household cannot fill Audiobookshelf's %s", dir)
+		}
+	}
+	if apps.Gate(m) != "" || apps.GateByAddress(m) {
+		t.Error("Audiobookshelf is gated: its phone app reaches every path with its own sign-in")
+	}
+	for k := range p.Env {
+		for _, owned := range []string{"JWT_SECRET_KEY", "ROUTER_BASE_PATH"} {
+			if k == owned {
+				t.Errorf("Audiobookshelf's entry sets %s, which briard's own reading of it relies on being the image's", k)
 			}
 		}
 	}

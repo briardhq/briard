@@ -138,6 +138,11 @@ let
   # Google Reader API open to the API password "On your phone" keeps.
   freshrssFixture = import ./catalog-fixture.nix { inherit pkgs catalog; app = "freshrss"; };
   freshrssTest = import ./freshrss.nix { inherit pkgs guestModule freshrssFixture; };
+  # Audiobookshelf as a catalogued app, on a lone node: the dashboard's provider reached from its
+  # pod, its first user and libraries made at the first open, the whole sign-in a browser makes,
+  # and its own password for a phone's app.
+  audiobookshelfFixture = import ./catalog-fixture.nix { inherit pkgs catalog; app = "audiobookshelf"; };
+  audiobookshelfTest = import ./audiobookshelf.nix { inherit pkgs guestModule audiobookshelfFixture; };
   # Two apps on one node: both converge, upgrading one leaves the other alone, the rollback
   # point restores only what moved, and a failover carries both.
   appsPair = import ./apps-pair.nix {
@@ -480,6 +485,7 @@ in
       mealie = mealieTest; # recipes, signed in by the reverse proxy by header, never locked in
       navidrome = navidromeTest; # music, signed in by the reverse proxy's address, its API open to phones
       freshrss = freshrssTest; # feeds, signed in by the reverse proxy's address, its Google Reader API open to phones
+      audiobookshelf = audiobookshelfTest; # audiobooks, signed in by the dashboard's provider, its own password for phones
     };
     # Each app's contract: the tests of Briard's own code for one catalogued app (agent/hass,
     # agent/mosquitto, its agent/apps entry), on the entry the catalog ships. The tier runs them
