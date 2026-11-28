@@ -104,9 +104,10 @@ func installShelf(t *testing.T, r *rig) *fakeShelf {
 }
 
 // Open, on a browser the dashboard trusts, makes a fresh Audiobookshelf ready -- its first user
-// under the user's own name, the provider as this home has it -- and sends the browser to its
-// login page, asked to go on to the provider by itself. An untrusted browser makes nothing.
-func TestOpeningAudiobookshelfMakesItReadyAndSendsItsLoginPage(t *testing.T) {
+// under the user's own name, the provider as this home has it -- and sends the browser to where
+// its server starts the sign-in, to come back to its login page. An untrusted browser makes
+// nothing.
+func TestOpeningAudiobookshelfMakesItReadyAndStartsItsSignIn(t *testing.T) {
 	r := newRig(t)
 	f := installShelf(t, r)
 	if resp := r.on(routes.BareFlockHostName, "/open/audiobookshelf"); resp.StatusCode != http.StatusUnauthorized || f.requests != 0 {
@@ -114,7 +115,7 @@ func TestOpeningAudiobookshelfMakesItReadyAndSendsItsLoginPage(t *testing.T) {
 	}
 	c := r.trust()
 	resp := r.on(routes.BareFlockHostName, "/open/audiobookshelf", c)
-	if want := "http://briard-audiobookshelf.local/audiobookshelf/login?autoLaunch=1"; resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
+	if want := "http://briard-audiobookshelf.local/audiobookshelf/auth/openid?callback=/audiobookshelf/login"; resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
 		t.Fatalf("open = %d %q, want %q", resp.StatusCode, resp.Header.Get("Location"), want)
 	}
 	if f.root != "kostas" || f.password == "" || f.files["/config/briard-phone"] != f.password || len(f.files) != 1 {
@@ -139,7 +140,7 @@ func TestOpeningAudiobookshelfMakesItReadyAndSendsItsLoginPage(t *testing.T) {
 	const name = "brave-elf.briard.casa"
 	r.hostSays(t, dashboard.Casa{State: casa.ClaimRegistered, Name: name, Resolves: dashboard.CasaResolves, CertUntil: time.Now().Add(60 * 24 * time.Hour)})
 	resp = r.on(name, "/open/audiobookshelf", c)
-	if want := "https://audiobookshelf." + name + "/audiobookshelf/login?autoLaunch=1"; resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
+	if want := "https://audiobookshelf." + name + "/audiobookshelf/auth/openid?callback=/audiobookshelf/login"; resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
 		t.Errorf("open on the name = %d %q, want %q", resp.StatusCode, resp.Header.Get("Location"), want)
 	}
 	if got, want := f.settings["authOpenIDAuthorizationURL"], "https://"+name+"/oidc/audiobookshelf/authorize"; got != want {

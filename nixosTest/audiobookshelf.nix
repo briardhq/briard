@@ -104,20 +104,21 @@ pkgs.testers.runNixOSTest {
     code, _, _ = through_proxy("/audiobookshelf/login/")
     assert code == 200, f"its login page without a session answered {code}"
 
-    # (3) Open: refused to a stranger, and for the session made ready and sent to its login page.
+    # (3) Open: refused to a stranger, and for the session made ready and sent to where its
+    # server starts the sign-in.
     code, _, _ = through_proxy("/open/audiobookshelf", host="briard.local")
     assert code == 401 and as_json(through_proxy("/status")[2])["isInit"] is False, f"a stranger's open answered {code}, or made a user"
     code, hd, body = through_proxy("/open/audiobookshelf", session, host="briard.local")
-    assert code == 303 and header(hd, "Location") == f"http://{ABS}/audiobookshelf/login?autoLaunch=1", f"open = {code} {hd} {body}"
+    opened = urllib.parse.urlparse(header(hd, "Location"))
+    assert code == 303 and (opened.scheme, opened.netloc, opened.path, opened.query) == ("http", ABS, "/audiobookshelf/auth/openid", "callback=/audiobookshelf/login"), f"open = {code} {hd} {body}"
     status = as_json(through_proxy("/status")[2])
     assert status["isInit"] is True and sorted(status["authMethods"]) == ["local", "openid"], f"after the open: {status}"
     assert status["authFormData"]["authOpenIDAutoLaunch"] is False and status["authFormData"]["authOpenIDButtonText"] == "Briard", status["authFormData"]
 
     def sign_in():
-        """The sign-in a browser makes from Audiobookshelf's login page, by the dashboard's
+        """The sign-in a browser makes from where the open sent it, by the dashboard's
         session: (the access token it lands with, the account it is)."""
-        cb = urllib.parse.quote(f"http://{ABS}/audiobookshelf/login", safe="")
-        code, hd, body = through_proxy("/audiobookshelf/auth/openid?callback=" + cb)
+        code, hd, body = through_proxy(opened.path + "?" + opened.query)
         assert code == 302, f"the sign-in did not start: {code} {body}"
         at = urllib.parse.urlparse(header(hd, "Location"))
         assert at.scheme == "http" and at.netloc == "briard.local" and at.path == "/oidc/audiobookshelf/authorize", f"sent to authorize at {at.geturl()}"
