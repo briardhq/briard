@@ -44,6 +44,9 @@ type appEntry struct {
 	// app whose kept one can stop signing in.
 	clients *phoneClients
 	phone   func(a *app, ctx context.Context, replace bool) (address, user, password string, err error)
+	// oidc is the app's client of the provider (oidc.go), nil for an app the provider signs
+	// nobody in to.
+	oidc *oidcClient
 }
 
 // appEntries is every app the dashboard knows, by catalog name. The clients are one recommended
