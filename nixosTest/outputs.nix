@@ -504,6 +504,9 @@ in
     app-freshrss = {
       freshrss = freshrssTest;
     };
+    app-audiobookshelf = {
+      audiobookshelf = audiobookshelfTest;
+    };
     app-navidrome = {
       navidrome = navidromeTest;
     };
