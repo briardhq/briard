@@ -27,6 +27,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
@@ -220,11 +221,19 @@ type app struct {
 	// copyPages are the live tokens of the phone's copy page (copy.go), under copyMu.
 	copyMu    sync.Mutex
 	copyPages map[string]copyPage
+	// oidcCodes and oidcTokens are the provider's sign-ins on their way (oidc.go), by code and by
+	// access token, under mu; oidcKeyPath is the boot's signing key, read once into key and kid.
+	oidcCodes, oidcTokens map[string]oidcGrant
+	oidcKeyPath           string
+	keyOnce               sync.Once
+	key                   *rsa.PrivateKey
+	kid                   string
+	keyErr                error
 }
 
 func newApp(routesPath, handoffPath, statePath, tokenPath string) *app {
 	return &app{routesPath: routesPath, handoffPath: handoffPath, statePath: statePath, tokenPath: tokenPath, now: time.Now, viewWait: 15 * time.Second,
-		pending: map[string]*pending{}, hops: map[string]hop{}, appExec: map[string]func(context.Context, string, ...string) ([]byte, error){}, copyPages: map[string]copyPage{}, installs: map[string]*install{}, restores: map[string]*restoreOp{},
+		pending: map[string]*pending{}, hops: map[string]hop{}, oidcCodes: map[string]oidcGrant{}, oidcTokens: map[string]oidcGrant{}, oidcKeyPath: dashboard.Dir + "/" + oidcKeyFile, appExec: map[string]func(context.Context, string, ...string) ([]byte, error){}, copyPages: map[string]copyPage{}, installs: map[string]*install{}, restores: map[string]*restoreOp{},
 		port: &serialPort{path: dashboard.AdminPortDev}, pulls: defaultPullPaths, casaPath: dashboard.CasaPath,
 		alertsPath: dashboard.AlertsPath, contactPath: dashboard.ContactStampPath, backupPath: dashboard.BackupPath, backupKeyPath: dashboard.BackupKeyPath, backupKeySavedPath: dashboard.BackupKeySavedPath, catalogPath: dashboard.CatalogPath, snapshotsPath: quadlet.SnapshotsDir}
 }
@@ -277,6 +286,10 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, copyPath) && r.Method == http.MethodPost:
 		// Its Open, for a web app: the same token, spent (copy.go).
 		a.openCopy(w, r, strings.TrimPrefix(r.URL.Path, copyPath))
+	case strings.HasPrefix(r.URL.Path, oidcPath):
+		// The provider (oidc.go): authorize asks for the session itself, and the app's own
+		// requests carry the client's secret, a code or a token.
+		a.serveOIDC(w, r)
 	case r.URL.Path == "/hop" && r.Method == http.MethodGet:
 		a.serveHop(w, r)
 	case sections[r.URL.Path].tmpl != "" && r.Method == http.MethodGet:
