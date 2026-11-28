@@ -18,8 +18,8 @@ import (
 	"briard.io/shared/routes"
 )
 
-// fakeShelf is Audiobookshelf as the dashboard reaches it: its API over HTTP and briard's two
-// files in its container. No user until /init; one root after.
+// fakeShelf is Audiobookshelf as the dashboard reaches it: its API over HTTP, and its container,
+// where its database is read and briard keeps one file. No user until /init; one root after.
 type fakeShelf struct {
 	root, password string
 	settings       map[string]any
@@ -28,6 +28,13 @@ type fakeShelf struct {
 }
 
 func (f *fakeShelf) exec(_ context.Context, stdin string, args ...string) ([]byte, error) {
+	if args[0] == "node" {
+		id := ""
+		if f.root != "" {
+			id = "root-id"
+		}
+		return json.Marshal(map[string]string{"secret": "its-signing-secret", "id": id, "username": f.root})
+	}
 	path := args[len(args)-1]
 	if strings.Contains(args[2], "cat >") {
 		f.files[path] = stdin
@@ -41,7 +48,8 @@ func (f *fakeShelf) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
-	authed := r.Header.Get("Authorization") == "Bearer the-key" || r.Header.Get("Authorization") == "Bearer a-token"
+	// A token of three parts: that it is signed with the database's secret is the package's own test.
+	authed := strings.Count(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".") == 2
 	switch {
 	case r.URL.Path == "/status":
 		answer(map[string]any{"isInit": f.root != ""})
@@ -56,10 +64,6 @@ func (f *fakeShelf) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(map[string]any{"user": map[string]any{"id": "root-id", "accessToken": "a-token"}})
 	case !authed:
 		w.WriteHeader(http.StatusUnauthorized)
-	case r.URL.Path == "/api/api-keys":
-		answer(map[string]any{"apiKey": map[string]any{"apiKey": "the-key"}})
-	case r.URL.Path == "/api/users":
-		answer(map[string]any{"users": []map[string]any{{"id": "root-id", "username": f.root, "type": "root"}}})
 	case r.URL.Path == "/api/auth-settings" && r.Method == http.MethodPatch:
 		for k, v := range body {
 			f.settings[k] = v
@@ -113,8 +117,8 @@ func TestOpeningAudiobookshelfMakesItReadyAndSendsItsLoginPage(t *testing.T) {
 	if want := "http://briard-audiobookshelf.local/audiobookshelf/login?autoLaunch=1"; resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
 		t.Fatalf("open = %d %q, want %q", resp.StatusCode, resp.Header.Get("Location"), want)
 	}
-	if f.root != "kostas" || f.password == "" || f.files["/config/briard-phone"] != f.password || f.files["/config/briard-key"] != "the-key" {
-		t.Errorf("the first user is %q, files %v; want the record's username, its words and briard's key kept", f.root, f.files)
+	if f.root != "kostas" || f.password == "" || f.files["/config/briard-phone"] != f.password || len(f.files) != 1 {
+		t.Errorf("the first user is %q, files %v; want the record's username and its words kept, and nothing else of briard's", f.root, f.files)
 	}
 	for k, want := range map[string]any{
 		"authOpenIDIssuerURL":        "https://briard.local/oidc/audiobookshelf",

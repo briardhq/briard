@@ -2,6 +2,9 @@ package audiobookshelf
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,53 +13,80 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"briard.io/shared/manifest"
 )
 
-// fake is an Audiobookshelf as its API shows it: no user until /init, one root after, a
-// password, the API keys it took, its sign-in settings and libraries, and every request it got.
+// fake is an Audiobookshelf as briard reaches it: its API, which takes a token signed with its
+// own secret for its own root and nothing else, and its container, where the reader prints that
+// secret and root and the shell keeps briard's words.
 type fake struct {
-	t                  *testing.T
-	root, password     string
-	keys               []string
-	settings           map[string]any
-	libraries, got     []string
-	limited            bool
-	patched            []map[string]any
-	files              map[string]string // briard's files in its data, as the container's shell reads them
-	shellDown          bool
-	token, lastKeyMade string
+	t                         *testing.T
+	rootID, root, password    string
+	secret                    string
+	live                      string // the secret the running one checks with, when it is no longer the database's
+	settings                  map[string]any
+	libraries, got            []string
+	patched                   []map[string]any
+	words                     string
+	limited, down, unreadable bool
+	reads                     int
 }
 
 func newFake(t *testing.T) (*fake, Accounts) {
-	f := &fake{t: t, settings: map[string]any{methods: []any{"local"}, "authOpenIDAutoLaunch": false}, files: map[string]string{}, token: "an-access-token"}
+	f := &fake{t: t, secret: "the-secret-it-was-born-with", settings: map[string]any{methods: []any{"local"}, "authOpenIDAutoLaunch": false}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	n := 0
-	return f, Accounts{Base: srv.URL, In: f.shell, Words: func() (string, error) { n++; return fmt.Sprintf("three kept words %d", n), nil }}
+	return f, Accounts{Base: srv.URL, In: f.in, Words: func() (string, error) { n++; return fmt.Sprintf("three kept words %d", n), nil }}
 }
 
-// shell is the two commands briard runs in the container: read a file that may not be there,
-// and write one from stdin.
-func (f *fake) shell(_ context.Context, stdin string, args ...string) ([]byte, error) {
-	if f.shellDown {
+// in is the container: the database's reader, and the shell's two commands on the words file.
+func (f *fake) in(_ context.Context, stdin string, args ...string) ([]byte, error) {
+	switch {
+	case f.down:
 		return nil, errors.New("the container is not running")
-	}
-	path := args[len(args)-1]
-	if strings.Contains(args[2], "cat >") {
-		f.files[path] = stdin
+	case args[0] == "node":
+		f.reads++
+		if f.unreadable {
+			return nil, errors.New("SQLITE_ERROR: no such table: users")
+		}
+		return json.Marshal(map[string]string{"secret": f.secret, "id": f.rootID, "username": f.root})
+	case args[len(args)-1] != wordsFile:
+		return nil, errors.New("another file: " + args[len(args)-1])
+	case strings.Contains(args[2], "cat >"):
+		f.words = stdin
 		return nil, nil
 	}
-	return []byte(f.files[path]), nil
+	return []byte(f.words), nil
+}
+
+// signedByIt says a bearer is a token signed with the fake's secret for its root, not expired.
+func (f *fake) signedByIt(bearer string) bool {
+	parts := strings.Split(bearer, ".")
+	if len(parts) != 3 || f.rootID == "" {
+		return false
+	}
+	checks := f.secret
+	if f.live != "" {
+		checks = f.live
+	}
+	mac := hmac.New(sha256.New, []byte(checks))
+	mac.Write([]byte(parts[0] + "." + parts[1]))
+	raw, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	var c struct {
+		UserID, Type string
+		Exp          int64
+	}
+	_ = json.Unmarshal(raw, &c)
+	return parts[2] == base64.RawURLEncoding.EncodeToString(mac.Sum(nil)) && c.UserID == f.rootID && c.Type == "access" && c.Exp > time.Now().Unix()
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.got = append(f.got, r.Method+" "+r.URL.Path)
 	var body map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	authed := bearer != "" && (bearer == f.token || slices.Contains(f.keys, bearer))
 	answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	switch {
 	case r.URL.Path == "/status":
@@ -67,7 +97,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		nr := body["newRoot"].(map[string]any)
-		f.root, f.password = nr["username"].(string), nr["password"].(string)
+		f.rootID, f.root, f.password = "root-id", nr["username"].(string), nr["password"].(string)
 	case r.URL.Path == "/login":
 		switch {
 		case f.limited:
@@ -75,17 +105,11 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case body["username"] != f.root || body["password"] != f.password:
 			w.WriteHeader(http.StatusUnauthorized)
 		default:
-			answer(map[string]any{"user": map[string]any{"id": "root-id", "accessToken": f.token}})
+			answer(map[string]any{"user": map[string]any{"id": f.rootID}})
 		}
-	case !authed:
+	case !f.signedByIt(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")):
 		w.WriteHeader(http.StatusUnauthorized)
-	case r.URL.Path == "/api/api-keys":
-		f.lastKeyMade = fmt.Sprintf("key-%d", len(f.keys)+1)
-		f.keys = append(f.keys, f.lastKeyMade)
-		answer(map[string]any{"apiKey": map[string]any{"apiKey": f.lastKeyMade, "name": body["name"]}})
-	case r.URL.Path == "/api/users":
-		answer(map[string]any{"users": []map[string]any{{"id": "guest-id", "username": "a-guest", "type": "guest"}, {"id": "root-id", "username": f.root, "type": "root"}}})
-	case r.URL.Path == "/api/users/root-id" && r.Method == http.MethodPatch:
+	case r.URL.Path == "/api/users/"+f.rootID && r.Method == http.MethodPatch:
 		f.password = body["password"].(string)
 		answer(map[string]any{})
 	case r.URL.Path == "/api/auth-settings" && r.Method == http.MethodGet:
@@ -123,19 +147,17 @@ var provider = Provider{
 }
 
 // A fresh Audiobookshelf is set up at the first check: the first user under the user's own name
-// with words briard keeps, briard's key, a library over each folder, and the provider written in
-// two steps, the method off and then on. The second check finds all of it and writes nothing.
+// with words briard keeps, a library over each folder, and the provider written in two steps,
+// the method off and then on. The second check finds all of it, signs nobody in and writes
+// nothing.
 func TestAFreshAudiobookshelfIsMadeReadyOnce(t *testing.T) {
 	f, m := newFake(t)
 	admin, err := m.Ready(context.Background(), "kostas", provider)
 	if err != nil || admin != "kostas" {
 		t.Fatalf("Ready = %q, %v", admin, err)
 	}
-	if f.root != "kostas" || f.password != "three kept words 1" || f.files[wordsFile] != f.password {
-		t.Errorf("the first user is %q with %q, kept %q; want the user's name and the kept words", f.root, f.password, f.files[wordsFile])
-	}
-	if len(f.keys) != 1 || f.files[keyFile] != f.keys[0] {
-		t.Errorf("keys %v, kept %q: want one, kept", f.keys, f.files[keyFile])
+	if f.root != "kostas" || f.password != "three kept words 1" || f.words != f.password {
+		t.Errorf("the first user is %q with %q, kept %q; want the user's name and the kept words", f.root, f.password, f.words)
 	}
 	if want := []string{"Audiobooks book [map[fullPath:/audiobooks]]", "Podcasts podcast [map[fullPath:/podcasts]]"}; !slices.Equal(f.libraries, want) {
 		t.Errorf("libraries = %v, want %v", f.libraries, want)
@@ -157,8 +179,8 @@ func TestAFreshAudiobookshelfIsMadeReadyOnce(t *testing.T) {
 	if admin, err := m.Ready(context.Background(), "kostas", provider); err != nil || admin != "kostas" {
 		t.Fatalf("the second Ready = %q, %v", admin, err)
 	}
-	if got := f.got[before:]; !slices.Equal(got, []string{"GET /status", "GET /api/users", "GET /api/auth-settings"}) {
-		t.Errorf("a ready Audiobookshelf was asked %v; want three reads and no sign-in", got)
+	if got := f.got[before:]; !slices.Equal(got, []string{"GET /status", "GET /api/auth-settings"}) || f.asked("POST /login") != 0 {
+		t.Errorf("a ready Audiobookshelf was asked %v, %d sign-ins; want two reads and no sign-in ever", got, f.asked("POST /login"))
 	}
 }
 
@@ -175,7 +197,7 @@ func TestTheSettingsAndTheAdminAreReadAtEveryCheck(t *testing.T) {
 	f.root = "renamed-inside"
 	admin, err := m.Ready(context.Background(), "kostas", moved)
 	if err != nil || admin != "renamed-inside" {
-		t.Fatalf("Ready = %q, %v; want the name Audiobookshelf's own list gives", admin, err)
+		t.Fatalf("Ready = %q, %v; want the name Audiobookshelf's own database gives", admin, err)
 	}
 	if len(f.patched) != 2 || fmt.Sprint(f.patched[0][methods]) != "[local]" || f.settings["authOpenIDAuthorizationURL"] != moved.Authorize || fmt.Sprint(f.settings[methods]) != "[local openid]" {
 		t.Errorf("a moved authorize address was written as %v", f.patched)
@@ -187,32 +209,81 @@ func TestTheSettingsAndTheAdminAreReadAtEveryCheck(t *testing.T) {
 	}
 }
 
-// A key Audiobookshelf no longer takes is replaced by signing in with the kept words, once. When
-// those no longer sign in either, briard says so and makes nothing: never a second first user.
-func TestALostKeyIsMadeAgainFromTheKeptWords(t *testing.T) {
+// A backup of another Audiobookshelf, applied inside this one, replaces its whole database: another
+// admin with a password briard never knew, another signing secret, the provider gone. The next
+// check follows it, with no password and no new first user: it acts as that admin, writes the
+// provider again and names that account. The words kept for the old admin are shown to nobody.
+func TestAnotherAudiobookshelfsDatabaseIsFollowed(t *testing.T) {
 	f, m := newFake(t)
-	if _, err := m.Ready(context.Background(), "kostas", provider); err != nil {
+	ctx := context.Background()
+	if _, err := m.Ready(ctx, "kostas", provider); err != nil {
 		t.Fatal(err)
 	}
-	f.keys = nil // deleted inside Audiobookshelf
-	if _, err := m.Ready(context.Background(), "kostas", provider); err != nil {
-		t.Fatalf("Ready after the key was deleted: %v", err)
+	f.rootID, f.root, f.password, f.secret = "another-id", "old-admin", "a password briard never knew", "another-secret"
+	f.settings, f.patched = map[string]any{methods: []any{"local"}}, nil
+	admin, err := m.Ready(ctx, "kostas", provider)
+	if err != nil || admin != "old-admin" {
+		t.Fatalf("Ready after the database was replaced = %q, %v; want its own admin", admin, err)
 	}
-	if len(f.keys) != 1 || f.files[keyFile] != f.keys[0] || f.asked("POST /login") != 2 || f.asked("POST /init") != 1 {
-		t.Errorf("keys %v, kept %q, %d sign-ins, %d inits; want a new key kept from one more sign-in", f.keys, f.files[keyFile], f.asked("POST /login"), f.asked("POST /init"))
+	if fmt.Sprint(f.settings[methods]) != "[local openid]" || f.settings["authOpenIDAuthorizationURL"] != provider.Authorize || f.asked("POST /init") != 1 || f.asked("POST /login") != 0 {
+		t.Errorf("settings %v, %d inits, %d sign-ins; want the provider written again and neither", f.settings[methods], f.asked("POST /init"), f.asked("POST /login"))
 	}
+	user, pw, err := m.SignIn(ctx, "kostas", false)
+	if err != nil || user != "old-admin" || pw != "" || f.password != "a password briard never knew" {
+		t.Errorf("SignIn = %q %q, %v, password now %q; want that admin, no password shown and theirs untouched", user, pw, err, f.password)
+	}
+	if user, pw, err := m.SignIn(ctx, "kostas", true); err != nil || user != "old-admin" || pw == "" || f.password != pw || f.words != pw {
+		t.Errorf("New password = %q %q, %v; want new words set on that admin and kept", user, pw, err)
+	}
+}
 
-	f.keys, f.password = nil, "changed inside"
-	_, err := m.Ready(context.Background(), "kostas", provider)
-	if err == nil || !strings.Contains(err.Error(), "undo Audiobookshelf") || f.asked("POST /init") != 1 {
-		t.Errorf("with no key and no words that sign in: %v, %d inits; want a refusal that names the way out", err, f.asked("POST /init"))
+// Until an Audiobookshelf that took another database starts again, it checks sessions with the
+// secret it started with, and a token signed with its database's is refused. Briard says which
+// it is, and neither signs in with a password nor sets anything up.
+func TestAnAudiobookshelfThatHasNotRestartedSinceIsSaid(t *testing.T) {
+	f, m := newFake(t)
+	ctx := context.Background()
+	if _, err := m.Ready(ctx, "kostas", provider); err != nil {
+		t.Fatal(err)
 	}
+	f.live, f.rootID, f.root, f.secret = f.secret, "another-id", "old-admin", "another-secret"
+	if _, err := m.Ready(ctx, "kostas", provider); !errors.Is(err, ErrStale) {
+		t.Errorf("Ready = %v, want ErrStale", err)
+	}
+	if _, _, err := m.SignIn(ctx, "kostas", true); !errors.Is(err, ErrStale) || f.asked("POST /init") != 1 || f.asked("POST /login") != 0 {
+		t.Errorf("New password = %v after %d inits and %d sign-ins; want ErrStale and neither", err, f.asked("POST /init"), f.asked("POST /login"))
+	}
+	f.live = "" // it started again
+	if admin, err := m.Ready(ctx, "kostas", provider); err != nil || admin != "old-admin" {
+		t.Errorf("Ready once it has restarted = %q, %v", admin, err)
+	}
+}
 
-	// A container that cannot be asked is not an Audiobookshelf with no key.
-	f.shellDown = true
-	before := len(f.got)
-	if _, err := m.Ready(context.Background(), "kostas", provider); err == nil || strings.Contains(err.Error(), "undo") || !strings.Contains(err.Error(), "the container is not running") || f.asked("POST /init") != 1 || len(f.got)-before != 1 {
-		t.Errorf("with the container down: %v, asked %v; want the container's own error after the status alone, and no advice to undo", err, f.got[before:])
+// Only an answer the database's reader printed is believed. A container that cannot be asked, a
+// database it cannot read and one with no root are each an error that says so, and never a fresh
+// Audiobookshelf: no second first user is ever made.
+func TestAFailedReadIsNeverAFreshAudiobookshelf(t *testing.T) {
+	f, m := newFake(t)
+	ctx := context.Background()
+	if _, err := m.Ready(ctx, "kostas", provider); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		set  func()
+		want string
+	}{
+		"the container is down":       {func() { f.down = true }, "the container is not running"},
+		"the database cannot be read": {func() { f.down, f.unreadable = false, true }, "no such table"},
+		"no root in it":               {func() { f.unreadable, f.rootID = false, "" }, "hold no admin"},
+	} {
+		tc.set()
+		before := len(f.got)
+		if _, err := m.Ready(ctx, "kostas", provider); err == nil || !strings.Contains(err.Error(), tc.want) || f.asked("POST /init") != 1 || len(f.got)-before != 1 {
+			t.Errorf("%s: %v, asked %v; want an error naming it after the status alone", name, err, f.got[before:])
+		}
+		if _, _, err := m.SignIn(ctx, "kostas", true); err == nil || f.asked("POST /init") != 1 {
+			t.Errorf("%s: New password: %v; want an error and nothing set", name, err)
+		}
 	}
 }
 
@@ -230,16 +301,15 @@ func TestThePhonesPassword(t *testing.T) {
 		t.Errorf("after a password change inside it = %q %q, %v; want no password and no error", user, pw, err)
 	}
 	user, pw, err = m.SignIn(ctx, "kostas", true)
-	if err != nil || user != "kostas" || pw != "three kept words 2" || f.password != pw || f.files[wordsFile] != pw {
-		t.Errorf("New password = %q %q, %v; set %q, kept %q", user, pw, err, f.password, f.files[wordsFile])
+	if err != nil || user != "kostas" || pw != "three kept words 2" || f.password != pw || f.words != pw {
+		t.Errorf("New password = %q %q, %v; set %q, kept %q", user, pw, err, f.password, f.words)
 	}
 	f.limited = true
 	if _, _, err := m.SignIn(ctx, "kostas", false); !errors.Is(err, ErrLimited) {
 		t.Errorf("while Audiobookshelf limits sign-ins: %v, want ErrLimited", err)
 	}
 	// A password the household set, with no words of briard's kept: theirs, until the button.
-	f.limited = false
-	delete(f.files, wordsFile)
+	f.limited, f.words = false, ""
 	if _, pw, err := m.SignIn(ctx, "kostas", false); err != nil || pw != "" {
 		t.Errorf("with no words kept = %q, %v; want none", pw, err)
 	}
