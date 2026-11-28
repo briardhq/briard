@@ -190,10 +190,11 @@ func newRouter(current func() *routing, fallback *url.URL) *router {
 			// first, so the value is always the peer this proxy saw: the reverse proxy is the
 			// edge, and a client's own claim is never passed on. Nor in the other headers that make
 			// the same claim, which Rewrite leaves: an app that trusts this proxy believes them
-			// over X-Forwarded-For (Navidrome keys its sign-in limit on them), so a client could
-			// otherwise pick the address it is limited as.
+			// over X-Forwarded-For (Navidrome and Audiobookshelf key their sign-in limits on them), so
+			// a client could otherwise pick the address it is limited as.
 			r.Out.Header.Del("X-Real-IP")
 			r.Out.Header.Del("True-Client-IP")
+			r.Out.Header.Del("X-Client-IP")
 			if rt.name != "" && p.trust.allows(rt.name) {
 				if ip, _, err := net.SplitHostPort(r.In.RemoteAddr); err == nil {
 					r.Out.Header.Set("X-Forwarded-For", ip)
