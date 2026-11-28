@@ -358,7 +358,7 @@ func TestProxyPassesTheClientHostAndNoForwardedHeaders(t *testing.T) {
 }
 
 // A client's own claim to an address never reaches an app, in any header that makes one: an app
-// that trusts this proxy believes X-Real-IP and True-Client-IP over the address it sees.
+// that trusts this proxy believes X-Real-IP, True-Client-IP and X-Client-IP over the address it sees.
 func TestProxyDropsAClientsOwnAddressHeaders(t *testing.T) {
 	var seen http.Header
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r.Header.Clone() }))
@@ -369,7 +369,7 @@ func TestProxyDropsAClientsOwnAddressHeaders(t *testing.T) {
 	defer srv.Close()
 	req, _ := http.NewRequest("GET", srv.URL+"/", nil)
 	req.Host = "home.example.test"
-	for _, h := range []string{"X-Real-IP", "True-Client-IP", "X-Forwarded-For"} {
+	for _, h := range []string{"X-Real-IP", "True-Client-IP", "X-Client-IP", "X-Forwarded-For"} {
 		req.Header.Set(h, "203.0.113.9")
 	}
 	resp, err := http.DefaultClient.Do(req)
@@ -377,7 +377,7 @@ func TestProxyDropsAClientsOwnAddressHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	for _, h := range []string{"X-Real-IP", "True-Client-IP", "X-Forwarded-For"} {
+	for _, h := range []string{"X-Real-IP", "True-Client-IP", "X-Client-IP", "X-Forwarded-For"} {
 		if v := seen.Values(h); len(v) != 0 {
 			t.Errorf("the app was handed the client's %s %v", h, v)
 		}
