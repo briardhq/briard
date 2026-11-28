@@ -312,7 +312,12 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.refuse(w, r)
 			return
 		}
-		a.openGated(w, r, strings.TrimPrefix(r.URL.Path, "/open/"))
+		if name := strings.TrimPrefix(r.URL.Path, "/open/"); appEntries[name].oidc != nil {
+			// An app the provider signs in to (oidc.go).
+			a.openProvided(w, r, name)
+		} else {
+			a.openGated(w, r, name)
+		}
 	case r.URL.Path == "/gate/redeem" && r.Method == http.MethodPost:
 		a.gateRedeem(w, r)
 	case r.URL.Path == "/gate/check" && r.Method == http.MethodGet:
@@ -1057,7 +1062,7 @@ type appView struct {
 	// household asked for it while it had none.
 	Available, Wished bool
 	Installed         bool    // the routes table lists it
-	Gated             bool    // the reverse proxy signs the household into it: it opens from here (gate.go)
+	Opens             bool    // the household is signed into it from here, by the reverse proxy (gate.go) or by the provider (oidc.go)
 	Phone             bool    // a client on a phone signs in to it with what "On your phone" shows (phone.go)
 	Preselected       bool    // the first run's chooser ticks it: the apps most homes start with
 	HA                *haView // Home Assistant's own states, on its card alone
@@ -1207,10 +1212,13 @@ func (a *app) view(ctx context.Context, r *http.Request, self device) view {
 		if av.Name == hass.Name {
 			av.HA = ha
 		}
-		_, av.Gated = gated[av.Name]
+		_, av.Opens = gated[av.Name]
+		if appEntries[av.Name].oidc != nil {
+			_, av.Opens = routedApp(a.routesPath, av.Name)
+		}
 		// Home Assistant's once it has an owner to sign in as: it is not gated, it signs in itself.
 		phone := appEntries[av.Name].clients != nil
-		av.Phone = phone && (av.Gated || av.HA != nil && av.HA.Reachable && av.HA.Onboarded)
+		av.Phone = phone && (av.Opens || av.HA != nil && av.HA.Reachable && av.HA.Onboarded)
 		av.Preselected = av.Name == hass.Name || av.Name == files.Name
 		av.Install = a.installState(av.Name, av.Installed, av.Offer != "")
 		if av.Install != nil && av.Install.Updated {

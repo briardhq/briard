@@ -76,6 +76,9 @@ type oidcClient struct {
 	// writes and the app is told (the reverse proxy's secret for a gated app is kept the same
 	// way).
 	secret string
+	// open is where on the app's own name the dashboard sends a browser to open it: the page of
+	// the app's that goes on to authorize.
+	open string
 	// user makes the app ready to take the sign-in and names the account it signs in to, by the
 	// app's own data; nil for an app that needs neither, which is given the record's username.
 	user func(a *app, ctx context.Context, s routes.App, acct account) (string, error)
@@ -99,6 +102,11 @@ func oidcIssuer(app string) string {
 // by https, once its network resolves it and a certificate is in place -- the one a browser
 // reaches from away too -- and the alias, by http, before that.
 func (a *app) authorizeBase() string { return a.copyBase() }
+
+// oidcPodBase is where an app reaches the provider from the pod: the name podman gives every
+// container for the host's side of its network, where the reverse proxy listens and forwards the
+// provider's path to the dashboard.
+const oidcPodBase = "http://host.containers.internal"
 
 // oidcEndpoint is an app's endpoint under base.
 func oidcEndpoint(base, app, endpoint string) string { return base + oidcPath + app + "/" + endpoint }
@@ -412,4 +420,32 @@ func signRS256(key *rsa.PrivateKey, kid string, claims map[string]any) (string, 
 		return "", err
 	}
 	return unsigned + "." + enc.EncodeToString(sig), nil
+}
+
+// openProvided sends a trusted browser to an app the provider signs in to, made ready first: the
+// app's own page then goes to authorize, which finds this browser's session, and comes back
+// signed in.
+func (a *app) openProvided(w http.ResponseWriter, r *http.Request, name string) {
+	c := appEntries[name].oidc
+	s, ok := routedApp(a.routesPath, name)
+	if c == nil || !ok {
+		http.NotFound(w, r)
+		return
+	}
+	acct, err := a.account()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if c.user != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if _, err := c.user(a, ctx, s, acct); err != nil {
+			log.Printf("dashboard: make %s ready to open: %v", name, err)
+			http.Error(w, a.appTitle(name)+" cannot be opened right now: "+err.Error()+"\n", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	scheme, host := a.nameFor(r, s)
+	http.Redirect(w, r, scheme+"://"+host+c.open, http.StatusSeeOther)
 }

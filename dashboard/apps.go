@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"briard.io/agent/audiobookshelf"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/hass"
@@ -98,6 +99,17 @@ func init() {
 				{"NetNewsWire for iPhone", "https://netnewswire.com/"},
 			}, &phoneLink{"Other readers", "https://github.com/FreshRSS/FreshRSS#apis--native-apps"}, false},
 			phone: freshrssPhone,
+		},
+		audiobookshelf.Name: {
+			clients: &phoneClients{"a player", []phoneLink{
+				{"Audiobookshelf for Android", "https://play.google.com/store/apps/details?id=com.audiobookshelf.app"},
+				{"AudioBooth for iPhone", "https://apps.apple.com/app/id6753017503"},
+			}, nil, false},
+			phone: audiobookshelfPhone,
+			oidc: &oidcClient{
+				callbacks: audiobookshelf.Callbacks, secret: audiobookshelf.SecretPath,
+				open: audiobookshelf.OpenPath, user: audiobookshelfUser,
+			},
 		},
 	}
 }
@@ -261,4 +273,60 @@ func homeAssistantPhone(a *app, ctx context.Context, replace bool) (address, use
 	}
 	user, password, err = a.homeAssistantSignIn(ctx, ha, replace)
 	return a.phoneAddress(ha.app), user, password, err
+}
+
+// audiobookshelfAccounts is Audiobookshelf as the dashboard reaches it on this node.
+func (a *app) audiobookshelfAccounts(s routes.App) (audiobookshelf.Accounts, error) {
+	base, err := appBase(s)
+	if err != nil {
+		return audiobookshelf.Accounts{}, err
+	}
+	return audiobookshelf.Accounts{Base: base, In: a.inContainer(audiobookshelf.Name, audiobookshelf.Container, ""), Words: typed(3)}, nil
+}
+
+// audiobookshelfUser makes Audiobookshelf ready for a sign-in by the provider -- its first user,
+// and the provider as this node and this boot have it -- and names its admin, one check at a time.
+func audiobookshelfUser(a *app, ctx context.Context, s routes.App, acct account) (string, error) {
+	m, err := a.audiobookshelfAccounts(s)
+	if err != nil {
+		return "", err
+	}
+	secret, err := os.ReadFile(appEntries[s.Name].oidc.secret)
+	if err != nil {
+		return "", fmt.Errorf("read the provider's secret for Audiobookshelf: %w", err)
+	}
+	mu := a.appLock(s.Name)
+	mu.Lock()
+	defer mu.Unlock()
+	return m.Ready(ctx, acct.Username, audiobookshelf.Provider{
+		Issuer:    oidcIssuer(s.Name),
+		Authorize: oidcEndpoint(a.authorizeBase(), s.Name, "authorize"),
+		Token:     oidcEndpoint(oidcPodBase, s.Name, "token"),
+		Userinfo:  oidcEndpoint(oidcPodBase, s.Name, "userinfo"),
+		Keys:      oidcEndpoint(oidcPodBase, s.Name, "jwks"),
+		Client:    s.Name, Secret: strings.TrimSpace(string(secret)),
+	})
+}
+
+// audiobookshelfPhone is what a phone's app signs in to Audiobookshelf with: its admin's username
+// and Audiobookshelf's own password, three words.
+func audiobookshelfPhone(a *app, ctx context.Context, replace bool) (address, user, password string, err error) {
+	s, ok := routedApp(a.routesPath, audiobookshelf.Name)
+	if !ok {
+		return "", "", "", errNotInstalled
+	}
+	address = a.phoneAddress(s)
+	acct, err := a.account()
+	if err != nil {
+		return address, "", "", err
+	}
+	m, err := a.audiobookshelfAccounts(s)
+	if err != nil {
+		return address, "", "", err
+	}
+	mu := a.appLock(s.Name)
+	mu.Lock()
+	defer mu.Unlock()
+	user, password, err = m.SignIn(ctx, acct.Username, replace)
+	return address, user, password, err
 }
