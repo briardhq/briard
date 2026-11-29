@@ -56,14 +56,16 @@ type copyPage struct {
 
 // copyScript is the Copy buttons, in the dialog and on the copy page: the clipboard API where the
 // page is https, and the older copy command where it is not (the `.local` name, plain http), which
-// a phone's browser still offers. The button says it worked. On the copy page it also clears the
+// a phone's browser still offers. That command copies what is selected in a field, and the field
+// is made beside the button: under an open dialog the rest of the page takes no selection, and a
+// field there copies nothing. The button says it worked. On the copy page it also clears the
 // page when the token runs out (data-left, its seconds), into the page's own expired text.
 const copyScript = "document.addEventListener('click',function(e){var b=e.target.closest('[data-copy]');if(!b)return;" +
 	"var t=document.getElementById(b.dataset.copy).textContent;" +
 	"function ok(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy'},1500)}" +
 	"if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(ok);return}" +
 	"var a=document.createElement('textarea');a.value=t;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';" +
-	"document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();ok()});" +
+	"b.parentNode.appendChild(a);a.select();document.execCommand('copy');a.remove();ok()});" +
 	"var g=document.querySelector('[data-left]');if(g)setTimeout(function(){g.innerHTML=document.getElementById('gone').innerHTML},g.dataset.left*1000)"
 
 func copyJS() template.JS { return template.JS(copyScript) }
