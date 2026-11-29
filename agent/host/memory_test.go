@@ -516,3 +516,18 @@ func TestOneRemovalAtATimeAndARefusalIsSaidOnce(t *testing.T) {
 		t.Errorf("asked %v and said it was refused %d times in %q, want one of each", vm.asked, refusals, said)
 	}
 }
+
+// A removal waits longer than anything growth waits for, so the two cannot alternate inside one
+// piece of work, and a removal counts as slow only after a sample has had the chance to see it
+// gone. The VM test shortens the window, so these constants are compared here and nowhere else.
+func TestTheShrinkWindowOutlastsGrowthsWindows(t *testing.T) {
+	if memShrinkFor < 2*(memLowFor+memGrowCooldown) {
+		t.Errorf("the shrink window is %s, under twice growth's %s level window and %s cooldown", memShrinkFor, memLowFor, memGrowCooldown)
+	}
+	if memLeaveFor < resourcesEvery {
+		t.Errorf("a removal is called slow after %s, before the next sample at %s could find it gone", memLeaveFor, resourcesEvery)
+	}
+	if memShrinkForOverride != 0 || memShrinkWindow() != memShrinkFor {
+		t.Errorf("the window is %s with nothing set, want the constant %s", memShrinkWindow(), memShrinkFor)
+	}
+}

@@ -14,6 +14,11 @@
 # household would read it, in QEMU's own resident memory. That the guest could let go is the
 # other half under test: the host named the zone before it plugged the DIMM, and the guest's
 # kernel onlined all of it movable.
+#
+# The window is three minutes here (BRIARD_MEMORY_SHRINK_WINDOW) and thirty as shipped, which
+# would be three quarters of this test spent idle. What is asserted is that the agent waited the
+# window it was given, counted from its first reading with room: not sooner, and not a sample
+# later. That the shipped window outlasts growth's is a unit test's to hold.
 { pkgs, guestDisk, agent, netWrap, dressBase }:
 let
   # Typed into the guest's root shell (the debug console), one line at a time. It leaves ~150 MB
@@ -33,8 +38,6 @@ in
 pkgs.testers.runNixOSTest {
   name = "agent-memory-grow";
   skipTypeCheck = true;
-  # The removal waits out a thirty-minute window on top of the growth.
-  globalTimeout = 2 * 60 * 60;
 
   nodes.host =
     { ... }:
@@ -51,6 +54,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import re
+    from datetime import datetime
 
     host.wait_for_unit("multi-user.target")
     # The shipped NIC contract, as agent-bringup lays it down (see there for why all three).
@@ -75,6 +79,8 @@ pkgs.testers.runNixOSTest {
         "--setenv=VIP_DEV=eth2 --setenv=VIP_ADDR=192.168.1.100/24 "
         "--setenv=NET_MODE=macvtap --setenv=NET_WRAP_BIN=${netWrap}/bin/briard-net-wrap "
         "--setenv=MEMORY_MB=1024 "
+        # The removal's window, three minutes here and thirty as shipped: see the head of this file.
+        "--setenv=BRIARD_MEMORY_SHRINK_WINDOW=3m "
         "${agent}/bin/briard-agent run"
     )
     try:
@@ -134,9 +140,23 @@ pkgs.testers.runNixOSTest {
 
     # The agent's own decision, after its window: the DIMM asked for by the name that says it is
     # movable, gone, and the RAM behind it freed -- the size read off the VM.
-    host.wait_until_succeeds("journalctl -u briard-agent -o cat | grep -q 'memory: the guest gave back 512 MB and is at 1024 MB'", timeout=2700)
+    host.wait_until_succeeds("journalctl -u briard-agent -o cat | grep -q 'memory: the guest gave back 512 MB and is at 1024 MB'", timeout=600)
     print(host.succeed("journalctl -u briard-agent -o cat | grep 'memory: '"))
-    host.succeed("journalctl -u briard-agent -o cat | grep -q 'memory: asking the guest for briard-movable-dimm0 back'")
+
+    # ...and it waited the window: from the first reading with room for the DIMM to go, to the
+    # asking. A status line carries the newest reading and is written every 2 s, so the first one
+    # with room is that reading to within 2 s; the agent reads once a minute, so the asking falls
+    # on the reading that completes the window and no later than the next.
+    def stamp(line):
+        return datetime.strptime(line[:19], "%Y/%m/%d %H:%M:%S")
+    lines = host.succeed("journalctl -u briard-agent -o cat").splitlines()
+    asked = [l for l in lines if "memory: asking the guest for briard-movable-dimm0 back" in l]
+    assert len(asked) == 1 and "for 3m0s" in asked[0], f"the DIMM was not asked for once, after the 3-minute window: {asked}"
+    grown = next(i for i, l in enumerate(lines) if "memory: grew the guest to 1536 MB" in l)
+    room = next(l for l in lines[grown:] if (m := re.search(r" mem=(\d+)/", l)) and int(m.group(1)) >= (512 + 2 * 256) << 10)
+    waited = (stamp(asked[0]) - stamp(room)).total_seconds()
+    print(f"room from {room[:19]}, asked at {asked[0][:19]}: waited {waited:.0f} s")
+    assert 178 <= waited <= 250, f"the agent waited {waited:.0f} s for a 180 s window"
 
     # The guest's kernel counts it gone, the host has the memory, and the guest is still served:
     # its status lines keep coming, with the size it booted at.
