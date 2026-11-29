@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -287,6 +288,34 @@ const (
 	memLeaveFor   = time.Minute
 )
 
+// memShrinkForOverride shortens the window above, and exists only for the VM test that drives a
+// removal end to end on a real guest (nixosTest/agent-memory-grow.nix): a test that proves a
+// thirty-minute window by waiting it out spends three quarters of its run on one idle wait, and
+// becomes the longest test of its tier. With the override the VM test still runs the shipped
+// binary against a real guest and asserts the host waited the configured window from the first
+// sample with room, proving the clocks are wired to the value.
+//
+// So the VM test does not prove that the shipped value keeps a removal clear of growth, which is
+// what stops the two alternating inside one piece of work.
+// TestTheShrinkWindowOutlastsGrowthsWindows compares the constants directly.
+//
+// Never set in production: a short window hands back memory the guest is about to want again,
+// and every removal moves what the DIMM held.
+var memShrinkForOverride = func() time.Duration {
+	d, err := time.ParseDuration(os.Getenv("BRIARD_MEMORY_SHRINK_WINDOW"))
+	if err != nil || d <= 0 {
+		return 0 // absent, unparseable or nonsense: the constant stands
+	}
+	return d
+}()
+
+func memShrinkWindow() time.Duration {
+	if memShrinkForOverride > 0 {
+		return memShrinkForOverride
+	}
+	return memShrinkFor
+}
+
 // memoryShrinker holds the removal's clocks across observe cycles. Zero value ready. The clocks
 // are the agent's own: one restarted starts them again, which only waits longer.
 type memoryShrinker struct {
@@ -311,6 +340,7 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 		gone := int64(goneMB) << 10
 		return r.MemAvailableKB-gone >= memShrinkRoom*growthFloorKB(r.MemTotalKB-gone)
 	}
+	window := memShrinkWindow()
 	quiet := heldFor(&s.quietSince, now, r.MemPSISome60 <= memQuietPct)
 	if !room(platform.MemoryStepMB) && s.asked == "" {
 		s.roomSince = nil
@@ -359,7 +389,7 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 		if !t.IsZero() {
 			since[d.ID] = t
 		}
-		if ask == "" && held >= memShrinkFor && quiet >= memShrinkFor && (d.Movable || !movableAhead) {
+		if ask == "" && held >= window && quiet >= window && (d.Movable || !movableAhead) {
 			ask = d.ID
 		}
 		movableAhead = movableAhead || d.Movable
@@ -375,7 +405,7 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 	delete(s.roomSince, ask)
 	s.asked, s.askedAt = ask, now
 	logf("memory: asking the guest for %s back: available %d MB of %d for %s, pressure %.1f%%",
-		ask, r.MemAvailableKB>>10, r.MemTotalKB>>10, memShrinkFor, r.MemPSISome60)
+		ask, r.MemAvailableKB>>10, r.MemTotalKB>>10, window, r.MemPSISome60)
 }
 
 // memoryAlertFactor is how far past its boot size the guest grows before the household hears
