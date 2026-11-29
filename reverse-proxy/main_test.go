@@ -395,7 +395,7 @@ func genCert(t *testing.T, certPath, keyPath string, serial int64, mt time.Time)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(serial),
 		Subject:      pkix.Name{CommonName: "briard-test"},
-		DNSNames:     []string{"briard-test.local"},
+		DNSNames:     []string{"briard-test.local", "brave-elf.briard.casa", "*.brave-elf.briard.casa"},
 		NotBefore:    mt.Add(-time.Hour),
 		NotAfter:     mt.Add(24 * time.Hour),
 	}
@@ -524,5 +524,109 @@ func TestProxyTellsATrustingAppTheScheme(t *testing.T) {
 	ask()
 	if v := seen.Values("X-Forwarded-Proto"); len(v) != 1 || v[0] != "http" || len(seen.Values("X-Forwarded-For")) != 1 {
 		t.Errorf("a trusting app was told the scheme %v and the address %v; want http, as this request came, and one address", v, seen.Values("X-Forwarded-For"))
+	}
+}
+
+// A name the certificate covers is answered over HTTPS alone: by plain HTTP a request for it is
+// sent to the same address over HTTPS, with its path and query, whatever its method, and reaches
+// neither the dashboard nor an app. Every other name is answered where it was asked, and so is
+// the covered name over TLS, which would otherwise be sent to itself for ever.
+func TestPlainHTTPForANameTheCertificateCoversGoesToHTTPS(t *testing.T) {
+	dash := newDashboard(t)
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "app") }))
+	defer app.Close()
+	const casaName, appName = "brave-elf.briard.casa", "files.brave-elf.briard.casa"
+	s := fronted("files", "briard-files.local", app.URL)
+	s.Hosts = append(s.Hosts, appName)
+	h := newRouter(fixed(routes.Table{Apps: []routes.App{s}}), dash.url())
+	h.secure = func(host string) bool { return host == casaName || host == appName }
+	plain := httptest.NewServer(h)
+	defer plain.Close()
+	secure := httptest.NewTLSServer(h)
+	defer secure.Close()
+
+	ask := func(c *http.Client, method, base, host, path string) (int, string, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, base+path, strings.NewReader("a=b"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header.Get("Location"), string(body)
+	}
+	stay := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for _, c := range []struct{ method, host, path, want string }{
+		{"GET", casaName, "/", "https://" + casaName + "/"},
+		{"GET", casaName, "/apps/files?x=1&y=2", "https://" + casaName + "/apps/files?x=1&y=2"},
+		{"GET", "Brave-Elf.Briard.Casa:80", "/", "https://" + casaName + "/"},
+		{"GET", appName, "/files/a%20b", "https://" + appName + "/files/a%20b"},
+		{"POST", appName, "/api/login", "https://" + appName + "/api/login"},
+	} {
+		if code, loc, _ := ask(stay, c.method, plain.URL, c.host, c.path); code != http.StatusTemporaryRedirect || loc != c.want {
+			t.Errorf("%s http://%s%s = %d to %q, want 307 to %q", c.method, c.host, c.path, code, loc, c.want)
+		}
+	}
+	if dash.hits != 0 {
+		t.Errorf("the dashboard was asked %d times by plain HTTP under a name HTTPS answers for", dash.hits)
+	}
+	// A name the certificate does not cover, by plain HTTP: answered there.
+	if code, loc, body := ask(stay, "GET", plain.URL, "briard.local", "/"); code != http.StatusOK || loc != "" || body != "dashboard" {
+		t.Errorf("http://briard.local/ = %d %q to %q, want the dashboard", code, body, loc)
+	}
+	if code, _, body := ask(stay, "GET", plain.URL, "briard-files.local", "/"); code != http.StatusOK || body != "app" {
+		t.Errorf("http://briard-files.local/ = %d %q, want the app", code, body)
+	}
+	// The covered names over TLS: answered there.
+	over := secure.Client()
+	over.CheckRedirect = stay.CheckRedirect
+	if code, loc, body := ask(over, "GET", secure.URL, casaName, "/"); code != http.StatusOK || body != "dashboard" || dash.proto != "https" {
+		t.Errorf("https://%s/ = %d %q to %q (proto %q), want the dashboard, told https", casaName, code, body, loc, dash.proto)
+	}
+	if code, _, body := ask(over, "POST", secure.URL, appName, "/api/login"); code != http.StatusOK || body != "app" {
+		t.Errorf("POST https://%s/api/login = %d %q, want the app", appName, code, body)
+	}
+	// A proxy with no certificate to ask sends nobody anywhere.
+	bare := httptest.NewServer(newRouter(fixed(routes.Table{}), dash.url()))
+	defer bare.Close()
+	if code, loc, body := ask(stay, "GET", bare.URL, casaName, "/"); code != http.StatusOK || loc != "" || body != "dashboard" {
+		t.Errorf("with no certificate, http://%s/ = %d %q to %q, want the dashboard", casaName, code, body, loc)
+	}
+}
+
+// HTTPS answers for a name when the certificate on disk names it and is in its dates: the
+// household's name and one label under it (the wildcard), never a name deeper, another
+// household's, or a .local one; and no name at all with no certificate, or one that ran out.
+func TestTheCertificateCoversItsOwnNamesInItsDates(t *testing.T) {
+	dir := t.TempDir()
+	r := &certReloader{certPath: dir + "/fullchain.pem", keyPath: dir + "/key.pem"}
+	if r.covers("brave-elf.briard.casa") {
+		t.Fatal("with no certificate on disk, a name is covered")
+	}
+	genCert(t, r.certPath, r.keyPath, 1, time.Now())
+	for host, want := range map[string]bool{
+		"brave-elf.briard.casa":         true,
+		"files.brave-elf.briard.casa":   true,
+		"a.files.brave-elf.briard.casa": false,
+		"other.briard.casa":             false,
+		"files.other.briard.casa":       false,
+		"briard.local":                  false,
+		"briard-files.local":            false,
+		"192.168.1.10":                  false,
+		"":                              false,
+	} {
+		if got := r.covers(host); got != want {
+			t.Errorf("covers(%q) = %v, want %v", host, got, want)
+		}
+	}
+	// The same names on a certificate that ran out a day ago.
+	genCert(t, r.certPath, r.keyPath, 2, time.Now().Add(-48*time.Hour))
+	if r.covers("brave-elf.briard.casa") || r.covers("files.brave-elf.briard.casa") {
+		t.Error("a certificate that ran out still covers its names")
 	}
 }

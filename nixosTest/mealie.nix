@@ -12,6 +12,7 @@
 #      dashboard, a pod request without the reverse proxy secret is refused, and a trusted browser
 #      is signed in as the first account of Mealie -- an admin, keeping its username, with the
 #      record's name and placeholder email -- on the `.local` and the casa name, into one account;
+#      and by plain http the casa names, which the certificate covers, are sent to https;
 #   4. the email is the user's to change: changed inside Mealie, the next sign-in lands on the
 #      same account;
 #   5. never locked in: the same data under a plain Mealie with none of briard's settings gives
@@ -172,6 +173,13 @@ pkgs.testers.runNixOSTest {
     assert code == 303 and casa_session.startswith("briard_session="), hd
     casa_me, _, _ = sign_in(CASA, MEALIE_CASA, casa_session, https=True)
     assert casa_me["id"] == first_id and casa_me["username"] == "admin", casa_me
+    # By plain http the names its certificate covers are sent to https, where they asked for; a
+    # `.local` name is answered where it was asked.
+    for host, path in [(CASA, "/apps/mealie?x=1"), (MEALIE_CASA, "/g/home")]:
+        code, hd, _ = through_proxy(host, path)
+        assert code == 307 and header(hd, "Location") == f"https://{host}{path}", f"http://{host}{path} answered {code}: {hd}"
+    code, hd, _ = through_proxy("briard.local", "/")
+    assert code != 307 and "location: https" not in hd.lower(), f"http://briard.local/ answered {code}: {hd.splitlines()}"
 
     # (5) Never locked in: briard's Mealie stopped, the same image on the same data with nothing of
     # briard's, and Mealie's own recovery script gives the account a password.
