@@ -345,6 +345,10 @@ const (
 	// to (a thick file extended, then QEMU's block_resize): it waits for the kernel to see the new
 	// size, then resize2fs, online. The host decided and paid; the guest only fills the space.
 	verbStorageGrow = "storage.grow"
+	// memory.online names the zone the kernel onlines the next added memory in: movable, where
+	// it keeps nothing of its own, so the DIMM can be given back, or its own. The host decides,
+	// DIMM by DIMM, and says so before it plugs each one; the guest only sets the switch.
+	verbMemoryOnline = "memory.online"
 	// app.list names the apps the volume carries, which lets a converged node say what it runs:
 	// converge-at-promotion renders from the volume, so a survivor that never installed anything
 	// runs apps the host was never told about, and the host's node-local cache is written only by
@@ -544,7 +548,7 @@ var guestCapabilities = []string{
 	verbFilesTick, verbFilesTickResult,
 	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupResult, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
 	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBCheckResult, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
-	verbAppPulling, verbStorageFree, verbStorageGrow, verbDeadmanEpisode,
+	verbAppPulling, verbStorageFree, verbStorageGrow, verbMemoryOnline, verbDeadmanEpisode,
 	verbOSSystem, verbOSState, guestfirmware.VerbOSPowerOff,
 	verbReactorPause, verbReactorResume, verbReactorEvict,
 	verbCertWrite, verbCertRead,
@@ -587,6 +591,9 @@ var besideActs = map[string]bool{
 	verbDashboardHandoff: true, verbDashboardCasa: true, verbDashboardAlerts: true, verbDashboardBackup: true,
 	verbDashboardCatalog: true,
 	verbAppPulling:       true, verbCertWrite: true, verbNetMDNSName: true, verbHassNudge: true,
+	// the zone of the next DIMM: one write of a kernel switch, and the guest must be able to grow
+	// while an install pulls
+	verbMemoryOnline: true,
 }
 
 // isAct is ServeFrames' lane predicate: anything not declared to run beside acts is one.
@@ -1621,6 +1628,19 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 				return nil, err
 			}
 			return nil, growStateDisk(ctx, x, req.Size)
+		case verbMemoryOnline:
+			var req memoryOnlineRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			zone := "online_kernel"
+			if req.Movable {
+				zone = "online_movable"
+			}
+			if err := x.WriteFile(autoOnlineBlocks, []byte(zone)); err != nil {
+				return nil, fmt.Errorf("%s: %w", verbMemoryOnline, err)
+			}
+			return nil, nil
 		case verbAppInstalled:
 			var req appInstalledRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -3203,6 +3223,14 @@ type storageGrowRequest struct {
 	Size int64 `json:"size"`
 }
 
+type memoryOnlineRequest struct {
+	Movable bool `json:"movable"`
+}
+
+// autoOnlineBlocks is the kernel's switch for memory added to a running system: whether it is
+// onlined unasked, and in which zone. It applies to memory added after it is written.
+const autoOnlineBlocks = "/sys/devices/system/memory/auto_online_blocks"
+
 // stateDiskDev is the state disk as the guest finds it: by the serial the host attaches it with.
 const stateDiskDev = "/dev/disk/by-id/virtio-briard-state"
 
@@ -3299,6 +3327,15 @@ func (g *Client) StorageGrow(ctx context.Context, size int64) error {
 
 // SupportsStorageGrow reports whether the guest can fill a grown state disk.
 func (g *Client) SupportsStorageGrow() bool { return g.Supports(verbStorageGrow) }
+
+// MemoryOnline names the zone the guest's kernel onlines the next DIMM in: movable, or its own.
+func (g *Client) MemoryOnline(ctx context.Context, movable bool) error {
+	return g.c.Call(ctx, verbMemoryOnline, memoryOnlineRequest{Movable: movable}, nil)
+}
+
+// SupportsMemoryOnline reports whether the guest takes the zone of its next DIMM from the host. One
+// that does not onlines every DIMM for its kernel.
+func (g *Client) SupportsMemoryOnline() bool { return g.Supports(verbMemoryOnline) }
 
 // AppInstalled reads the manifest recorded on the replicated volume for one app, or "" when that
 // app is not installed there: a legitimate answer (the shipped zero-app node, and equally a node

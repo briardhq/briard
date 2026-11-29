@@ -79,6 +79,8 @@ type appInstaller interface {
 	// StorageGrow fills a state disk the host just grew (growStateDisk).
 	StorageGrow(ctx context.Context, size int64) error
 	SupportsStorageGrow() bool
+	// The zone of each DIMM an install grows the guest by (addGuestMemory).
+	memoryOnliner
 	// AppPulling / AppPulled bracket the pull for the dashboard's bar: the manifest's
 	// sizes on the guest's tmpfs before the first byte, gone once the image is present. An older
 	// guest shows the install with no bar.
@@ -312,7 +314,7 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	} else if kept.Member != "" {
 		// The install's memory gate, which the restore does not have.
 		if km, _, err := manifest.Parse([]byte(kept.Meta.Manifest)); err == nil {
-			if refusal := cfg.memoryFor(ctx, km, logf); refusal != "" {
+			if refusal := cfg.memoryFor(ctx, g, km, logf); refusal != "" {
 				return failed(refusal)
 			}
 		}
@@ -351,7 +353,7 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	// minutes, so before it the running guest is grown to the system's share plus every app's
 	// declared minimum, this one's included, and the install refused only when the host cannot give
 	// that much at all. A guest whose size cannot be read installs unmeasured, like the image store.
-	if refusal := cfg.memoryFor(ctx, m, logf); refusal != "" {
+	if refusal := cfg.memoryFor(ctx, g, m, logf); refusal != "" {
 		return failed(refusal)
 	}
 	// No address: this render supplies unit names and image digests, and converge re-renders with
@@ -641,14 +643,14 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 // memoryFor grows the running guest to hold m beside every installed app, and answers why not when
 // the host cannot give it that much: the install's memory gate, and installing an uninstalled app
 // again.
-func (cfg Config) memoryFor(ctx context.Context, m manifest.Manifest, logf func(string, ...any)) string {
+func (cfg Config) memoryFor(ctx context.Context, g memoryOnliner, m manifest.Manifest, logf func(string, ...any)) string {
 	need := cfg.memoryNeeded(m.Name, m.MinMemoryMB)
 	if need <= cfg.MemoryMB {
 		return ""
 	}
 	vm := platform.Adopt(cfg.guestSpec())
 	host := reportcard.MemTotalMB()
-	switch err := growGuestMemoryTo(ctx, need, host, vm.MemoryMB, vm.AddMemory); {
+	switch err := growGuestMemoryTo(ctx, need, host, vm.MemoryMB, addGuestMemory(vm, g)); {
 	case errors.Is(err, errMemoryCeiling):
 		return fmt.Sprintf("not enough memory on this machine: %s needs the VM to hold %d MB and this host can give it at most %d MB (keeping %d MB for itself)",
 			m.Name, need, guestMemoryCeilingMB(host), hostMemoryReserveMB)

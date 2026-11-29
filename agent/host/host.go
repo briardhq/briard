@@ -1422,6 +1422,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	sm := &smartAlerter{disks: reportcard.DataDisks, read: reportcard.ReadSMART}
 	// When the guest needs more memory (memory.go); its clocks span cycles, so it lives here too.
 	mg := &memoryGrower{}
+	// ...and when it has memory to give back (memory.go); the same.
+	ms := &memoryShrinker{}
 	var memSizeNext time.Time // when to next ask the VM its size, to end a memory alert (below)
 	// The last resource sample and when the next is due (resourcesEvery on a shipped node, below).
 	res := &telemetry.NodeResources{}
@@ -1591,12 +1593,22 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			resNext = time.Now().Add(resourcesEvery)
 			cfg.writeTelemetry(res, logf) // a handoff, never a write: see telemetryWriter
 		}
-		if fresh && mg.decide(time.Now(), res) {
+		grow := fresh && mg.decide(time.Now(), res)
+		if fresh && !grow {
+			// A guest that has had room to spare for long enough gives a DIMM back (memory.go).
+			cfg.beat.Beat()
+			sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			ms.shrink(sctx, time.Now(), res, platform.Adopt(cfg.guestSpec()), logf)
+			cancel()
+		}
+		if grow {
 			cfg.beat.Beat()
 			gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			vm := platform.Adopt(cfg.guestSpec())
 			hostMB := reportcard.MemTotalMB()
-			size, err := growGuestMemory(gctx, hostMB, vm.MemoryMB, vm.AddMemory)
+			onliner, _ := r.(memoryOnliner)
+			size, err := growGuestMemory(gctx, hostMB, vm.MemoryMB, addGuestMemory(vm, onliner))
+			ms.restart()
 			cancel()
 			if err == nil || errors.Is(err, errMemoryCeiling) {
 				// ...and whether that growth is worth telling the household about.
@@ -1614,9 +1626,10 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 					size, res.MemAvailableKB>>10, res.MemTotalKB>>10, res.MemPSISome60)
 			}
 		} else if now := time.Now(); res.MemTotalKB > 0 && now.After(memSizeNext) {
-			// ...and whether an earlier unusual growth is over. A relaunch returns the memory, and
-			// the VM's own size is the fact (MemoryMB resets with each launch exactly as the VM
-			// does); only the ordinary side is asserted here, because whether a large guest is
+			// ...and whether an earlier unusual growth is over. A relaunch returns the memory and so
+			// does a guest with room to spare; either way the VM's own size is the fact (MemoryMB
+			// follows the VM, and resets with each launch as it does); only the ordinary side is
+			// asserted here, because whether a large guest is
 			// "growing" or "out" is known only when it asks for more. On the clock reader's
 			// cadence: a QMP question every cycle would be a cost paid forever for a rare answer.
 			memSizeNext = now.Add(clockReadEvery)

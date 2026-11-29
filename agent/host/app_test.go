@@ -2530,3 +2530,6 @@ func TestHealthGateWithNoReconnectEndsWithItsContext(t *testing.T) {
 		t.Errorf("the gate outlived its context by %s", d)
 	}
 }
+
+func (f *fakeInstaller) MemoryOnline(context.Context, bool) error { return nil }
+func (f *fakeInstaller) SupportsMemoryOnline() bool               { return !f.oldGuest }

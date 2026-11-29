@@ -1,13 +1,19 @@
-# The host agent grows its guest's memory on its own when the guest runs short.
+# The host agent grows its guest's memory on its own when the guest runs short, and takes the
+# memory back once the guest has had room to spare.
 #
 # The real agent boots the real guest disk at 1 GB under nested QEMU, with room to grow
 # (-m 1024,slots=…,maxmem=…). The test makes the guest short the one way that cannot be argued
 # with (incompressible data in a tmpfs: neither page cache nor anything zram can shrink) and does
 # nothing else. The agent must decide on its own: MemAvailable below the floor for the level
 # window, one DIMM hot-added over QMP, and the guest kernel counting it (MemTotal, as the
-# resources verb reports it in the host's status line). Growth lasts until the next launch, which
-# boots back at 1 GB by construction: the launch reads the configured size and the minimums of
-# the installed apps, never the grown size (the unit tests hold that line).
+# resources verb reports it in the host's status line).
+#
+# Then the test frees the data and again does nothing else. The agent must decide that too: room
+# for the DIMM to go, for the whole of its window, then the DIMM asked for by name, the guest's
+# kernel letting go of it, and the RAM behind it handed back to the host, which is read where the
+# household would read it, in QEMU's own resident memory. That the guest could let go is the
+# other half under test: the host named the zone before it plugged the DIMM, and the guest's
+# kernel onlined all of it movable.
 { pkgs, guestDisk, agent, netWrap, dressBase }:
 let
   # Typed into the guest's root shell (the debug console), one line at a time. It leaves ~150 MB
@@ -16,10 +22,19 @@ let
     mkdir -p /run/hog && mount -t tmpfs -o size=2G hog /run/hog
     a=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo); head -c $((a - 150))M /dev/urandom > /run/hog/f; echo HOG=$a
   '';
+  # Typed the same way once the guest has grown. It runs the guest's memory through the DIMM, so
+  # QEMU holds the DIMM's pages for real, says how much of the guest is movable, and frees all of
+  # it, the first hog's data included.
+  churn = pkgs.writeText "churn.sh" ''
+    head -c 450M /dev/urandom > /run/hog/g; awk '/^Node/{z=$4} /present /{if (z == "Movable") print "MOVABLE_PAGES=" $2}' /proc/zoneinfo
+    rm -f /run/hog/f /run/hog/g; echo FREED
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "agent-memory-grow";
   skipTypeCheck = true;
+  # The removal waits out a thirty-minute window on top of the growth.
+  globalTimeout = 2 * 60 * 60;
 
   nodes.host =
     { ... }:
@@ -100,5 +115,36 @@ pkgs.testers.runNixOSTest {
     host.wait_until_succeeds(f"test \"$({last_mem} | cut -d/ -f2)\" -ge {(total0 + 500) << 10}", timeout=120)
     avail1, total1 = mem_mb()
     print(f"after: available {avail1} MB of {total1} MB (was {avail0} of {total0})")
+
+    # ---- ...and the memory goes back ----
+    # The whole DIMM is the guest's movable zone (512 MB of 4 KB pages), and nothing else is.
+    host.succeed("(printf '\\n'; sleep 2; cat ${churn}; sleep 60; printf '\\035') | briard-agent debug shell > /tmp/churn.out 2>&1")
+    churn_out = host.succeed("cat /tmp/churn.out")
+    m = re.search(r"MOVABLE_PAGES=(\d+)", churn_out)
+    assert m and int(m.group(1)) == 512 * 256, f"the DIMM was not onlined movable:\n{churn_out}"
+    assert "FREED" in churn_out, f"the guest's memory was not freed:\n{churn_out}"
+
+    # QEMU's resident memory, on the host: the largest process of the launch is QEMU itself.
+    qemu_rss = "for p in $(pgrep -f guest.qcow2); do awk '/^VmRSS:/{print int($2/1024)}' /proc/$p/status; done | sort -n | tail -1"
+    rss1 = int(host.succeed(qemu_rss))
+    # Room for the DIMM to go, by the agent's own reading: what is available, less the DIMM, is
+    # twice the 256 MB floor.
+    host.wait_until_succeeds(f"test \"$({last_mem} | cut -d/ -f1)\" -ge {(512 + 2 * 256) << 10}", timeout=180)
+    print(f"freed: available {mem_mb()[0]} MB of {mem_mb()[1]} MB, QEMU resident {rss1} MB")
+
+    # The agent's own decision, after its window: the DIMM asked for by the name that says it is
+    # movable, gone, and the RAM behind it freed -- the size read off the VM.
+    host.wait_until_succeeds("journalctl -u briard-agent -o cat | grep -q 'memory: the guest gave back 512 MB and is at 1024 MB'", timeout=2700)
+    print(host.succeed("journalctl -u briard-agent -o cat | grep 'memory: '"))
+    host.succeed("journalctl -u briard-agent -o cat | grep -q 'memory: asking the guest for briard-movable-dimm0 back'")
+
+    # The guest's kernel counts it gone, the host has the memory, and the guest is still served:
+    # its status lines keep coming, with the size it booted at.
+    host.wait_until_succeeds(f"test \"$({last_mem} | cut -d/ -f2)\" -le {(total0 + 20) << 10}", timeout=180)
+    rss2 = int(host.succeed(qemu_rss))
+    avail2, total2 = mem_mb()
+    print(f"back: available {avail2} MB of {total2} MB, QEMU resident {rss2} MB (was {rss1})")
+    assert rss1 - rss2 >= 300, f"QEMU's resident memory fell {rss1} -> {rss2} MB: the host did not get the DIMM's memory back"
+    assert avail2 >= 256, f"the guest was left with {avail2} MB available, under its growth floor"
   '';
 }

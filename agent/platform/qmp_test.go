@@ -328,7 +328,7 @@ func TestAddMemoryPlugsABackendThenADimm(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := (&Guest{QMPSock: path}).AddMemory(ctx); err != nil {
+	if err := (&Guest{QMPSock: path}).AddMemory(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	want := "qmp_capabilities query-memdev object-add device_add"
@@ -346,7 +346,7 @@ func TestAddMemoryRollsBackTheBackendWhenTheDimmIsRefused(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := (&Guest{QMPSock: path}).AddMemory(ctx)
+	err := (&Guest{QMPSock: path}).AddMemory(ctx, false)
 	if err == nil || !strings.Contains(err.Error(), "no slot found") {
 		t.Fatalf("err = %v, want QEMU's refusal", err)
 	}
@@ -503,5 +503,103 @@ func TestAnnounceSelfStatesItsTimings(t *testing.T) {
 	}
 	if err := (&Guest{}).AnnounceSelf(context.Background()); err == nil {
 		t.Error("a guest launched without a monitor must be an error, not a silent no-op")
+	}
+}
+
+// The replies below are QEMU 10.2's own, for a VM that booted with 1 GB and holds three DIMMs.
+const (
+	memSummary = `{"base-memory":1073741824,"plugged-memory":1610612736}`
+	memDevices = `[
+		{"type":"dimm","data":{"memdev":"/objects/briard-mem2","hotplugged":true,"addr":5368709120,"hotpluggable":true,"size":536870912,"slot":2,"node":0,"id":"briard-movable-dimm2"}},
+		{"type":"dimm","data":{"memdev":"/objects/briard-mem0","hotplugged":true,"addr":4294967296,"hotpluggable":true,"size":536870912,"slot":0,"node":0,"id":"briard-dimm0"}},
+		{"type":"dimm","data":{"memdev":"/objects/briard-mem1","hotplugged":true,"addr":4831838208,"hotpluggable":true,"size":536870912,"slot":1,"node":0,"id":"briard-movable-dimm1"}}]`
+	memOSPM = `[
+		{"device":"briard-dimm0","source":3,"status":130,"slot":"0","slot-type":"DIMM"},
+		{"device":"briard-movable-dimm1","source":1,"status":0,"slot":"1","slot-type":"DIMM"},
+		{"device":"briard-movable-dimm2","source":3,"status":132,"slot":"2","slot-type":"DIMM"},
+		{"source":3,"status":0,"slot":"3","slot-type":"DIMM"}]`
+	memBackends = `[
+		{"id":"briard-mem0","size":536870912},{"id":"pc.ram","size":1073741824},{"id":"briard-mem1","size":536870912},
+		{"id":"briard-mem2","size":536870912},{"id":"briard-mem3","size":536870912}]`
+)
+
+// The VM's own account of its memory: the DIMMs oldest first whatever order QEMU lists them in,
+// the zone each was plugged for read off its id, what the guest last said to a removal, and the
+// one backend no DIMM uses -- never the boot RAM, which is a backend too.
+func TestParseMemoryReadsZonesAnswersAndSpareBackends(t *testing.T) {
+	m, spare, err := parseMemory(json.RawMessage(memSummary), json.RawMessage(memDevices), json.RawMessage(memOSPM), json.RawMessage(memBackends))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []DIMM{
+		{ID: "briard-dimm0", MB: 512, Refused: true},
+		{ID: "briard-movable-dimm1", MB: 512, Movable: true},
+		{ID: "briard-movable-dimm2", MB: 512, Movable: true, Leaving: true},
+	}
+	if m.BaseMB != 1024 || m.MB() != 2560 || len(m.DIMMs) != len(want) {
+		t.Fatalf("memory = %+v, want 1024 MB and three DIMMs", m)
+	}
+	for i, d := range m.DIMMs {
+		if d != want[i] {
+			t.Errorf("DIMM %d = %+v, want %+v", i, d, want[i])
+		}
+	}
+	if len(spare) != 1 || spare["briard-mem3"] != 512 {
+		t.Errorf("spare = %v, want briard-mem3 alone", spare)
+	}
+	// What AddMemory names movable is what this reads back as movable.
+	for _, movable := range []bool{false, true} {
+		devs := `[{"type":"dimm","data":{"memdev":"/objects/briard-mem7","addr":1,"size":536870912,"id":"` + dimmID(7, movable) + `"}}]`
+		m, _, err := parseMemory(json.RawMessage(memSummary), json.RawMessage(devs), json.RawMessage(`[]`), json.RawMessage(`[]`))
+		if err != nil || len(m.DIMMs) != 1 || m.DIMMs[0].Movable != movable {
+			t.Errorf("a DIMM plugged movable=%v reads back as %+v, %v", movable, m.DIMMs, err)
+		}
+	}
+	if _, _, err := parseMemory(json.RawMessage(`{}`), json.RawMessage(`[]`), json.RawMessage(`[]`), json.RawMessage(`[]`)); err == nil {
+		t.Error("a reply with no boot memory must be an error")
+	}
+}
+
+// Reading the memory deletes the backend of a DIMM that has left, on the same connection, and
+// says how much the host got back; with nothing spare it deletes nothing.
+func TestMemoryFreesTheBackendOfADimmThatLeft(t *testing.T) {
+	replies := map[string][]string{
+		"query-memory-size-summary": {`{"return":` + memSummary + `}`},
+		"query-memory-devices":      {`{"return":` + memDevices + `}`},
+		"query-acpi-ospm-status":    {`{"return":` + memOSPM + `}`},
+		"query-memdev":              {`{"return":` + memBackends + `}`},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	path, got := fakeQMP(t, replies)
+	m, err := (&Guest{QMPSock: path}).Memory(ctx)
+	if err != nil || m.FreedMB != 512 {
+		t.Fatalf("Memory = %+v, %v; want 512 MB freed", m, err)
+	}
+	want := "qmp_capabilities query-memory-size-summary query-memory-devices query-acpi-ospm-status query-memdev object-del"
+	if s := strings.Join(*got, " "); s != want {
+		t.Errorf("commands = %q, want %q", s, want)
+	}
+	replies["query-memdev"] = []string{`{"return":[{"id":"briard-mem0","size":1},{"id":"briard-mem1","size":1},{"id":"briard-mem2","size":1}]}`}
+	path, got = fakeQMP(t, replies)
+	if m, err := (&Guest{QMPSock: path}).Memory(ctx); err != nil || m.FreedMB != 0 || strings.Contains(strings.Join(*got, " "), "object-del") {
+		t.Errorf("with every backend in use: %+v, %v, commands %v; want nothing deleted", m, err, *got)
+	}
+}
+
+// A removal is one command, and QEMU's refusal of it (no such DIMM) is returned.
+func TestRemoveMemoryAsksAndReturns(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	path, got := fakeQMP(t, nil)
+	if err := (&Guest{QMPSock: path}).RemoveMemory(ctx, "briard-movable-dimm1"); err != nil {
+		t.Fatal(err)
+	}
+	if s := strings.Join(*got, " "); s != "qmp_capabilities device_del" {
+		t.Errorf("commands = %q, want the handshake and device_del", s)
+	}
+	path, _ = fakeQMP(t, map[string][]string{"device_del": {`{"error":{"class":"DeviceNotFound","desc":"Device 'x' not found"}}`}})
+	if err := (&Guest{QMPSock: path}).RemoveMemory(ctx, "x"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("err = %v, want QEMU's refusal", err)
 	}
 }
