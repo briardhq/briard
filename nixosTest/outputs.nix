@@ -222,7 +222,7 @@ let
     install -Dm0755 ${../scripts/briard-net-wrap.sh} $out/bin/briard-net-wrap
   '';
   agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; };
-  agentMemoryGrow = import ./agent-memory-grow.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # the host grows a guest that runs short
+  agentMemoryGrow = import ./agent-memory-grow.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # the host grows a guest that runs short, and takes the memory back
   # The disk's sibling: an install that needs more than a fresh state disk holds grows it first,
   # and an upgrade that commits drops the image it moved off. The fixture declares sizes no 1 GiB
   # disk fits; v0's image is staged (baked: kept when superseded), v1's ships in the image as a
@@ -526,7 +526,7 @@ in
     # QEMU over the virtio-serial channel. Needs nested KVM.
     integration = {
       agent-bringup = agentBringup;
-      agent-memory-grow = agentMemoryGrow; # a guest short of memory is grown a DIMM by its host, and keeps it
+      agent-memory-grow = agentMemoryGrow; # a guest short of memory is grown a DIMM by its host, and gives it back once it has room
       agent-disk-grow = agentDiskGrow; # an install the state disk cannot hold grows it first, or is refused when the host cannot pay
       agent-readopt = agentReadopt; # an agent restart re-adopts the running guest
       agent-install-undo = agentInstallUndo; # an install killed inside its gate is undone at the next start

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -352,17 +354,22 @@ func (g *Guest) SetServiceLink(ctx context.Context, up bool) error {
 
 // AddMemory grows the running VM by one DIMM of MemoryStepMB: a RAM backend, then the DIMM that
 // plugs it in. The guest's kernel sees an ACPI memory-hotplug event and onlines the memory itself,
-// so nothing is asked of the guest OS. It is the one way the VM grows, on every accelerator: QEMU's
-// virtio-mem is built for Linux hosts only, and DIMM hotplug was measured working under both KVM
-// and WHPX.
+// in the zone its onlining switch names at that moment, which the caller sets first. It is the one
+// way the VM grows, on every accelerator: QEMU's virtio-mem is built for Linux hosts only, and DIMM
+// hotplug was measured working under both KVM and WHPX.
 //
-// The next free id is read off the backends QEMU already holds, never a counter: the agent can
-// restart while the guest keeps running, and a counter would restart at zero and collide with a
-// DIMM the previous agent added. A backend whose DIMM failed to plug is deleted before returning;
-// if even that fails it still holds its id, so the next attempt skips it rather than colliding. It
-// needs a launch with room to grow (QEMUSpec.MaxMemoryMB); on one without, QEMU refuses the DIMM
-// and this returns that refusal.
-func (g *Guest) AddMemory(ctx context.Context) error {
+// movable says which zone the caller had the guest online it in, and the DIMM's id carries it
+// (movableDIMMPrefix), so the VM itself answers which of its DIMMs the guest can give back: an
+// agent restarted while the guest keeps running has no record to answer from. The id says what
+// the DIMM was plugged as. A guest that rebooted inside the same VM onlines it afresh for its
+// kernel, and then refuses a removal, which RemoveMemory's caller reads as any other refusal.
+//
+// The next free id is read off the backends QEMU already holds, never a counter, for the same
+// reason: a counter would restart at zero and collide with a DIMM the previous agent added. A
+// backend whose DIMM failed to plug is deleted before returning; if even that fails, Memory deletes
+// it. It needs a launch with room to grow (QEMUSpec.MaxMemoryMB); on one without, QEMU refuses the
+// DIMM and this returns that refusal.
+func (g *Guest) AddMemory(ctx context.Context, movable bool) error {
 	if g == nil {
 		return fmt.Errorf("platform: no guest to add memory to")
 	}
@@ -379,7 +386,7 @@ func (g *Guest) AddMemory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	mem, dimm := fmt.Sprintf("%s%d", memBackendPrefix, n), fmt.Sprintf("briard-dimm%d", n)
+	mem, dimm := fmt.Sprintf("%s%d", memBackendPrefix, n), dimmID(n, movable)
 	if _, err := q.execute("object-add", map[string]any{
 		"qom-type": "memory-backend-ram", "id": mem, "size": int64(MemoryStepMB) << 20,
 	}); err != nil {
@@ -388,6 +395,160 @@ func (g *Guest) AddMemory(ctx context.Context) error {
 	if _, err := q.execute("device_add", map[string]any{"driver": "pc-dimm", "id": dimm, "memdev": mem}); err != nil {
 		_, _ = q.execute("object-del", map[string]any{"id": mem})
 		return fmt.Errorf("platform: add memory: %w", err)
+	}
+	return nil
+}
+
+// DIMM is one DIMM of the running VM, as QEMU holds it.
+type DIMM struct {
+	ID string
+	MB int
+	// Movable: plugged for the guest's movable zone (AddMemory), where the guest's kernel keeps
+	// nothing of its own, so the guest can give it back.
+	Movable bool
+	// Leaving: RemoveMemory asked for it and the guest is still emptying it.
+	Leaving bool
+	// Refused: RemoveMemory asked for it and the guest refused; it stays until the next launch.
+	Refused bool
+}
+
+// Memory is the running VM's memory as QEMU holds it: the memory it booted with and every DIMM
+// plugged since, oldest first.
+type Memory struct {
+	BaseMB int
+	DIMMs  []DIMM
+	// FreedMB is what this read handed back to the host: see Guest.Memory.
+	FreedMB int
+}
+
+// MB is the VM's whole size.
+func (m Memory) MB() int {
+	n := m.BaseMB
+	for _, d := range m.DIMMs {
+		n += d.MB
+	}
+	return n
+}
+
+// The guest's answers to a removal, as ACPI's _OST carries them and QEMU keeps them per slot: the
+// source of an eject request, and the two statuses that are not a refusal (done, which leaves no
+// DIMM to read it on, and still working).
+const (
+	ostEjectRequest    = 3
+	ostSuccess         = 0
+	ostEjectInProgress = 0x84
+)
+
+// Memory reads the VM's memory, and finishes what a removal started: a DIMM the guest has let go
+// of leaves its RAM backend behind, which holds the host's memory until it is deleted, and QEMU
+// allows that only once the DIMM is gone. So every backend of ours with no DIMM is deleted here,
+// by the one reader that sees both lists, and FreedMB says how much that was. It is also what
+// clears a backend AddMemory could not roll back.
+func (g *Guest) Memory(ctx context.Context) (Memory, error) {
+	if g == nil {
+		return Memory{}, fmt.Errorf("platform: no guest to size")
+	}
+	q, err := dialQMP(ctx, g.QMPSock)
+	if err != nil {
+		return Memory{}, err
+	}
+	defer q.close()
+	var raw [4]json.RawMessage
+	for i, cmd := range []string{"query-memory-size-summary", "query-memory-devices", "query-acpi-ospm-status", "query-memdev"} {
+		if raw[i], err = q.execute(cmd, nil); err != nil {
+			return Memory{}, err
+		}
+	}
+	m, spare, err := parseMemory(raw[0], raw[1], raw[2], raw[3])
+	if err != nil {
+		return Memory{}, err
+	}
+	for id, mb := range spare {
+		if _, err := q.execute("object-del", map[string]any{"id": id}); err != nil {
+			return m, fmt.Errorf("platform: free the memory behind %s: %w", id, err)
+		}
+		m.FreedMB += mb
+	}
+	return m, nil
+}
+
+// parseMemory reads the four replies Memory asks for: the boot size, the DIMMs, what the guest
+// said about each slot, and the RAM backends. spare is every backend of ours no DIMM uses, with
+// its size in MB.
+func parseMemory(summary, devices, ospm, memdevs json.RawMessage) (m Memory, spare map[string]int, err error) {
+	var s struct {
+		Base int64 `json:"base-memory"`
+	}
+	if err := json.Unmarshal(summary, &s); err != nil || s.Base == 0 {
+		return Memory{}, nil, fmt.Errorf("platform: query-memory-size-summary: %q", summary)
+	}
+	m.BaseMB = int(s.Base >> 20)
+	var devs []struct {
+		Type string `json:"type"`
+		Data struct {
+			ID     string `json:"id"`
+			Memdev string `json:"memdev"`
+			Addr   int64  `json:"addr"`
+			Size   int64  `json:"size"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(devices, &devs); err != nil {
+		return Memory{}, nil, fmt.Errorf("platform: query-memory-devices: %w", err)
+	}
+	var slots []struct {
+		Device string `json:"device"`
+		Source int    `json:"source"`
+		Status int    `json:"status"`
+	}
+	if err := json.Unmarshal(ospm, &slots); err != nil {
+		return Memory{}, nil, fmt.Errorf("platform: query-acpi-ospm-status: %w", err)
+	}
+	var backends []struct {
+		ID   string `json:"id"`
+		Size int64  `json:"size"`
+	}
+	if err := json.Unmarshal(memdevs, &backends); err != nil {
+		return Memory{}, nil, fmt.Errorf("platform: query-memdev: %w", err)
+	}
+	// Oldest first: QEMU places each DIMM at the lowest free address, so the address is the order
+	// they were plugged in for as long as the newest is the one removed.
+	sort.Slice(devs, func(i, j int) bool { return devs[i].Data.Addr < devs[j].Data.Addr })
+	used := map[string]bool{}
+	for _, d := range devs {
+		if d.Type != "dimm" {
+			continue
+		}
+		used[strings.TrimPrefix(d.Data.Memdev, "/objects/")] = true
+		dimm := DIMM{ID: d.Data.ID, MB: int(d.Data.Size >> 20), Movable: strings.HasPrefix(d.Data.ID, movableDIMMPrefix)}
+		for _, slot := range slots {
+			if slot.Device == d.Data.ID && slot.Source == ostEjectRequest {
+				dimm.Leaving = slot.Status == ostEjectInProgress
+				dimm.Refused = slot.Status != ostEjectInProgress && slot.Status != ostSuccess
+			}
+		}
+		m.DIMMs = append(m.DIMMs, dimm)
+	}
+	spare = map[string]int{}
+	for _, b := range backends {
+		if strings.HasPrefix(b.ID, memBackendPrefix) && !used[b.ID] {
+			spare[b.ID] = int(b.Size >> 20)
+		}
+	}
+	return m, spare, nil
+}
+
+// RemoveMemory asks the guest to give one DIMM back, and returns once it is asked. The guest's
+// kernel then empties the DIMM and lets go of it, or refuses, in its own time: Memory reads which
+// (DIMM.Leaving, DIMM.Refused, or the DIMM gone) and frees the RAM behind one that left.
+//
+// It is not an attempt. Once asked, the guest's kernel empties the DIMM by whatever that takes,
+// swap and then the OOM killer, so the whole safety of a removal is the caller's decision to ask.
+func (g *Guest) RemoveMemory(ctx context.Context, id string) error {
+	if g == nil {
+		return fmt.Errorf("platform: no guest to take memory from")
+	}
+	if _, err := qmpExecute(ctx, g.QMPSock, "device_del", map[string]any{"id": id}); err != nil {
+		return fmt.Errorf("platform: remove memory %s: %w", id, err)
 	}
 	return nil
 }
@@ -430,6 +591,21 @@ func (g *Guest) ResizeStateDisk(ctx context.Context, size int64) error {
 // memBackendPrefix names the RAM backends AddMemory creates, so its ids never meet QEMU's own
 // (the boot RAM is a backend too, named by the machine).
 const memBackendPrefix = "briard-mem"
+
+// dimmPrefix and movableDIMMPrefix name the DIMMs AddMemory plugs, by the zone the guest onlined
+// them in: for its kernel, or movable.
+const (
+	dimmPrefix        = "briard-dimm"
+	movableDIMMPrefix = "briard-movable-dimm"
+)
+
+// dimmID is the id of the DIMM over backend n, which says the zone it was plugged for.
+func dimmID(n int, movable bool) string {
+	if movable {
+		return fmt.Sprintf("%s%d", movableDIMMPrefix, n)
+	}
+	return fmt.Sprintf("%s%d", dimmPrefix, n)
+}
 
 // nextMemoryID reads query-memdev's reply and returns the smallest n for which
 // briard-mem<n> does not exist yet.

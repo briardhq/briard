@@ -2529,3 +2529,24 @@ func TestTheOSExecutorListsAndStatsAsTheCommandsDid(t *testing.T) {
 		t.Error("IPv4Addrs of a device that does not exist was not an error")
 	}
 }
+
+// memory.online writes the kernel's switch, one zone or the other; it is advertised, so a host
+// can tell a guest that takes the zone from one that does not; and it runs beside an act, because
+// the guest grows while an install pulls.
+func TestMemoryOnlineSetsTheZoneOfTheNextDIMM(t *testing.T) {
+	for payload, want := range map[string]string{`{"movable":true}`: "online_movable", `{"movable":false}`: "online_kernel", `{}`: "online_kernel"} {
+		x := &fakeExec{}
+		if _, err := dispatch(x)(context.Background(), verbMemoryOnline, []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if got := x.files[autoOnlineBlocks]; got != want {
+			t.Errorf("%s wrote %q, want %q", payload, got, want)
+		}
+	}
+	if _, err := dispatch(&fakeExec{writeErr: errors.New("read-only")})(context.Background(), verbMemoryOnline, []byte(`{"movable":true}`)); err == nil {
+		t.Error("a switch that could not be written is an error: the host must not plug a DIMM it believes movable")
+	}
+	if !slices.Contains(guestCapabilities, verbMemoryOnline) || isAct(verbMemoryOnline) {
+		t.Error("memory.online must be advertised and must run beside an act")
+	}
+}
