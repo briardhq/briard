@@ -99,6 +99,7 @@ func main() {
 
 	h := newRouter(tbl.current, fallback)
 	h.gate.certified = r.held
+	h.secure = r.covers
 	// Whether each app accepts X-Forwarded-For from this proxy: asked now, and again at every
 	// app start, which is when an app re-reads its proxy trust.
 	h.trust.recheck(tbl.current())
@@ -167,6 +168,9 @@ type router struct {
 	fallback *url.URL // the dashboard; nil answers 503 for a name nobody routes
 	trust    forwardTrust
 	gate     *gate // signs the user into a gated app (gate.go)
+	// secure says whether HTTPS answers for a name, which is then the one way it is reached
+	// (ServeHTTP); nil is a proxy with no certificate to ask.
+	secure func(host string) bool
 }
 
 // backendKey carries the resolved route from ServeHTTP into the proxy's Rewrite hook. One
@@ -217,6 +221,18 @@ func newRouter(current func() *routing, fallback *url.URL) *router {
 }
 
 func (p *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	// A name the certificate covers is reached over HTTPS alone: a request for it over plain
+	// HTTP is sent there before anything reads it, the dashboard's pages and every app's alike.
+	// The dashboard's session and an app's are cookies a browser keeps to HTTPS once it got them
+	// there, so the same name over plain HTTP is a browser nobody knows. Sent for now, never for
+	// good (307, which also keeps the method and the body): a household can give its name up,
+	// and a browser that remembered the move could never reach it by plain HTTP again.
+	if req.TLS == nil && p.secure != nil {
+		if host := routes.Normalise(req.Host); p.secure(host) {
+			http.Redirect(w, req, "https://"+host+req.URL.RequestURI(), http.StatusTemporaryRedirect)
+			return
+		}
+	}
 	t := p.routes()
 	// The name is asked first, and /healthz is no exception: under a name we route, every path
 	// belongs to that app, since answering /healthz ourselves would tell a client "the node is
@@ -450,6 +466,18 @@ func (r *certReloader) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, e
 func (r *certReloader) held() bool {
 	_, err := r.getCertificate(nil)
 	return err == nil
+}
+
+// covers reports whether the cert served now answers for host today: it names it and is in its
+// dates. The question a plain-HTTP request is sent to HTTPS on, so a cert for another name, or
+// one that ran out, sends nobody to a page their browser would refuse.
+func (r *certReloader) covers(host string) bool {
+	c, err := r.getCertificate(nil)
+	if err != nil || c.Leaf == nil {
+		return false
+	}
+	now := time.Now()
+	return !now.Before(c.Leaf.NotBefore) && !now.After(c.Leaf.NotAfter) && c.Leaf.VerifyHostname(host) == nil
 }
 
 // changed reports whether the cert or key file mtime differs from the cached load (or
