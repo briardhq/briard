@@ -91,4 +91,9 @@ type AppResources struct {
 	RSSKB    int64  `json:"rss_kb,omitempty"`   // the app unit's cgroup anon memory (page cache excluded)
 	FDs      int    `json:"fds,omitempty"`      // its unit MainPID's open fds: the supervisor's, not the container's
 	Restarts uint64 `json:"restarts,omitempty"` // its unit NRestarts (crash-loop)
+	// OOMKilledAt is when the kernel's out-of-memory killer last took a process of the app's
+	// unit, in unix seconds, as the newest record systemd wrote for it in the guest's journal;
+	// 0 when the journal holds none or was not read. The guest reports the time; the host
+	// decides what is recent enough to tell the household.
+	OOMKilledAt int64 `json:"oom_killed_at,omitempty"`
 }

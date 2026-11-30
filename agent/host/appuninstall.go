@@ -100,9 +100,14 @@ func (cfg Config) applyAppUninstall(ctx context.Context, g appInstaller, d api.D
 	} else if told {
 		logf("app uninstall %s: Home Assistant was told to reconsider what the node offers", name)
 	}
-	// The alert loop reads only the installed apps, so nothing else would ever close this one.
+	// The alert loops read only the installed apps, so nothing else would ever close these.
 	fireAlert(context.WithoutCancel(ctx), n, logf, notify.Alert{
 		Key: "app:" + name, Kind: notify.Resolved,
+		Title: "Briard: " + name + " was uninstalled",
+		Body:  fmt.Sprintf("%s was uninstalled from machine %s.", name, cfg.Node),
+	})
+	fireAlert(context.WithoutCancel(ctx), n, logf, notify.Alert{
+		Key: appMemoryKey(name), Kind: notify.Resolved,
 		Title: "Briard: " + name + " was uninstalled",
 		Body:  fmt.Sprintf("%s was uninstalled from machine %s.", name, cfg.Node),
 	})

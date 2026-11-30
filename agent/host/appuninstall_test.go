@@ -72,8 +72,15 @@ func TestUninstallStopsTheAppThenRemovesItAndForgetsIt(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.AppCache, "home-assistant.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the cached manifest is still there: %v", err)
 	}
-	if len(n.alerts) != 1 || n.alerts[0].Key != "app:home-assistant" || n.alerts[0].Kind != notify.Resolved {
-		t.Errorf("alerts %+v, want the app's resolved", n.alerts)
+	// Both of the app's conditions are closed: the alert loops read only installed apps.
+	keys := []string{}
+	for _, a := range n.alerts {
+		if a.Kind == notify.Resolved {
+			keys = append(keys, a.Key)
+		}
+	}
+	if want := []string{"app:home-assistant", "app-memory:home-assistant"}; len(n.alerts) != 2 || !slices.Equal(keys, want) {
+		t.Errorf("alerts %+v, want %v resolved", n.alerts, want)
 	}
 }
 

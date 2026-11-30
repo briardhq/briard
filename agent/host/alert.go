@@ -10,6 +10,7 @@ import (
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 	"briard.io/shared/notify"
+	"briard.io/shared/telemetry"
 )
 
 // redundancy is what this node's replica set currently is, in three states because "a peer is
@@ -277,6 +278,72 @@ func (a *appAlerter) observe(ctx context.Context, n notify.Notifier, node string
 					s.Name, what, node, int(appDownFor/time.Minute)),
 			})
 		}
+	}
+}
+
+// appMemoryFor is how long after the kernel's killer took a process of an app the household is
+// still told so, and how long the notice then stays before it closes. A day: an app killed once
+// an evening is one notice that stays open, not one each evening that closed in between.
+const appMemoryFor = 24 * time.Hour
+
+// appMemoryAlerter tells the household that a process of an app was killed for memory. Nothing
+// else does: the kill is the kernel's, for the app's own limit or because the guest ran out, and
+// either the unit restarts within seconds or a child dies and the app carries on, so what the
+// household sees is an app that fails now and then for no stated reason.
+//
+// The reading is the guest's (telemetry.AppResources.OOMKilledAt, the newest record systemd
+// wrote for the app's unit) and the decision is here: the condition is open while that time is
+// within appMemoryFor and closes on a record older than that. A zero is "no record, or not
+// read", and an unknown neither opens nor closes on its own word: the condition then closes
+// once the store has held it open for appMemoryFor, which is what closes one whose record the
+// journal no longer has.
+type appMemoryAlerter struct {
+	logged map[string]int64 // per app: the newest kill already in the agent's log
+}
+
+func appMemoryKey(app string) string { return "app-memory:" + app }
+
+// observe takes one resources reading, on the node that took it.
+func (a *appMemoryAlerter) observe(ctx context.Context, n notify.Notifier, node string, apps []telemetry.AppResources, now time.Time, logf func(string, ...any)) {
+	if a.logged == nil {
+		a.logged = map[string]int64{}
+	}
+	for _, p := range apps {
+		key := appMemoryKey(p.Name)
+		at := time.Unix(p.OOMKilledAt, 0)
+		if p.OOMKilledAt > 0 && now.Sub(at) < appMemoryFor {
+			// Each kill in the log, where the figures are tuned from; the store keeps one notice.
+			if a.logged[p.Name] != p.OOMKilledAt {
+				a.logged[p.Name] = p.OOMKilledAt
+				logf("memory: a process of %s was killed for memory at %s; the app held %d MB at this reading",
+					p.Name, at.Local().Format("Mon 2 Jan 15:04:05"), p.RSSKB>>10)
+			}
+			fireAlert(ctx, n, logf, notify.Alert{
+				Key:      key,
+				Kind:     notify.Open,
+				Severity: notify.Warning,
+				Title:    "Briard: " + p.Name + " ran short of memory",
+				Body: fmt.Sprintf("machine %s stopped a part of %s for lack of memory, last on %s. %s starts again by itself if it "+
+					"stopped, and what it was doing at that moment may be lost. This notice closes after a day without it happening.",
+					node, p.Name, at.Local().Format("Mon 2 Jan 15:04"), p.Name),
+			})
+			continue
+		}
+		if p.OOMKilledAt == 0 {
+			st, ok := n.(*alertStore)
+			if !ok {
+				continue // a notifier that is no store (a test's) has no record to ask
+			}
+			if last, has := st.latest(key); !has || last.Kind != notify.Open || now.Sub(last.At) < appMemoryFor {
+				continue
+			}
+		}
+		fireAlert(ctx, n, logf, notify.Alert{
+			Key:   key,
+			Kind:  notify.Resolved,
+			Title: "Briard: " + p.Name + " has had the memory it needs for a day",
+			Body:  fmt.Sprintf("nothing of %s was stopped for lack of memory on machine %s in the last day.", p.Name, node),
+		})
 	}
 }
 

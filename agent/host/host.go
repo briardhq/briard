@@ -1416,6 +1416,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	ca := &clockAlerter{read: reportcard.NTPSynced}
 	// How long each installed app has been down (alert.go); same reason.
 	sa := &appAlerter{}
+	// Whether a process of an installed app was killed for memory (alert.go); same reason.
+	am := &appMemoryAlerter{}
 	// When the host disk holding this node's disks runs short (disks.go); same reason.
 	da := &diskAlerter{read: reportcard.DiskFreeMB}
 	// The health of the disks under this node's data (disks.go); same reason.
@@ -1592,6 +1594,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			res = cfg.resources(ctx, r)
 			resNext = time.Now().Add(resourcesEvery)
 			cfg.writeTelemetry(res, logf) // a handoff, never a write: see telemetryWriter
+			// Whether a process of an app was killed for memory, from this reading: no read of its own.
+			am.observe(ctx, n, cfg.Node, res.Payloads, time.Now(), logf)
 		}
 		grow := fresh && mg.decide(time.Now(), res)
 		if fresh && !grow {
