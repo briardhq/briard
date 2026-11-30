@@ -570,7 +570,8 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 //
 //   - the guest is under its growth floor and the host cannot spare it a step, or
 //   - the host is under its own floor, nothing is on its way back from the guest
-//     (memoryShrinker.giving), and the guest holds a DIMM that an app's memory could free;
+//     (memoryShrinker.giving), and what the app holds would, given up, leave the guest room
+//     for a DIMM it holds to go: a restart that returns nothing to the host is not made;
 //
 // and only once that has held at memRelieveSamples resources readings in a row, a minute apart:
 // a host pushed under its floor trims its other programs and is often back over it within the
@@ -621,8 +622,18 @@ func (m *memoryReliever) decide(now time.Time, host hostMemory, r *telemetry.Nod
 			app, heldMB, peakMB, over = p.Name, held, peak, held-peak
 		}
 	}
-	if app == "" || (!guestOut && !removable()) {
+	if app == "" {
 		return "", 0, 0
+	}
+	// For the host's sake alone, only a restart that lets a DIMM go: what the app holds, given
+	// up, has to leave the guest the room a removal needs (memoryShrinker's own condition), and
+	// there has to be a DIMM to remove. Otherwise the memory stays in the guest and the host
+	// has gained nothing for what the household lost.
+	if !guestOut {
+		step := int64(platform.MemoryStepMB) << 10
+		if r.MemAvailableKB+int64(heldMB)<<10-step < memShrinkRoom*growthFloorKB(r.MemTotalKB-step) || !removable() {
+			return "", 0, 0
+		}
 	}
 	m.samples, m.last = 0, now
 	return app, heldMB, peakMB
