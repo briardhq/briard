@@ -26,6 +26,8 @@ pkgs.testers.runNixOSTest {
     };
 
   testScript = ''
+    import re
+
     host.wait_for_unit("multi-user.target")
     host.succeed("ls -l /dev/kvm")  # nested KVM present in L1
 
@@ -213,6 +215,13 @@ pkgs.testers.runNixOSTest {
     host.succeed("journalctl -u briard-agent | grep -q 'debug console ARMED'")
     host.succeed("journalctl -u briard-agent | grep -q 'debug console disarmed'")
     print("debug console: closed -> root shell -> closed")
+    # The size every launch boots at leaves a guest with no app its growth floor available: it
+    # was launched at that size with room to grow, and minutes later nothing had grown it.
+    argv = host.succeed("tr '\\0' ' ' < /proc/$(pgrep -f guest.qcow2 | head -1)/cmdline")
+    assert re.search(r"-m 768,slots=\d+,maxmem=\d+M", argv), f"the guest was not launched at 768 MB with room to grow: {argv}"
+    grown = host.succeed("journalctl -u briard-agent -o cat | grep 'memory: grew the guest' || true")
+    assert not grown, f"a guest with no app was grown from its boot size:\n{grown}"
+    print("the guest's memory at its boot size:", host.succeed("journalctl -u briard-agent -o cat | grep -o ' mem=[0-9]*/[0-9]*k' | tail -1").strip())
     print(host.succeed("journalctl -u briard-agent | tail -30"))
   '';
 }

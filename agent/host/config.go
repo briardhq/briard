@@ -150,9 +150,11 @@ func ConfigFromEnv() Config {
 		// (BRIARD_CPU=qemu64 at the installer, CPU= here) is for a host where the passthrough
 		// itself is the suspect -- one env line beats a release.
 		CPUModel: env("CPU", "max"),
-		// The size the guest boots at. It starts small and grows while it runs (memory.go), so
+		// The size the guest boots at, whatever is installed: enough for the guest by itself to
+		// have its growth floor available. What the installed apps are expected to hold is plugged
+		// after the boot and before they start, and the guest grows while it runs (memory.go), so
 		// this is a floor, not a guess at what the household will install.
-		MemoryMB: atoi(os.Getenv("MEMORY_MB"), 1024),
+		MemoryMB: atoi(os.Getenv("MEMORY_MB"), 768),
 		// Every core the agent may run on. A vCPU is an ordinary host thread, scheduled fairly against
 		// the agent, qemu's iothread and DRBD's kernel threads, and an idle one costs nothing; a
 		// smaller number would only cap a busy guest, which no household asked for.

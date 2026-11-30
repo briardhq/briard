@@ -955,7 +955,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 
 // guestSpec describes this node's guest VM. It is derived from cfg (and the host's RAM, for the
 // ceiling it may grow to), so any launch -- a reboot, a recovery, an image swap -- rebuilds it
-// identically. A guest that grew boots back at its boot size (memory.go).
+// identically. A guest that grew boots back at the one size every launch boots at (memory.go).
 //
 // On a wireless parent both tapped NICs carry the parent's MAC, the one an access point carries for
 // the station, and launch as ipvtap. Read off cfg.net, the live substrate, rather than off the
@@ -985,7 +985,7 @@ func (cfg Config) baseGuestSpec() platform.QEMUSpec {
 		DataDir:       cfg.QEMUDataDir,
 		Accel:         cfg.Accel,
 		CPUModel:      cfg.CPUModel,
-		MemoryMB:      cfg.bootMemoryMB(),
+		MemoryMB:      cfg.MemoryMB,
 		MaxMemoryMB:   guestMemoryCeilingMB(reportcard.MemTotalMB()),
 		Cores:         cfg.Cores,
 		DiskImage:     cfg.GuestImage,
@@ -1263,6 +1263,12 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 	// the node itself): nothing is published rather than a guess.
 	if err == nil && cfg.FlockName != "" {
 		err = client.SetMDNSName(bringup, cfg.FlockName)
+	}
+	// What the installed apps are expected to hold, plugged before the chain starts them. Only
+	// into a guest just launched: one that was running holds what it grew to or gave back since,
+	// and that is the fact.
+	if err == nil && !adopted {
+		cfg.plugAppMemory(bringup, readHostMemory(), g.MemoryMB, addGuestMemory(g, client, logf), logf)
 	}
 	if err == nil {
 		err = client.BringUp(bringup, spec)
@@ -1649,7 +1655,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			cancel()
 			if err == nil || errors.Is(err, errNoHostMemory) {
 				// ...and whether that growth is worth telling the household about.
-				fireAlert(ctx, n, logf, memoryAlert(cfg.Node, size, cfg.bootMemoryMB(), host, err != nil))
+				fireAlert(ctx, n, logf, memoryAlert(cfg.Node, size, cfg.expectedMemoryMB(), host, err != nil))
 			}
 
 			switch {
@@ -1674,7 +1680,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			size, err := platform.Adopt(cfg.guestSpec()).MemoryMB(qctx)
 			cancel()
-			if err == nil && size < int(float64(cfg.bootMemoryMB())*memoryAlertFactor) {
+			if err == nil && size < int(float64(cfg.expectedMemoryMB())*memoryAlertFactor) {
 				fireAlert(ctx, n, logf, memoryReturned(cfg.Node))
 			}
 		}

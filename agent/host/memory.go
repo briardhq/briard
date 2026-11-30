@@ -21,9 +21,11 @@ import (
 // is OOM-killed, and the common case cannot be measured before the household has installed
 // anything. What it grew by goes back to the host once it has had room to spare for long enough
 // (memoryShrinker), a DIMM at a time, so a burst costs the household's machine its memory for
-// about as long as the burst lasts. Every launch boots at its boot size (bootMemoryMB) whatever
+// about as long as the burst lasts. Every launch boots at the same size (Config.MemoryMB) whatever
 // the last one held, which returns the DIMMs a running guest could not give back and keeps a rare
-// leak from being carried into every boot after it. The cost: a guest that genuinely needs more
+// leak from being carried into every boot after it, and is grown before its apps start to what
+// they are expected to hold (plugAppMemory): as DIMMs, so a figure declared too high goes back
+// like any other memory the guest has no use for. The cost: a guest that genuinely needs more
 // grows again, a DIMM at each reading that finds it short.
 
 // The host's floor is what the guest's growth leaves the machine it runs on: a share of its RAM,
@@ -98,10 +100,10 @@ func growGuestMemory(ctx context.Context, host hostMemory, size func(context.Con
 // MemTotal not available.
 const guestSystemMB = 384
 
-// memoryNeeded is what the guest must hold for its apps from their first second -- the
-// system's share plus every installed app's declared minimum, with `except` left out and
-// extraMB added (an install replacing or adding one app). Growth covers whatever an app
-// needs beyond its minimum; this covers what it needs before growth can react.
+// memoryNeeded is what the guest is expected to hold with its apps running -- the system's share
+// plus what every installed app typically holds, with `except` left out and extraMB added (an
+// install replacing or adding one app). Growth covers whatever an app needs beyond that; this
+// covers what it needs before growth can react.
 func (cfg Config) memoryNeeded(except string, extraMB int) int {
 	n := guestSystemMB + extraMB
 	for _, s := range cfg.Apps {
@@ -112,9 +114,51 @@ func (cfg Config) memoryNeeded(except string, extraMB int) int {
 	return n
 }
 
-// bootMemoryMB is the size every launch boots at: the configured size, or more when the installed
-// apps' minimums say so.
-func (cfg Config) bootMemoryMB() int { return max(cfg.MemoryMB, cfg.memoryNeeded("", 0)) }
+// expectedMemoryMB is the size a launch leaves the guest at once its apps' memory is plugged:
+// the boot size, or more when the installed apps' figures say so. What the guest is measured
+// against when it is said to have grown unusually (memoryAlert).
+func (cfg Config) expectedMemoryMB() int { return max(cfg.MemoryMB, cfg.memoryNeeded("", 0)) }
+
+// plugAppMemory grows a guest just launched, from the size it booted at to what its installed
+// apps are expected to hold, before they start. As DIMMs and not as boot memory, because the
+// figures are forecasts: what an app does not come to use is given back after the release's
+// window like any other memory the guest has room for, and on a host that commits memory when it
+// is given, only what is used stays committed past it. A host that cannot spare all of it gives
+// what it can and the apps start regardless: a launch, unlike an install, has nobody to refuse,
+// and a guest that then runs short says so by the path growth already has.
+func (cfg Config) plugAppMemory(ctx context.Context, host hostMemory, size func(context.Context) (int, error), add func(context.Context) error, logf func(string, ...any)) {
+	need := cfg.memoryNeeded("", 0)
+	if need <= cfg.MemoryMB {
+		return
+	}
+	switch got, err := growGuestMemoryToward(ctx, need, host, size, add); {
+	case errors.Is(err, errNoHostMemory):
+		logf("memory: the guest starts its apps at %d MB of the %d MB they are expected to hold: this machine has no more to give (%d MB free of %d, its floor %d)",
+			got, need, host.AvailableMB, host.TotalMB, hostMemoryFloorMB(host.TotalMB))
+	case err != nil:
+		logf("memory: the guest starts its apps at %d MB of the %d MB they are expected to hold: %v", got, need, err)
+	default:
+		logf("memory: the guest holds %d MB for its apps before they start (%d MB expected)", got, need)
+	}
+}
+
+// growGuestMemoryToward grows the running guest one step at a time until it holds at least
+// needMB or the host has no more to give, and returns the size it reached: growGuestMemoryTo
+// without the refusal up front, for a caller that takes what there is. host is one reading, each
+// step counted against it.
+func growGuestMemoryToward(ctx context.Context, needMB int, host hostMemory, size func(context.Context) (int, error), add func(context.Context) error) (int, error) {
+	cur, err := size(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read the guest's memory size: %w", err)
+	}
+	for cur < needMB {
+		if cur, err = growGuestMemory(ctx, host, size, add); err != nil {
+			return cur, err
+		}
+		host.AvailableMB -= platform.MemoryStepMB
+	}
+	return cur, nil
+}
 
 // growGuestMemoryTo grows the running guest one step at a time until it holds at least needMB.
 // A target the host cannot give in full is refused up front (errNoHostMemory) rather than
@@ -510,9 +554,10 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 		ask, r.MemAvailableKB>>10, r.MemTotalKB>>10, window, r.MemPSISome60)
 }
 
-// memoryAlertFactor is how far past its boot size the guest grows before the household hears
+// memoryAlertFactor is how far past the size its apps are expected to hold (expectedMemoryMB)
+// the guest grows before the household hears
 // about it. Growth itself is routine and silent -- a DIMM per window is the mechanism working --
-// but two and a half times the boot size is not an app settling in: it is a leak, or an app
+// but two and a half times that size is not an app settling in: it is a leak, or an app
 // that outgrew what it declares.
 const memoryAlertFactor = 2.5
 
@@ -522,8 +567,8 @@ const memoryAlertFactor = 2.5
 // giving memory back, or a relaunch does (the observe loop asserts memoryReturned when it next
 // reads the VM's size, on the clock reader's cadence). The alert store makes one alert per
 // change: growing, then out, then back.
-func memoryAlert(node string, sizeMB, bootMB int, host hostMemory, short bool) notify.Alert {
-	threshold := int(float64(bootMB) * memoryAlertFactor)
+func memoryAlert(node string, sizeMB, expectedMB int, host hostMemory, short bool) notify.Alert {
+	threshold := int(float64(expectedMB) * memoryAlertFactor)
 	if !short && sizeMB < threshold {
 		return memoryReturned(node)
 	}
@@ -536,9 +581,9 @@ func memoryAlert(node string, sizeMB, bootMB int, host hostMemory, short bool) n
 				node, sizeMB, host.AvailableMB, host.TotalMB, hostMemoryFloorMB(host.TotalMB))}
 	}
 	return notify.Alert{Key: "memory", Kind: notify.Open, Severity: notify.Warning, Title: "Briard: memory growing unusually",
-		Body: fmt.Sprintf("the VM on machine %s has grown to %d MB, %.1f times the %d MB it started with. "+
+		Body: fmt.Sprintf("the VM on machine %s has grown to %d MB, %.1f times the %d MB its apps are expected to hold. "+
 			"An app is probably leaking, or needs more than it declares. The VM can keep growing while this machine has memory free; "+
-			"it gives the memory back once it no longer needs it, and restarting it returns it at once.", node, sizeMB, float64(sizeMB)/float64(bootMB), bootMB)}
+			"it gives the memory back once it no longer needs it, and restarting it returns it at once.", node, sizeMB, float64(sizeMB)/float64(expectedMB), expectedMB)}
 }
 
 // memoryReturned resolves the memory alert: the guest is back at a size that is not unusual.
