@@ -81,7 +81,7 @@ const (
 	wmApp           = 0x8000
 	msgIcon         = wmApp + 1 // the icon's callback
 	msgRead         = wmApp + 2 // the poll or an action has something to show
-	msgLaunch       = wmApp + 3 // a Start menu click, handed over by the instance it started
+	msgLaunch       = wmApp + 3 // a Start menu click, handed over by the instance it started; wParam 1: the install's hand-over
 
 	mbIconWarning   = 0x30
 	mbSetForeground = 0x10000
@@ -226,7 +226,11 @@ func main() {
 				var pid uint32
 				getWindowThreadPID.Call(w, uintptr(unsafe.Pointer(&pid)))
 				allowSetForeground.Call(uintptr(pid))
-				postMessage.Call(w, msgLaunch, 0, 0)
+				var first uintptr
+				if logon {
+					first = 1
+				}
+				postMessage.Call(w, msgLaunch, first, 0)
 			}
 		}
 		ended.Wait()
@@ -247,7 +251,7 @@ func main() {
 	t.add()
 	go t.poll(exe, self)
 	if open {
-		t.begin()
+		t.begin(logon)
 	}
 
 	var m msg
@@ -299,7 +303,7 @@ func wndProc(wnd windows.HWND, m uint32, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case m == msgLaunch:
-		t.begin()
+		t.begin(wp == 1)
 		return 0
 	case m == msgRead:
 		t.show()
@@ -458,8 +462,8 @@ func box(s string) {
 // begin takes a Start menu click. A second one while the first is being carried out joins it.
 // Unless the last reading opens the page or says why not at once, the window that says Briard is
 // starting comes up now, not a reading later: at the hand-over, the first reading waits on an
-// agent busy bringing its VM up.
-func (t *tray) begin() {
+// agent busy bringing its VM up. first says the launch is the install's hand-over (--logon).
+func (t *tray) begin(first bool) {
 	t.mu.Lock()
 	fresh := t.launchAt.IsZero()
 	if fresh {
@@ -468,7 +472,7 @@ func (t *tray) begin() {
 	st, _ := launch(t.last, false, 0)
 	t.mu.Unlock()
 	if fresh && st != openPage && st != failWith {
-		t.showStarting()
+		t.showStarting(first)
 	}
 	t.poke()
 }

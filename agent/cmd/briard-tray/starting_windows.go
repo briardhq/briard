@@ -50,7 +50,11 @@ var starting struct {
 
 // showStarting opens the window, unless it is open. Without Common Controls 6 (the manifest, which
 // every published build carries) there is no task dialog, and the note says it instead.
-func (t *tray) showStarting() {
+//
+// first is the install's hand-over, and the window says it is the first launch: the wait is the
+// first start's, a minute or more, and a household told so does not expect the window at every
+// logon. A Start menu click that meets Briard starting says only that.
+func (t *tray) showStarting(first bool) {
 	if taskDialogIndirect.Find() != nil {
 		t.say(startingNote)
 		return
@@ -64,7 +68,7 @@ func (t *tray) showStarting() {
 	go func() {
 		runtime.LockOSThread() // the dialog's thread is the one that made it
 		var keep []any
-		cfg := startingLayout(&keep)
+		cfg := startingLayout(&keep, first)
 		taskDialogIndirect.Call(uintptr(unsafe.Pointer(&cfg[0])), 0, 0, 0)
 		runtime.KeepAlive(keep)
 		starting.mu.Lock()
@@ -100,7 +104,7 @@ var startingCallback = syscall.NewCallback(func(wnd, m, wp, lp, data uintptr) ui
 // startingLayout is the window as a TASKDIALOGCONFIG: commctrl.h declares it packed to one byte,
 // which no Go struct can be, so it is written field by field, in its order, into a byte slice
 // (briard-setup's window is the same). keep holds what it points into.
-func startingLayout(keep *[]any) []byte {
+func startingLayout(keep *[]any, first bool) []byte {
 	var b bytes.Buffer
 	u32 := func(v uint32) { binary.Write(&b, binary.LittleEndian, v) }
 	ptr := func(v uintptr) { binary.Write(&b, binary.LittleEndian, uint64(v)) }
@@ -108,6 +112,10 @@ func startingLayout(keep *[]any) []byte {
 		p, _ := windows.UTF16FromString(s)
 		*keep = append(*keep, p)
 		return uintptr(unsafe.Pointer(&p[0]))
+	}
+	instruction := "Briard is starting"
+	if first {
+		instruction = "Preparing Briard for its first launch"
 	}
 	var inst windows.Handle
 	_ = windows.GetModuleHandleEx(0, nil, &inst)
@@ -118,7 +126,7 @@ func startingLayout(keep *[]any) []byte {
 	u32(tdcbfCloseButton)                                  // dwCommonButtons
 	ptr(str("Briard"))                                     // pszWindowTitle
 	ptr(iconID)                                            // pszMainIcon: a resource of hInstance, by its id
-	ptr(str("Briard is starting"))                         // pszMainInstruction
+	ptr(str(instruction))                                  // pszMainInstruction
 	ptr(str("It opens in your browser when it is ready.")) // pszContent
 	u32(0)                                                 // cButtons
 	ptr(0)                                                 // pButtons
