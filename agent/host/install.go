@@ -68,7 +68,7 @@ type installRoots struct {
 // node's first start reads. It enables nothing and starts nothing; that is the installer's hand-over.
 //
 // The report card is not here: the caller runs it first, so a refusal means nothing was written.
-func Install(ctx context.Context, say, logf func(string, ...any)) error {
+func Install(ctx context.Context, say, logf func(string, ...any)) (err error) {
 	r := installRoots{prefix: prefixDir, state: stateDir, run: runDir}.osRoots()
 	if err := os.MkdirAll(filepath.Join(r.prefix, "agent"), 0o755); err != nil {
 		return err
@@ -78,6 +78,14 @@ func Install(ctx context.Context, say, logf func(string, ...any)) error {
 			return err
 		}
 	}
+
+	// ---- the disks, beside the download (fillAtInstall) ----
+	fill := r.fillEarly(logf)
+	defer func() {
+		if err != nil {
+			fill.undo()
+		}
+	}()
 
 	// ---- the artifacts (cattle) ----
 	hostSrc, guestSrc := os.Getenv("BRIARD_ARTIFACTS"), os.Getenv("BRIARD_ARTIFACTS")
@@ -127,6 +135,8 @@ func Install(ctx context.Context, say, logf func(string, ...any)) error {
 		}
 		os.Remove(filepath.Join(hostSrc, qemuBundleTar))
 	}
+	fill.wait(say)
+
 	// ---- a node already running here stops first ----
 	// Only now, with everything fetched and verified: the household's apps are down for the
 	// lay-down alone, never for the download.
@@ -154,6 +164,67 @@ func Install(ctx context.Context, say, logf func(string, ...any)) error {
 	// qemu or image under a verified name, surfacing at the next boot where nobody would connect it
 	// to the install. One sync covers every file laid down; it costs seconds, once.
 	return flushInstall(ctx, say)
+}
+
+// earlyFill is a first install's making of this node's disks beside the download (fillAtInstall): the
+// agent's own fill (Config.startFill), on the disks config.env will name, started before the agent
+// exists. made is the disks it is making for the first time, the ones an install that fails
+// removes again: a household that gives up on a failed install would otherwise keep gigabytes of
+// zeros that no Installed apps entry removes. A nil earlyFill is no fill, and every method is a
+// no-op on it.
+type earlyFill struct {
+	f    *diskFill
+	made []string
+}
+
+// fillEarly starts the fill on a first install where fillAtInstall says so. First means no
+// config.env: an install over a node, whose agent may be making its own disks at this moment,
+// never starts a second writer on them. The size is the agent's: what the operator named
+// (BRIARD_DATA_SIZE, which writeConfig copies in), else its default.
+//
+// The disks are made before the lay-down restricts the tree to SYSTEM and Administrators
+// (layDownOS), in a directory Users can read, and hold nothing but zeros until then; the
+// restriction's reset reaches them, as it does every file under the prefix.
+func (r installRoots) fillEarly(logf func(string, ...any)) *earlyFill {
+	if !fillAtInstall || exists(filepath.Join(r.prefix, "config.env")) {
+		return nil
+	}
+	cfg := Config{DataDisk: r.dataDisk(), StateDisk: r.stateDisk(), DataSize: env("BRIARD_DATA_SIZE", defaultDataSize)}
+	var made []string
+	for _, p := range []string{cfg.DataDisk, cfg.StateDisk} {
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			made = append(made, p)
+		}
+	}
+	if len(made) == 0 {
+		return nil
+	}
+	return &earlyFill{f: cfg.startFill(logf), made: made}
+}
+
+// wait ends the fill. Its failure is not the install's: the agent's first start makes what is
+// missing, and says why it cannot, as it does when nothing was made here.
+func (e *earlyFill) wait(say func(string, ...any)) {
+	if e == nil {
+		return
+	}
+	<-e.f.done
+	if e.f.err != nil {
+		say("this node's disks were not made here (%v); Briard makes them at its first start", e.f.err)
+	}
+}
+
+// undo removes the disks this fill made, once it has ended. Each was absent when this install
+// looked, and only this install writes there before the agent exists: the branch that made
+// them is the proof they are its own.
+func (e *earlyFill) undo() {
+	if e == nil {
+		return
+	}
+	<-e.f.done
+	for _, p := range e.made {
+		os.Remove(p)
+	}
 }
 
 // layDown places a staged artifact set -- hostSrc the briard chain, guestSrc the vm chain (the
@@ -222,6 +293,10 @@ func (r installRoots) layDown(ctx context.Context, hostSrc, guestSrc string, say
 	}
 	return r.layDownOS(ctx, hostSrc, say)
 }
+
+// dataDisk and stateDisk are where this node's disks live (config.env's DATA_DISK and STATE_DISK).
+func (r installRoots) dataDisk() string  { return filepath.Join(r.state, "data.img") }
+func (r installRoots) stateDisk() string { return filepath.Join(r.state, "state.img") }
 
 // imagePath is where the guest image lives (config.env's GUEST_IMAGE).
 func (r installRoots) imagePath() string {
@@ -326,8 +401,7 @@ func (r installRoots) writeConfig(ctx context.Context, bundle string, say func(s
 %sGUEST_IMAGE=%s
 DATA_DISK=%s
 STATE_DISK=%s
-`, bundle, r.imagePath(),
-		filepath.Join(r.state, "data.img"), filepath.Join(r.state, "state.img"))
+`, bundle, r.imagePath(), r.dataDisk(), r.stateDisk())
 	path := filepath.Join(r.prefix, "config.env")
 	kept := keptSettings(path)
 	for _, k := range configSetKeys {
