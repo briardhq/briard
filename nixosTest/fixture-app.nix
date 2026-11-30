@@ -123,10 +123,11 @@ let
   # bytes; the schema refuses `ports` alongside host networking.
   portsJSON = ps: if ps == [ ] then "" else '',"ports":${builtins.toJSON ps}'';
   # The declared memory figures, omitted when zero so every fixture that asks for no limit keeps
-  # its exact bytes (and with them its identity).
-  minMemJSON =
-    (if minMemoryMB == 0 then "" else '',"minMemoryMB":${toString minMemoryMB}'')
-    + (if peakMemoryMB == 0 then "" else '',"peakMemoryMB":${toString peakMemoryMB}'');
+  # its exact bytes (and with them its identity). A variant may declare its own.
+  memJSON =
+    typical: peak:
+    (if typical == 0 then "" else '',"minMemoryMB":${toString typical}'')
+    + (if peak == 0 then "" else '',"peakMemoryMB":${toString peak}'');
   sizeJSON = if installedSize == 0 then "" else '',"size":${toString size},"installedSize":${toString installedSize}'';
   variantImages = lib.mapAttrs (
     label: v:
@@ -147,6 +148,7 @@ let
       inherit version;
       env = env;
       extra = extraContainers;
+      mem = memJSON minMemoryMB peakMemoryMB;
     }
   ]
   ++ lib.mapAttrsToList (label: v: {
@@ -155,6 +157,7 @@ let
     inherit (v) version;
     env = v.env or { };
     extra = v.extraContainers or extraContainers;
+    mem = memJSON (v.minMemoryMB or minMemoryMB) (v.peakMemoryMB or peakMemoryMB);
   }) variants;
   # Every archive a published version names, each once: the primary's and the further
   # containers', which versions usually share.
@@ -241,7 +244,7 @@ let
       extra="$extra",${lib.escapeShellArg ''{"name":"${k.name}","image":"${k.imageName}@''}"$d"${lib.escapeShellArg ''"${extraFields k}}''}
     '') p.extra}
     cat > $out/${p.dir}/manifest.json <<EOF
-    {"name":"${name}","version":"${p.version}","network":"${network}"${portsJSON ports},"containers":[{"name":"${container}","image":"$ref","mounts":${builtins.toJSON mounts},"primary":true,"port":${toString port},"healthPath":"${healthPath}"${envJSON p.env}}$extra]${minMemJSON}${sizeJSON}}
+    {"name":"${name}","version":"${p.version}","network":"${network}"${portsJSON ports},"containers":[{"name":"${container}","image":"$ref","mounts":${builtins.toJSON mounts},"primary":true,"port":${toString port},"healthPath":"${healthPath}"${envJSON p.env}}$extra]${p.mem}${sizeJSON}}
     EOF
     # The heredoc is indented for readability; the manifest bytes are its identity, so strip the
     # indentation rather than ship it into the content hash.
