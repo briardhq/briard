@@ -973,3 +973,23 @@ func TestTheShrinkerSaysWhetherAnythingIsOnItsWayBack(t *testing.T) {
 		t.Error("a DIMM still leaving was not counted as on its way back")
 	}
 }
+
+// A guest that stays short is refused again every minute, so one refused within the last two
+// is still out of memory and one not refused for longer is no longer asking: what keeps the
+// notice that the machine has no memory to give from closing on the guest's size alone.
+func TestARefusalIsRecentForTwoOfItsOwnIntervals(t *testing.T) {
+	t0 := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	m := &memoryGrower{}
+	if m.refusedLately(t0) {
+		t.Error("never refused, yet refused lately")
+	}
+	m.refused(t0)
+	for _, c := range []struct {
+		after time.Duration
+		want  bool
+	}{{0, true}, {memRefusedFor, true}, {2*memRefusedFor - time.Second, true}, {2 * memRefusedFor, false}, {time.Hour, false}} {
+		if got := m.refusedLately(t0.Add(c.after)); got != c.want {
+			t.Errorf("%s after a refusal: refusedLately = %t, want %t", c.after, got, c.want)
+		}
+	}
+}
