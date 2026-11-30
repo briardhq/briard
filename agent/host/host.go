@@ -1434,6 +1434,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	mg := &memoryGrower{}
 	// ...and when it has memory to give back (memory.go); the same.
 	ms := &memoryShrinker{}
+	// ...and when, with the machine out of memory, an app is restarted for it (memory.go); the same.
+	mr := &memoryReliever{}
 	var memSizeNext time.Time // when to next ask the VM its size, to end a memory alert (below)
 	// The last resource sample and when the next is due (resourcesEvery on a shipped node, below).
 	res := &telemetry.NodeResources{}
@@ -1624,7 +1626,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			mem.MemTotalKB = 0 // a guest read only once a minute is decided on once a minute
 		}
 		steps := mg.decide(time.Now(), &mem)
-		grow := steps > 0
+		grow, grew := steps > 0, false
 		onliner, _ := r.(memoryOnliner)
 		if fresh && !grow {
 			// A guest that has had room to spare for long enough gives a DIMM back (memory.go),
@@ -1670,6 +1672,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			case err != nil:
 				logf("memory: %v", err)
 			default:
+				grew = true
 				logf("memory: grew the guest to %d MB: available was %d MB of %d, pressure %.1f%%",
 					size, mem.MemAvailableKB>>10, mem.MemTotalKB>>10, mem.MemPSISome60)
 			}
@@ -1686,6 +1689,26 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			cancel()
 			if err == nil && size < int(float64(cfg.expectedMemoryMB())*memoryAlertFactor) {
 				fireAlert(ctx, n, logf, memoryReturned(cfg.Node))
+			}
+		}
+
+		// With the machine out of memory, the app furthest over its peak is restarted (memory.go,
+		// memoryReliever). On the resources reading, and not while an act is in flight: the app
+		// may be the one being installed or put back, and the next reading asks again.
+		if fresh && cfg.acts.kind() == "" {
+			rr := res
+			if grew {
+				rr = nil // the guest was just given memory: this reading is from before it
+			}
+			host := readHostMemory()
+			removable := func() bool {
+				qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				m, err := platform.Adopt(cfg.guestSpec()).Memory(qctx)
+				return err == nil && slices.ContainsFunc(m.DIMMs, func(d platform.DIMM) bool { return !d.Refused && !d.Leaving })
+			}
+			if app, held, peak := mr.decide(time.Now(), host, rr, !grow && ms.giving, removable, cfg.Apps); app != "" {
+				cfg.restartForMemory(ctx, r, am, app, held, peak, host, logf)
 			}
 		}
 
