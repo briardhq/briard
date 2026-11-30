@@ -283,6 +283,18 @@ let
       stageImages = [ undoFixture.image undoFixture.variants.bad.image ];
     };
   };
+  # An app over its peak on a machine out of memory is restarted, and one within it is not
+  # (agent-app-memory.nix): a fixture that declares its memory, so it has a peak to pass.
+  memFixture = import ./fixture-app.nix { inherit pkgs; minMemoryMB = 16; peakMemoryMB = 32; };
+  agentAppMemory = import ./agent-app-memory.nix {
+    inherit pkgs netWrap dressBase;
+    agent = agentPkg;
+    fixture = memFixture;
+    guestDisk = import ../guest-image/disk-image.nix {
+      inherit nixpkgs pkgs overlay; agentVersion = guestVersion;
+      stageImages = [ memFixture.image ];
+    };
+  };
   agentReadopt = import ./agent-readopt.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # restart transparent to guest
   agentRecover = import ./agent-recover.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # host restarts a wedged guest
   agentWatchdog = import ./agent-watchdog.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # init restarts a wedged AGENT
@@ -530,6 +542,7 @@ in
       agent-disk-grow = agentDiskGrow; # an install the state disk cannot hold grows it first, or is refused when the host cannot pay
       agent-readopt = agentReadopt; # an agent restart re-adopts the running guest
       agent-install-undo = agentInstallUndo; # an install killed inside its gate is undone at the next start
+      agent-app-memory = agentAppMemory; # with the machine out of memory the app furthest over its peak is restarted, and one within it is not
       agent-deadman = agentDeadman; # a lone node holds (never self-outages) when its agent dies
       # The mirror of agent-deadman (host silent, guest reboots itself): here the guest goes
       # silent and the host restarts its VM. Minutes long by construction: it measures the wait,
