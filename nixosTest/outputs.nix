@@ -283,16 +283,22 @@ let
       stageImages = [ undoFixture.image undoFixture.variants.bad.image ];
     };
   };
-  # An app over its peak on a machine out of memory is restarted, and one within it is not
-  # (agent-app-memory.nix): a fixture that declares its memory, so it has a peak to pass.
-  memFixture = import ./fixture-app.nix { inherit pkgs; minMemoryMB = 16; peakMemoryMB = 32; };
+  # An app's memory is plugged before it starts; one over its peak on a machine out of memory is
+  # restarted, and one within it is not
+  # (agent-app-memory.nix): a fixture whose first version declares far more memory than it holds,
+  # to be plugged at a launch and given back, and whose second has a peak small enough to pass.
+  memFixture = import ./fixture-app.nix {
+    inherit pkgs;
+    minMemoryMB = 1100;
+    variants.lean = { version = "0.0.1"; minMemoryMB = 16; peakMemoryMB = 32; };
+  };
   agentAppMemory = import ./agent-app-memory.nix {
     inherit pkgs netWrap dressBase;
     agent = agentPkg;
     fixture = memFixture;
     guestDisk = import ../guest-image/disk-image.nix {
       inherit nixpkgs pkgs overlay; agentVersion = guestVersion;
-      stageImages = [ memFixture.image ];
+      stageImages = [ memFixture.image memFixture.variants.lean.image ];
     };
   };
   agentReadopt = import ./agent-readopt.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # restart transparent to guest
