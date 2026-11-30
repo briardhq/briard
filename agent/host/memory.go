@@ -714,3 +714,11 @@ func (cfg Config) restartForMemory(ctx context.Context, r any, am *appMemoryAler
 		logf("memory: %s is not restarted now: another act is in progress on this machine", app)
 	}
 }
+
+// refusedLately reports whether the host had nothing to give the guest within the last two
+// refusals' worth of time: a guest that stays short asks again every memRefusedFor, so one that
+// has not been refused for twice that is no longer asking. While it holds, the guest is out of
+// memory whatever its size, and the notice that says so stands.
+func (m *memoryGrower) refusedLately(now time.Time) bool {
+	return !m.refusedAt.IsZero() && now.Sub(m.refusedAt) < 2*memRefusedFor
+}

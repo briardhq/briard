@@ -348,10 +348,10 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	if refusal := cfg.roomForPull(ctx, g, m, logf); refusal != "" {
 		return failed(refusal)
 	}
-	// The memory gate, beside it: an app's first start is its busiest moment and growth reacts in
-	// minutes, so before it the running guest is grown to the system's share plus every app's
-	// declared minimum, this one's included, and the install refused only when the host cannot give
-	// that much at all. A guest whose size cannot be read installs unmeasured, like the image store.
+	// The memory gate, beside it: an app's first start is its busiest moment, so before it the
+	// running guest is grown to the system's share plus what every app typically holds, this
+	// one's included, and the install refused only when the host cannot give that much at all. A
+	// guest whose size cannot be read installs unmeasured, like the image store.
 	if refusal := cfg.memoryFor(ctx, g, m, logf); refusal != "" {
 		return failed(refusal)
 	}

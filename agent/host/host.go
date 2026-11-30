@@ -1676,12 +1676,14 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				logf("memory: grew the guest to %d MB: available was %d MB of %d, pressure %.1f%%",
 					size, mem.MemAvailableKB>>10, mem.MemTotalKB>>10, mem.MemPSISome60)
 			}
-		} else if now := time.Now(); res.MemTotalKB > 0 && now.After(memSizeNext) {
+		} else if now := time.Now(); res.MemTotalKB > 0 && now.After(memSizeNext) && !mg.refusedLately(now) {
 			// ...and whether an earlier unusual growth is over. A relaunch returns the memory and so
 			// does a guest with room to spare; either way the VM's own size is the fact (MemoryMB
 			// follows the VM, and resets with each launch as it does); only the ordinary side is
 			// asserted here, because whether a large guest is
-			// "growing" or "out" is known only when it asks for more. On the clock reader's
+			// "growing" or "out" is known only when it asks for more. Not while the host has just
+			// refused it (refusedLately): a guest out of memory is not back to normal for being
+			// small. On the clock reader's
 			// cadence: a QMP question every cycle would be a cost paid forever for a rare answer.
 			memSizeNext = now.Add(clockReadEvery)
 			qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1709,6 +1711,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			}
 			if app, held, peak := mr.decide(time.Now(), host, rr, !grow && ms.giving, removable, cfg.Apps); app != "" {
 				cfg.restartForMemory(ctx, r, am, app, held, peak, host, logf)
+				// The notice at the restart, not a reading later: the same reading, asked again.
+				am.observe(ctx, n, cfg.Node, res.Payloads, time.Now(), logf)
 			}
 		}
 
