@@ -111,6 +111,11 @@ func (cfg Config) applyAppUninstall(ctx context.Context, g appInstaller, d api.D
 		Title: "Briard: " + name + " was uninstalled",
 		Body:  fmt.Sprintf("%s was uninstalled from machine %s.", name, cfg.Node),
 	})
+	fireAlert(context.WithoutCancel(ctx), n, logf, notify.Alert{
+		Key: appOverPeakKey(name), Kind: notify.Resolved,
+		Title: "Briard: " + name + " was uninstalled",
+		Body:  fmt.Sprintf("%s was uninstalled from machine %s.", name, cfg.Node),
+	})
 	detail := name + " is uninstalled"
 	switch {
 	case keeps:

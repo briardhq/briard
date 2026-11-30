@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -485,5 +486,87 @@ func TestAppMemoryAlerter(t *testing.T) {
 	}
 	if as, _ := run(t, reading{1, full}); len(as) != 1 || !strings.Contains(as[0].Body, "20 times or more") {
 		t.Errorf("alerts = %+v, want a full reading to say it may be more", as)
+	}
+}
+
+// An app over its peak is told to the household once every reading for thirty minutes was over
+// it, not before, and the notice closes at the first reading that is not. What it holds is its
+// memory and its swap together; an app with no declared memory has no peak, and one that could
+// not be read starts the count again without closing anything.
+func TestAppPeakAlerter(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	specs := []model.AppSpec{{Name: "audiobookshelf", MinMemoryMB: 128, PeakMemoryMB: 400}, {Name: "unmeasured"}}
+	type reading struct {
+		min        int // minutes after t0
+		anon, swap int // MB; anon 0 is an app that could not be read
+	}
+	run := func(t *testing.T, rs ...reading) (kinds string, logged []string) {
+		fn := &fakeNotifier{}
+		n, a := testStore(t, fn), &appPeakAlerter{}
+		logf := func(f string, args ...any) {
+			if strings.HasPrefix(f, "memory:") {
+				logged = append(logged, fmt.Sprintf(f, args...))
+			}
+		}
+		for _, r := range rs {
+			ps := []telemetry.AppResources{
+				{Name: "audiobookshelf", RSSKB: int64(r.anon) << 10, SwapKB: int64(r.swap) << 10},
+				{Name: "unmeasured", RSSKB: 4096 << 10},
+			}
+			a.observe(ctx, n, "n1", specs, ps, t0.Add(time.Duration(r.min)*time.Minute), logf)
+		}
+		var out []string
+		for _, al := range fn.alerts {
+			if al.Key != appOverPeakKey("audiobookshelf") {
+				t.Errorf("an alert for %q: only the app with a peak can pass one", al.Key)
+			}
+			out = append(out, string(al.Kind))
+		}
+		return strings.Join(out, ","), logged
+	}
+	every := func(from, to, anon, swap int) (rs []reading) {
+		for m := from; m <= to; m++ {
+			rs = append(rs, reading{m, anon, swap})
+		}
+		return rs
+	}
+	for _, c := range []struct {
+		name   string
+		rs     []reading
+		want   string
+		logged int
+	}{
+		{"within its peak says nothing", every(0, 60, 300, 50), "", 0},
+		{"exactly its peak is within it", every(0, 60, 400, 0), "", 0},
+		{"over for 29 minutes is not yet told", every(0, 29, 450, 0), "", 1},
+		{"over for 30 is", every(0, 30, 450, 0), "open", 1},
+		{"...and told once, however long it lasts", every(0, 240, 450, 0), "open", 1},
+		{"swap counts: 300 MB held and 150 parked", every(0, 30, 300, 150), "open", 1},
+		{"a reading within the peak starts the count again", append(append(every(0, 20, 450, 0), reading{21, 380, 0}), every(22, 51, 450, 0)...), "", 3},
+		{"...and thirty minutes after it the notice opens", append(append(every(0, 20, 450, 0), reading{21, 380, 0}), every(22, 52, 450, 0)...), "open", 3},
+		{"back under closes it", append(every(0, 30, 450, 0), reading{31, 390, 0}), "open,resolved", 2},
+		{"an app that could not be read starts the count again", append(append(every(0, 20, 450, 0), reading{21, 0, 0}), every(22, 51, 450, 0)...), "", 2},
+		{"...and closes nothing by itself", append(every(0, 30, 450, 0), reading{31, 0, 0}), "open", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, logged := run(t, c.rs...)
+			if got != c.want {
+				t.Errorf("alerts = %q, want %q", got, c.want)
+			}
+			if len(logged) != c.logged {
+				t.Errorf("logged %d lines, want %d: %q", len(logged), c.logged, logged)
+			}
+		})
+	}
+	// What the household reads names the app, what it holds and what was expected.
+	fn := &fakeNotifier{}
+	n, a := testStore(t, fn), &appPeakAlerter{}
+	for m := 0; m <= 30; m++ {
+		a.observe(ctx, n, "n1", specs, []telemetry.AppResources{{Name: "audiobookshelf", RSSKB: 450 << 10, SwapKB: 62 << 10}}, t0.Add(time.Duration(m)*time.Minute), func(string, ...any) {})
+	}
+	if len(fn.alerts) != 1 || fn.alerts[0].Severity != notify.Warning ||
+		!strings.Contains(fn.alerts[0].Body, "holds 512 MB now") || !strings.Contains(fn.alerts[0].Body, "more than 400 MB for 30 minutes") {
+		t.Errorf("the notice: %+v", fn.alerts)
 	}
 }

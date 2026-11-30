@@ -2475,10 +2475,10 @@ func gatherResources(ctx context.Context, x Executor, req resourcesRequest) tele
 			continue
 		}
 		sr := telemetry.AppResources{Name: s.Name}
-		// The app's memory is the unit's cgroup, not its main process (cgroupAnonKB says why):
+		// The app's memory is the unit's cgroup, not its main process (cgroupMemoryKB says why):
 		// /proc/<MainPID>/status reads ~2.5 MB for a Home Assistant -- stable, believable-looking
 		// and about a hundredfold wrong.
-		sr.RSSKB = cgroupAnonKB(ctx, x, s.Unit)
+		sr.RSSKB, sr.SwapKB = cgroupMemoryKB(ctx, x, s.Unit)
 		// MainPID=0 means the unit isn't running; skip rather than read /proc/0.
 		if out, err := x.Run(ctx, "systemctl", "show", "-p", "MainPID", "--value", s.Unit); err == nil {
 			if pid := strings.TrimSpace(string(out)); pid != "" && pid != "0" {
@@ -2697,31 +2697,39 @@ func probeHTTPOK(ctx context.Context, rawURL string) bool {
 	return strings.HasPrefix(line, "HTTP/") && strings.Contains(line, " 200 ")
 }
 
-// cgroupAnonKB is an app's resident memory, in KB: deliberately the anon bytes of the unit's
-// cgroup. The cgroup, not the main process, because a containerised app's workload is not the
-// unit's MainPID (podman's supervisor), and cgroup v2 accounts hierarchically, so the unit's own
-// file sums its container children. Anon, not memory.current, because memory.current includes the
-// page cache: an app writing a database would show steadily climbing "memory" that is really cache
-// the kernel will drop under pressure, and the trend oracle checks this series' slope, so cache
-// growth would read as a leak and fail a soak run for a healthy node.
+// cgroupMemoryKB is an app's memory, in KB: the anon bytes of the unit's cgroup, and what the
+// cgroup has in swap. The cgroup, not the main process, because a containerised app's workload
+// is not the unit's MainPID (podman's supervisor), and cgroup v2 accounts hierarchically, so the
+// unit's own files sum its container children. Anon, not memory.current, because memory.current
+// includes the page cache: an app writing a database would show steadily climbing "memory" that
+// is really cache the kernel will drop under pressure, and the trend oracle checks this series'
+// slope, so cache growth would read as a leak and fail a soak run for a healthy node. Swap
+// beside it and not summed into it, for the same series' sake: what an app holds is the two
+// together, since its pages parked in zram are still its own, and the reader that wants that
+// adds them.
 //
 // 0 on anything unreadable (no cgroup, cgroup v1, accounting off), which the host already treats
 // as "unread this cycle"; never a fallback to a different quantity, because a series that
 // silently changes meaning is worse than a gap in it.
-func cgroupAnonKB(ctx context.Context, x Executor, unit string) int64 {
+func cgroupMemoryKB(ctx context.Context, x Executor, unit string) (anonKB, swapKB int64) {
 	out, err := x.Run(ctx, "systemctl", "show", "-p", "ControlGroup", "--value", unit)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
 	cg := strings.TrimSpace(string(out))
 	if cg == "" || cg == "/" { // not running, or no cgroup of its own
-		return 0
+		return 0, 0
 	}
 	st, err := x.Run(ctx, "cat", "/sys/fs/cgroup"+cg+"/memory.stat")
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	return parseCgroupAnonKB(st)
+	if sw, err := x.ReadFile("/sys/fs/cgroup" + cg + "/memory.swap.current"); err == nil {
+		if n, err := strconv.ParseInt(strings.TrimSpace(string(sw)), 10, 64); err == nil && n > 0 {
+			swapKB = n / 1024
+		}
+	}
+	return parseCgroupAnonKB(st), swapKB
 }
 
 // parseCgroupAnonKB pulls "anon <bytes>" out of a cgroup v2 memory.stat and returns KB. 0 if the

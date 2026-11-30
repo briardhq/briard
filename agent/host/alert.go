@@ -381,6 +381,82 @@ func (a *appMemoryAlerter) observe(ctx context.Context, n notify.Notifier, node 
 	}
 }
 
+// appOverPeakFor is how long an app holds more than its peak before the household is told. The
+// peak is the app's heaviest ordinary work, and ordinary work ends: a scan, a sync, a backup.
+// What stays over it for this long is either work the entry did not foresee or a leak.
+const appOverPeakFor = 30 * time.Minute
+
+// appPeakAlerter tells the household that an app has held more memory than its entry expects
+// for appOverPeakFor. Nothing is done to the app: one over its peak in a guest with room takes
+// nothing from anyone, and what it takes when there is no room is another decision.
+//
+// What an app holds is the anon memory of its unit and what the unit has in swap, the reading the
+// guest takes for every app (telemetry.AppResources); its peak is the entry's, declared or
+// derived (model.AppSpec.PeakMemoryMB). The condition opens when every reading for appOverPeakFor
+// was over the peak and closes at the first one that is not. An app that could not be read (it
+// is not running) says nothing either way and starts the count again; one whose entry declares
+// no memory has no peak to pass.
+type appPeakAlerter struct {
+	overSince map[string]time.Time
+}
+
+func appOverPeakKey(app string) string { return "app-over-peak:" + app }
+
+// observe takes one resources reading, on the node that took it.
+func (a *appPeakAlerter) observe(ctx context.Context, n notify.Notifier, node string, specs []model.AppSpec, apps []telemetry.AppResources, now time.Time, logf func(string, ...any)) {
+	if a.overSince == nil {
+		a.overSince = map[string]time.Time{}
+	}
+	peaks := make(map[string]int, len(specs))
+	for _, s := range specs {
+		peaks[s.Name] = s.PeakMemoryMB
+	}
+	for _, p := range apps {
+		peak := peaks[p.Name]
+		if peak == 0 {
+			continue
+		}
+		since := a.overSince[p.Name]
+		if p.RSSKB == 0 {
+			delete(a.overSince, p.Name)
+			continue
+		}
+		held := int((p.RSSKB + p.SwapKB) >> 10)
+		over := heldFor(&since, now, held > peak)
+		if held <= peak {
+			if _, was := a.overSince[p.Name]; was {
+				logf("memory: %s is back within its peak of %d MB, at %d MB", p.Name, peak, held)
+			}
+			delete(a.overSince, p.Name)
+			fireAlert(ctx, n, logf, notify.Alert{
+				Key:   appOverPeakKey(p.Name),
+				Kind:  notify.Resolved,
+				Title: "Briard: " + p.Name + " is back to its usual memory",
+				Body:  fmt.Sprintf("%s on machine %s holds %d MB, within the %d MB its heaviest ordinary work is expected to take.", p.Name, node, held, peak),
+			})
+			continue
+		}
+		// Each time an app goes over, in the log, where the figures are tuned from.
+		if _, was := a.overSince[p.Name]; !was {
+			logf("memory: %s holds %d MB, over its peak of %d MB", p.Name, held, peak)
+		}
+		a.overSince[p.Name] = since
+		if over < appOverPeakFor {
+			continue
+		}
+		fireAlert(ctx, n, logf, notify.Alert{
+			Key:      appOverPeakKey(p.Name),
+			Kind:     notify.Open,
+			Severity: notify.Warning,
+			Title:    "Briard: " + p.Name + " is holding more memory than expected",
+			Body: fmt.Sprintf("%s on machine %s has held more than %d MB for %d minutes, and holds %d MB now. %d MB is what its heaviest ordinary work "+
+				"is expected to take. It keeps running, and the VM grows to make room while this machine has memory to give. If nothing unusual is "+
+				"being done in %s, it is probably leaking, and restarting it returns the memory. This notice closes when it is back under.",
+				p.Name, node, peak, int(appOverPeakFor/time.Minute), held, peak, p.Name),
+		})
+	}
+}
+
 // fireAlert is how every alert on the host side leaves: through the notifier, in production the
 // alert store in front of delivery (alertStore). The store writes the record first and only then
 // pushes, so the record never depends on delivery: the free tier delivers nothing, and its
