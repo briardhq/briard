@@ -291,25 +291,38 @@ const appMemoryFor = 24 * time.Hour
 // again is told once more and asks again of a household that dismissed the first.
 const appMemoryOften = 3
 
-// appMemoryAlerter tells the household that a process of an app was killed for memory. Nothing
-// else does: the kill is the kernel's, for the app's own limit or because the guest ran out, and
-// either the unit restarts within seconds or a child dies and the app carries on, so what the
-// household sees is an app that fails now and then for no stated reason.
+// appMemoryAlerter tells the household that an app was stopped for memory: a process of it
+// killed by the kernel, or the app restarted by the agent because the machine had run out
+// (memoryReliever). Nothing else does: the kill is the kernel's, for the app's own limit or
+// because the guest ran out, and either the unit restarts within seconds or a child dies and the
+// app carries on, so what the household sees is an app that fails now and then for no stated
+// reason.
 //
-// The reading is the guest's (telemetry.AppResources.OOMKills, the times of the newest records
-// systemd wrote for the app's unit) and the decision is here: the condition is open while one
-// of them is within appMemoryFor, says how many are, and closes on records all older than that.
-// A reading with none is "no record, or not read", and an unknown neither opens nor closes on
-// its own word: the condition then closes once the store has held it open for appMemoryFor,
-// which is what closes one whose record the journal no longer has.
+// The kills are the guest's reading (telemetry.AppResources.OOMKills, the times of the newest
+// records systemd wrote for the app's unit), the restarts the agent's own (restarted), kept in
+// memory, and the decision is here: the condition is open while one of either is within
+// appMemoryFor, says how many are, and closes on records all older than that. A reading with
+// none is "no record, or not read", and an unknown neither opens nor closes on its own word: the
+// condition then closes once the store has held it open for appMemoryFor, which is what closes
+// one whose record the journal, or an agent since restarted, no longer has.
 type appMemoryAlerter struct {
-	logged map[string]int64 // per app: the newest kill already in the agent's log
+	logged   map[string]int64   // per app: the newest kill already in the agent's log
+	restarts map[string][]int64 // per app: when the agent restarted it for memory, unix seconds
 }
 
 func appMemoryKey(app string) string { return "app-memory:" + app }
 
 func appMemoryOftenTitle(app string) string {
 	return "Briard: " + app + " keeps running short of memory"
+}
+
+// restarted records that the agent restarted app for memory at the given time; the next reading
+// counts it with the kernel's kills.
+func (a *appMemoryAlerter) restarted(app string, at time.Time) {
+	if a.restarts == nil {
+		a.restarts = map[string][]int64{}
+	}
+	a.restarts[app] = append(a.restarts[app], at.Unix())
 }
 
 // observe takes one resources reading, on the node that took it.
@@ -320,13 +333,28 @@ func (a *appMemoryAlerter) observe(ctx context.Context, n notify.Notifier, node 
 	st, _ := n.(*alertStore) // nil for a notifier that is no store (a test's): no record to ask
 	for _, p := range apps {
 		key := appMemoryKey(p.Name)
-		var newest int64
+		var newest, newestKill int64
 		recent := 0
 		for _, k := range p.OOMKills {
-			newest = max(newest, k)
+			newestKill = max(newestKill, k)
 			if now.Sub(time.Unix(k, 0)) < appMemoryFor {
 				recent++
 			}
+		}
+		newest = newestKill
+		// The agent's own restarts, those of the last day: older ones are dropped here.
+		kept := a.restarts[p.Name][:0]
+		for _, k := range a.restarts[p.Name] {
+			if now.Sub(time.Unix(k, 0)) < appMemoryFor {
+				kept = append(kept, k)
+				recent++
+				newest = max(newest, k)
+			}
+		}
+		if len(kept) > 0 {
+			a.restarts[p.Name] = kept
+		} else {
+			delete(a.restarts, p.Name)
 		}
 		if recent > 0 {
 			at := time.Unix(newest, 0).Local()
@@ -338,10 +366,11 @@ func (a *appMemoryAlerter) observe(ctx context.Context, n notify.Notifier, node 
 				times = fmt.Sprintf("%d times or more", recent)
 			}
 			// Each kill in the log, where the figures are tuned from; the store keeps one notice.
-			if a.logged[p.Name] != newest {
-				a.logged[p.Name] = newest
+			// A restart of the agent's own is logged where it is made.
+			if newestKill != 0 && a.logged[p.Name] != newestKill {
+				a.logged[p.Name] = newestKill
 				logf("memory: a process of %s was killed for memory at %s (%s in the last day); the app held %d MB at this reading",
-					p.Name, at.Format("Mon 2 Jan 15:04:05"), times, p.RSSKB>>10)
+					p.Name, time.Unix(newestKill, 0).Local().Format("Mon 2 Jan 15:04:05"), times, p.RSSKB>>10)
 			}
 			title := "Briard: " + p.Name + " ran short of memory"
 			if recent >= appMemoryOften {
@@ -353,14 +382,21 @@ func (a *appMemoryAlerter) observe(ctx context.Context, n notify.Notifier, node 
 					title = last.Title
 				}
 			}
+			body := fmt.Sprintf("machine %s stopped a part of %s for lack of memory %s in the last day, last on %s. %s starts again by "+
+				"itself if it stopped, and what it was doing at that moment may be lost. This notice closes after a day without it happening.",
+				node, p.Name, times, at.Format("Mon 2 Jan 15:04"), p.Name)
+			if newest != newestKill {
+				body = fmt.Sprintf("machine %s stopped %s or a part of it for lack of memory %s in the last day, last on %s. That time the machine had "+
+					"run out of memory and %s was holding more than it is expected to, so Briard restarted it to get the memory back. What it was "+
+					"doing at that moment may be lost. This notice closes after a day without it happening.",
+					node, p.Name, times, at.Format("Mon 2 Jan 15:04"), p.Name)
+			}
 			fireAlert(ctx, n, logf, notify.Alert{
 				Key:      key,
 				Kind:     notify.Open,
 				Severity: notify.Warning,
 				Title:    title,
-				Body: fmt.Sprintf("machine %s stopped a part of %s for lack of memory %s in the last day, last on %s. %s starts again by "+
-					"itself if it stopped, and what it was doing at that moment may be lost. This notice closes after a day without it happening.",
-					node, p.Name, times, at.Format("Mon 2 Jan 15:04"), p.Name),
+				Body:     body,
 			})
 			continue
 		}

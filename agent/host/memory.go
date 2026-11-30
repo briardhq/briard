@@ -10,6 +10,7 @@ import (
 
 	"briard.io/agent/platform"
 	"briard.io/agent/reportcard"
+	"briard.io/shared/model"
 	"briard.io/shared/notify"
 	"briard.io/shared/telemetry"
 )
@@ -443,6 +444,10 @@ type memoryShrinker struct {
 	asked      string    // the DIMM last asked for, until the VM says what became of it
 	askedAt    time.Time // ...and when
 	swapKept   bool      // the last ask stopped at a zram device the guest would not drop: said once
+	// giving is what the last sample left on its way back to the host, or could not rule out: a
+	// DIMM asked for or still leaving, or a VM that could not be read. False only when the sample
+	// positively found nothing to give (memoryReliever asks).
+	giving bool
 }
 
 // restart clears the room clocks: the guest was just grown, so no DIMM has room to go.
@@ -455,6 +460,7 @@ func (s *memoryShrinker) restart() { s.roomSince = nil }
 // memory the guest is not using is then what the host is missing. The VM is read only when the sample has
 // room for a step to go or a removal is unsettled, so a guest with nothing to spare costs nothing.
 func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry.NodeResources, vm memoryVM, sw memoryOnliner, window time.Duration, logf func(string, ...any)) {
+	s.giving = false
 	if r == nil || r.MemTotalKB == 0 {
 		s.roomSince, s.quietSince = nil, time.Time{}
 		return
@@ -469,6 +475,7 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 		s.roomSince = nil
 		return
 	}
+	s.giving = true
 	m, err := vm.Memory(ctx)
 	if err != nil {
 		s.roomSince = nil
@@ -522,6 +529,7 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 	}
 	s.roomSince = since
 	if ask == "" {
+		s.giving = false
 		return
 	}
 	// A release that breaks a pair of DIMMs takes the pair's zram device first (swapDevicesFor).
@@ -552,6 +560,72 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 	s.asked, s.askedAt = ask, now
 	logf("memory: asking the guest for %s back: available %d MB of %d for %s, pressure %.1f%%",
 		ask, r.MemAvailableKB>>10, r.MemTotalKB>>10, window, r.MemPSISome60)
+}
+
+// When an app is restarted for memory. The kernel's killer knows only sizes and takes the
+// largest process; what an app is expected to hold is the catalog's to say (its peak), so the
+// agent can do better than the kernel while there is still time: restart the app that is furthest
+// over what it is expected to hold, and leave alone every app that is within it, whatever its
+// size. Only when the machine has run out:
+//
+//   - the guest is under its growth floor and the host cannot spare it a step, or
+//   - the host is under its own floor, nothing is on its way back from the guest
+//     (memoryShrinker.giving), and the guest holds a DIMM that an app's memory could free;
+//
+// and only once that has held at memRelieveSamples resources readings in a row, a minute apart:
+// a host pushed under its floor trims its other programs and is often back over it within the
+// minute, and a restart costs the household whatever the app was doing. Then one app, and
+// nothing more for memRelieveEvery, which is the time the freed memory takes to show: the app
+// starting again, the guest's next reading, a DIMM going back.
+//
+// Furthest over in MB, not as a ratio: the memory is what is missing. With no app over its peak
+// nobody is chosen; the household hears that the machine has no memory to give (memoryAlert),
+// and the kernel's killer is what is left. Every reading has to have been taken: an unread host
+// or guest restarts nothing.
+const (
+	memRelieveSamples = 2
+	memRelieveEvery   = 5 * time.Minute
+)
+
+// memoryReliever holds that decision's count and pace across resources readings. Zero value ready.
+type memoryReliever struct {
+	samples int       // readings in a row at which the machine had run out
+	last    time.Time // when an app was last restarted
+}
+
+// decide takes one resources reading and names the app to restart now, with what it holds and
+// its peak, or "". giving is the shrinker's word on this reading; removable is asked, at most
+// once and only when the answer decides, whether the guest holds a DIMM it could give back.
+func (m *memoryReliever) decide(now time.Time, host hostMemory, r *telemetry.NodeResources, giving bool, removable func() bool, specs []model.AppSpec) (app string, heldMB, peakMB int) {
+	if host.TotalMB <= 0 || host.AvailableMB <= 0 || r == nil || r.MemTotalKB == 0 {
+		m.samples = 0
+		return "", 0, 0
+	}
+	guestOut := r.MemAvailableKB < growthFloorKB(r.MemTotalKB) && !host.spares(platform.MemoryStepMB)
+	hostOut := host.short() && !giving
+	if !guestOut && !hostOut {
+		m.samples = 0
+		return "", 0, 0
+	}
+	if m.samples++; m.samples < memRelieveSamples || (!m.last.IsZero() && now.Sub(m.last) < memRelieveEvery) {
+		return "", 0, 0
+	}
+	peaks := make(map[string]int, len(specs))
+	for _, s := range specs {
+		peaks[s.Name] = s.PeakMemoryMB
+	}
+	over := 0
+	for _, p := range r.Payloads {
+		peak, held := peaks[p.Name], int((p.RSSKB+p.SwapKB)>>10)
+		if peak > 0 && p.RSSKB > 0 && held-peak > over {
+			app, heldMB, peakMB, over = p.Name, held, peak, held-peak
+		}
+	}
+	if app == "" || (!guestOut && !removable()) {
+		return "", 0, 0
+	}
+	m.samples, m.last = 0, now
+	return app, heldMB, peakMB
 }
 
 // memoryAlertFactor is how far past the size its apps are expected to hold (expectedMemoryMB)
@@ -597,4 +671,46 @@ func memoryReturned(node string) notify.Alert {
 type memoryReader interface {
 	MemoryRead(ctx context.Context) (totalKB, availableKB int64, err error)
 	SupportsMemoryRead() bool
+}
+
+// appRestarter is the guest as restarting an app needs it (guestagent.Client).
+type appRestarter interface {
+	AppStop(ctx context.Context, unit string) error
+	AppStart(ctx context.Context, unit string) error
+}
+
+// restartForMemory restarts app, which memoryReliever chose, and has the household told: the
+// app's serving unit stopped and started, off the loop as an act of the agent's own, since a
+// stop takes as long as the app takes to put down what it holds. The restart is counted with the
+// kernel's kills for the app (appMemoryAlerter), so one that keeps happening is said to.
+func (cfg Config) restartForMemory(ctx context.Context, r any, am *appMemoryAlerter, app string, heldMB, peakMB int, host hostMemory, logf func(string, ...any)) {
+	g, ok := r.(appRestarter)
+	unit := ""
+	for _, s := range cfg.Apps {
+		if s.Name == app {
+			unit = s.Unit
+		}
+	}
+	if !ok || unit == "" {
+		logf("memory: %s holds %d MB, %d over its peak, with this machine out of memory, and cannot be restarted from here", app, heldMB, heldMB-peakMB)
+		return
+	}
+	logf("memory: restarting %s: this machine is out of memory (%d MB free of %d, its floor %d) and %s holds %d MB, %d over its peak of %d",
+		app, host.AvailableMB, host.TotalMB, hostMemoryFloorMB(host.TotalMB), app, heldMB, heldMB-peakMB, peakMB)
+	if cfg.acts.runInternal("app-restart", func() {
+		actx, cancel := cfg.beat.budget(context.WithoutCancel(ctx), 3*time.Minute)
+		defer cancel()
+		if err := g.AppStop(actx, unit); err != nil {
+			logf("memory: stop %s: %v (starting it regardless)", app, err)
+		}
+		if err := g.AppStart(actx, unit); err != nil {
+			logf("memory: start %s after its restart for memory: %v", app, err)
+			return
+		}
+		logf("memory: restarted %s", app)
+	}) {
+		am.restarted(app, time.Now())
+	} else {
+		logf("memory: %s is not restarted now: another act is in progress on this machine", app)
+	}
 }

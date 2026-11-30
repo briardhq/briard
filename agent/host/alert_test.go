@@ -570,3 +570,55 @@ func TestAppPeakAlerter(t *testing.T) {
 		t.Errorf("the notice: %+v", fn.alerts)
 	}
 }
+
+// A restart the agent made for memory counts with the kernel's kills in the app's one notice,
+// which then says what Briard did; a third in a day says it keeps happening; and a restart a
+// day old is forgotten.
+func TestAppMemoryAlerterCountsTheAgentsOwnRestarts(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	at := func(h float64) time.Time { return t0.Add(time.Duration(h * float64(time.Hour))) }
+	fn := &fakeNotifier{}
+	n, a := testStore(t, fn), &appMemoryAlerter{}
+	logged := 0
+	logf := func(f string, _ ...any) {
+		if strings.HasPrefix(f, "memory:") {
+			logged++
+		}
+	}
+	read := func(h float64, kills ...float64) {
+		p := telemetry.AppResources{Name: "audiobookshelf", RSSKB: 300 << 10}
+		for _, k := range kills {
+			p.OOMKills = append(p.OOMKills, at(k).Unix())
+		}
+		a.observe(ctx, n, "n1", []telemetry.AppResources{p}, at(h), logf)
+	}
+	read(0.5)
+	if len(fn.alerts) != 0 {
+		t.Fatalf("an alert with nothing having happened: %+v", fn.alerts)
+	}
+	a.restarted("audiobookshelf", at(1))
+	read(1.1)
+	if len(fn.alerts) != 1 || fn.alerts[0].Kind != notify.Open || !strings.Contains(fn.alerts[0].Body, "once in the last day") ||
+		!strings.Contains(fn.alerts[0].Body, "so Briard restarted it") {
+		t.Fatalf("after one restart: %+v", fn.alerts)
+	}
+	if logged != 0 {
+		t.Errorf("a restart was logged as a kill: %d lines", logged)
+	}
+	// A kill by the kernel after it: two in the day, the newest the kernel's, so the body is the kill's.
+	read(2.1, 2)
+	a.restarted("audiobookshelf", at(3))
+	read(3.1, 2)
+	if got := fn.alerts[len(fn.alerts)-1]; len(fn.alerts) != 2 || got.Title != appMemoryOftenTitle("audiobookshelf") || !strings.Contains(got.Body, "3 times") {
+		t.Fatalf("after two restarts and a kill: %d alerts, the last %+v", len(fn.alerts), got)
+	}
+	// A day after the last of them, with the journal's record gone too, it closes.
+	read(27.2)
+	if got := fn.alerts[len(fn.alerts)-1]; got.Kind != notify.Resolved {
+		t.Errorf("a day after the last restart the notice is still %s", got.Kind)
+	}
+	if len(a.restarts) != 0 {
+		t.Errorf("restarts a day old are still kept: %v", a.restarts)
+	}
+}

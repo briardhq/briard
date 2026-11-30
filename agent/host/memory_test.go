@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -790,5 +791,185 @@ func TestAReleaseThatBreaksAPairDropsItsZramDeviceFirst(t *testing.T) {
 	s.shrink(context.Background(), t0, roomy, vm, &oldSwapGuest{g}, 0, t.Logf)
 	if fmt.Sprint(vm.asked) != "[d1]" || len(g.swaps) != 0 {
 		t.Errorf("asked %v, stated %v; want d1 gone and zram not asked", vm.asked, g.swaps)
+	}
+}
+
+// relief is one resources reading as memoryReliever.decide takes it: the guest's available
+// memory of 1153 MB (its floor 256), and what the three apps hold.
+func relief(availMB int, held ...int) *telemetry.NodeResources {
+	r := &telemetry.NodeResources{MemTotalKB: 1153 << 10, MemAvailableKB: int64(availMB) << 10}
+	for i, h := range held {
+		r.Payloads = append(r.Payloads, telemetry.AppResources{Name: fmt.Sprintf("s%d", i), RSSKB: int64(h) << 10})
+	}
+	return r
+}
+
+// The three apps of the reliever's tests: peaks of 2048, 400 and none declared.
+var reliefSpecs = []model.AppSpec{{Name: "s0", PeakMemoryMB: 2048}, {Name: "s1", PeakMemoryMB: 400}, {Name: "s2"}}
+
+var (
+	hostOut   = hostMemory{8192, 900}  // under its floor of 1228
+	hostTight = hostMemory{8192, 1300} // over its floor, and not by a DIMM
+	hostFine  = hostMemory{8192, 6000}
+	hasDIMM   = func() bool { return true }
+	noDIMM    = func() bool { return false }
+)
+
+// With the machine out of memory the app furthest over its peak, in MB, is restarted, and an
+// app within its peak is never chosen, whatever its size: every combination of who is out
+// (the guest under its floor on a host that cannot spare a step; the host under its own floor
+// with nothing on its way back) and who is over.
+func TestTheAppFurthestOverItsPeakIsRestartedWhenTheMachineIsOut(t *testing.T) {
+	t0 := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name      string
+		host      hostMemory
+		r         *telemetry.NodeResources
+		giving    bool
+		removable func() bool
+		want      string
+	}{
+		{"the guest short, the host with nothing to give: the one over its peak", hostTight, relief(100, 1500, 520, 3000), false, noDIMM, "s1"},
+		{"...the same with the host under its floor", hostOut, relief(100, 1500, 520, 3000), false, noDIMM, "s1"},
+		{"furthest over in MB, not by ratio: 300 over 2048 beats 200 over 400", hostTight, relief(100, 2348, 600, 0), false, noDIMM, "s0"},
+		{"nobody over its peak: nobody, however large", hostTight, relief(100, 2048, 400, 3000), false, noDIMM, ""},
+		{"an app with no declared memory is never chosen", hostTight, relief(100, 100, 100, 9000), false, noDIMM, ""},
+		{"an app that could not be read is not chosen", hostTight, relief(100, 0, 0, 0), false, noDIMM, ""},
+		{"the guest short on a host with memory to give grows instead", hostFine, relief(100, 1500, 520), false, hasDIMM, ""},
+		{"the host out, the guest with room and a DIMM, nothing coming back: the one over", hostOut, relief(700, 1500, 520), false, hasDIMM, "s1"},
+		{"...but not while a DIMM is on its way back", hostOut, relief(700, 1500, 520), true, hasDIMM, ""},
+		{"...nor from a guest with no DIMM to give: the memory would not reach the host", hostOut, relief(700, 1500, 520), false, noDIMM, ""},
+		{"a host over its floor asks nothing of a guest with room", hostTight, relief(700, 1500, 520), false, hasDIMM, ""},
+		{"an unread host restarts nothing", hostMemory{}, relief(100, 1500, 520), false, hasDIMM, ""},
+		{"a host whose available memory is unread restarts nothing", hostMemory{8192, 0}, relief(100, 1500, 520), false, hasDIMM, ""},
+		{"an unread guest restarts nothing", hostOut, &telemetry.NodeResources{}, false, hasDIMM, ""},
+	} {
+		m := &memoryReliever{}
+		if app, _, _ := m.decide(t0, c.host, c.r, c.giving, c.removable, reliefSpecs); app != "" {
+			t.Errorf("%s: %q was chosen at the first reading", c.name, app)
+		}
+		app, held, peak := m.decide(t0.Add(time.Minute), c.host, c.r, c.giving, c.removable, reliefSpecs)
+		if app != c.want {
+			t.Errorf("%s: chose %q at the second reading, want %q", c.name, app, c.want)
+		}
+		if app == "s1" && (held != 520 || peak != 400) {
+			t.Errorf("%s: s1 reported at %d MB with a peak of %d, want 520 and 400", c.name, held, peak)
+		}
+	}
+	// What an app has in swap is its own too: 300 MB held and 150 parked is over a peak of 400.
+	m := &memoryReliever{}
+	r := relief(100, 0, 300)
+	r.Payloads[1].SwapKB = 150 << 10
+	m.decide(t0, hostTight, r, false, noDIMM, reliefSpecs)
+	if app, held, _ := m.decide(t0.Add(time.Minute), hostTight, r, false, noDIMM, reliefSpecs); app != "s1" || held != 450 {
+		t.Errorf("swap not counted: chose %q at %d MB, want s1 at 450", app, held)
+	}
+}
+
+// One reading with the machine out restarts nothing: a host pushed under its floor is often back
+// over it by the next. The readings have to be in a row, and after a restart nothing more is
+// restarted for memRelieveEvery, however the readings go.
+func TestARestartNeedsTwoReadingsInARowAndIsPaced(t *testing.T) {
+	t0 := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	out, fine := relief(100, 0, 520), relief(700, 0, 520)
+	at := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
+	m := &memoryReliever{}
+	step := func(min int, host hostMemory, r *telemetry.NodeResources) string {
+		app, _, _ := m.decide(at(min), host, r, false, noDIMM, reliefSpecs)
+		return app
+	}
+	if got := step(0, hostTight, out); got != "" {
+		t.Fatalf("restarted %q at the first reading", got)
+	}
+	if got := step(1, hostFine, fine); got != "" {
+		t.Fatalf("restarted %q with the machine fine", got)
+	}
+	if got := step(2, hostTight, out); got != "" {
+		t.Fatalf("restarted %q at a first reading after a break: the two were not in a row", got)
+	}
+	if got := step(3, hostTight, out); got != "s1" {
+		t.Fatalf("at the second reading in a row chose %q, want s1", got)
+	}
+	for min := 4; min < 3+int(memRelieveEvery/time.Minute); min++ {
+		if got := step(min, hostTight, out); got != "" {
+			t.Fatalf("restarted %q %d minutes after the last restart", got, min-3)
+		}
+	}
+	if got := step(3+int(memRelieveEvery/time.Minute), hostTight, out); got != "s1" {
+		t.Errorf("with the machine still out after the pace, chose %q, want s1 again", got)
+	}
+}
+
+// fakeRestarter is the guest as restartForMemory drives it.
+type fakeRestarter struct {
+	calls   []string
+	stopErr error
+}
+
+func (f *fakeRestarter) AppStop(_ context.Context, unit string) error {
+	f.calls = append(f.calls, "stop "+unit)
+	return f.stopErr
+}
+func (f *fakeRestarter) AppStart(_ context.Context, unit string) error {
+	f.calls = append(f.calls, "start "+unit)
+	return nil
+}
+
+// The restart is the app's serving unit stopped and then started, and it is counted for the
+// household's notice. An app that fails to stop is started all the same, and one the node does
+// not know is left alone.
+func TestRestartForMemoryStopsAndStartsTheAppsUnit(t *testing.T) {
+	cfg := Config{Apps: []model.AppSpec{{Name: "audiobookshelf", Unit: "briard-audiobookshelf-abs.service"}}}
+	for _, stopErr := range []error{nil, errors.New("timed out")} {
+		g, am := &fakeRestarter{stopErr: stopErr}, &appMemoryAlerter{}
+		cfg.restartForMemory(context.Background(), g, am, "audiobookshelf", 520, 400, hostOut, t.Logf)
+		if want := []string{"stop briard-audiobookshelf-abs.service", "start briard-audiobookshelf-abs.service"}; !slices.Equal(g.calls, want) {
+			t.Errorf("stop error %v: calls %v, want %v", stopErr, g.calls, want)
+		}
+		if len(am.restarts["audiobookshelf"]) != 1 {
+			t.Errorf("stop error %v: the restart was not counted: %v", stopErr, am.restarts)
+		}
+	}
+	g, am := &fakeRestarter{}, &appMemoryAlerter{}
+	cfg.restartForMemory(context.Background(), g, am, "unknown", 520, 400, hostOut, t.Logf)
+	if len(g.calls) != 0 || len(am.restarts) != 0 {
+		t.Errorf("an app the node does not hold: calls %v, counted %v", g.calls, am.restarts)
+	}
+}
+
+// The shrinker says what a sample left on its way back to the host, which is what stops an app
+// being restarted for memory the guest is already returning: true when a DIMM was asked for, is
+// still leaving, or the VM could not be read; false only when the sample found nothing to give.
+func TestTheShrinkerSaysWhetherAnythingIsOnItsWayBack(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	roomy := &telemetry.NodeResources{MemAvailableKB: 1100 << 10, MemTotalKB: 2000 << 10}
+	tight := &telemetry.NodeResources{MemAvailableKB: 700 << 10, MemTotalKB: 2000 << 10}
+	pressed := &telemetry.NodeResources{MemAvailableKB: 1100 << 10, MemTotalKB: 2000 << 10, MemPSISome60: 8}
+	for _, c := range []struct {
+		name string
+		r    *telemetry.NodeResources
+		vm   *fakeMemVM
+		want bool
+	}{
+		{"room, and the DIMM asked for", roomy, &fakeMemVM{mem: dimms(1024, "mm")}, true},
+		{"no room", tight, &fakeMemVM{mem: dimms(1024, "mm")}, false},
+		{"room but under pressure: nothing asked", pressed, &fakeMemVM{mem: dimms(1024, "mm")}, false},
+		{"room and no DIMM at all", roomy, &fakeMemVM{mem: dimms(1024, "")}, false},
+		{"a VM that could not be read", roomy, &fakeMemVM{memErr: errors.New("qmp down")}, true},
+		{"an unread guest", &telemetry.NodeResources{}, &fakeMemVM{mem: dimms(1024, "mm")}, false},
+	} {
+		s := &memoryShrinker{giving: !c.want}
+		s.shrink(context.Background(), t0, c.r, c.vm, nil, 0, t.Logf)
+		if s.giving != c.want {
+			t.Errorf("%s: giving = %t, want %t", c.name, s.giving, c.want)
+		}
+	}
+	// A DIMM still leaving at the next sample is still on its way.
+	vm, s := &fakeMemVM{mem: dimms(1024, "mm"), onRemove: func(d *platform.DIMM) { d.Leaving = true }}, &memoryShrinker{}
+	s.shrink(context.Background(), t0, roomy, vm, nil, 0, t.Logf)
+	s.giving = false
+	s.shrink(context.Background(), t0.Add(30*time.Second), roomy, vm, nil, 0, t.Logf)
+	if !s.giving {
+		t.Error("a DIMM still leaving was not counted as on its way back")
 	}
 }
