@@ -286,53 +286,87 @@ func (a *appAlerter) observe(ctx context.Context, n notify.Notifier, node string
 // an evening is one notice that stays open, not one each evening that closed in between.
 const appMemoryFor = 24 * time.Hour
 
+// appMemoryOften is how many kills within appMemoryFor stop being a fluke: the notice then takes
+// its second title, which the store records and pushes as a change, so an app killed again and
+// again is told once more and asks again of a household that dismissed the first.
+const appMemoryOften = 3
+
 // appMemoryAlerter tells the household that a process of an app was killed for memory. Nothing
 // else does: the kill is the kernel's, for the app's own limit or because the guest ran out, and
 // either the unit restarts within seconds or a child dies and the app carries on, so what the
 // household sees is an app that fails now and then for no stated reason.
 //
-// The reading is the guest's (telemetry.AppResources.OOMKilledAt, the newest record systemd
-// wrote for the app's unit) and the decision is here: the condition is open while that time is
-// within appMemoryFor and closes on a record older than that. A zero is "no record, or not
-// read", and an unknown neither opens nor closes on its own word: the condition then closes
-// once the store has held it open for appMemoryFor, which is what closes one whose record the
-// journal no longer has.
+// The reading is the guest's (telemetry.AppResources.OOMKills, the times of the newest records
+// systemd wrote for the app's unit) and the decision is here: the condition is open while one
+// of them is within appMemoryFor, says how many are, and closes on records all older than that.
+// A reading with none is "no record, or not read", and an unknown neither opens nor closes on
+// its own word: the condition then closes once the store has held it open for appMemoryFor,
+// which is what closes one whose record the journal no longer has.
 type appMemoryAlerter struct {
 	logged map[string]int64 // per app: the newest kill already in the agent's log
 }
 
 func appMemoryKey(app string) string { return "app-memory:" + app }
 
+func appMemoryOftenTitle(app string) string {
+	return "Briard: " + app + " keeps running short of memory"
+}
+
 // observe takes one resources reading, on the node that took it.
 func (a *appMemoryAlerter) observe(ctx context.Context, n notify.Notifier, node string, apps []telemetry.AppResources, now time.Time, logf func(string, ...any)) {
 	if a.logged == nil {
 		a.logged = map[string]int64{}
 	}
+	st, _ := n.(*alertStore) // nil for a notifier that is no store (a test's): no record to ask
 	for _, p := range apps {
 		key := appMemoryKey(p.Name)
-		at := time.Unix(p.OOMKilledAt, 0)
-		if p.OOMKilledAt > 0 && now.Sub(at) < appMemoryFor {
+		var newest int64
+		recent := 0
+		for _, k := range p.OOMKills {
+			newest = max(newest, k)
+			if now.Sub(time.Unix(k, 0)) < appMemoryFor {
+				recent++
+			}
+		}
+		if recent > 0 {
+			at := time.Unix(newest, 0).Local()
+			times := fmt.Sprintf("%d times", recent)
+			switch {
+			case recent == 1:
+				times = "once"
+			case recent >= telemetry.OOMKillsKept:
+				times = fmt.Sprintf("%d times or more", recent)
+			}
 			// Each kill in the log, where the figures are tuned from; the store keeps one notice.
-			if a.logged[p.Name] != p.OOMKilledAt {
-				a.logged[p.Name] = p.OOMKilledAt
-				logf("memory: a process of %s was killed for memory at %s; the app held %d MB at this reading",
-					p.Name, at.Local().Format("Mon 2 Jan 15:04:05"), p.RSSKB>>10)
+			if a.logged[p.Name] != newest {
+				a.logged[p.Name] = newest
+				logf("memory: a process of %s was killed for memory at %s (%s in the last day); the app held %d MB at this reading",
+					p.Name, at.Format("Mon 2 Jan 15:04:05"), times, p.RSSKB>>10)
+			}
+			title := "Briard: " + p.Name + " ran short of memory"
+			if recent >= appMemoryOften {
+				title = appMemoryOftenTitle(p.Name)
+			} else if st != nil {
+				// Once it has said "keeps", it says so until it closes: the count falling as the
+				// first kills pass out of the day is not news.
+				if last, has := st.latest(key); has && last.Kind == notify.Open && last.Title == appMemoryOftenTitle(p.Name) {
+					title = last.Title
+				}
 			}
 			fireAlert(ctx, n, logf, notify.Alert{
 				Key:      key,
 				Kind:     notify.Open,
 				Severity: notify.Warning,
-				Title:    "Briard: " + p.Name + " ran short of memory",
-				Body: fmt.Sprintf("machine %s stopped a part of %s for lack of memory, last on %s. %s starts again by itself if it "+
-					"stopped, and what it was doing at that moment may be lost. This notice closes after a day without it happening.",
-					node, p.Name, at.Local().Format("Mon 2 Jan 15:04"), p.Name),
+				Title:    title,
+				Body: fmt.Sprintf("machine %s stopped a part of %s for lack of memory %s in the last day, last on %s. %s starts again by "+
+					"itself if it stopped, and what it was doing at that moment may be lost. This notice closes after a day without it happening.",
+					node, p.Name, times, at.Format("Mon 2 Jan 15:04"), p.Name),
 			})
 			continue
 		}
-		if p.OOMKilledAt == 0 {
-			st, ok := n.(*alertStore)
-			if !ok {
-				continue // a notifier that is no store (a test's) has no record to ask
+		if newest == 0 {
+			if st == nil {
+				continue
 			}
 			if last, has := st.latest(key); !has || last.Kind != notify.Open || now.Sub(last.At) < appMemoryFor {
 				continue

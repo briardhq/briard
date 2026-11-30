@@ -396,17 +396,19 @@ func TestAppAlerter(t *testing.T) {
 }
 
 // A process of an app killed for memory is one notice for as long as it keeps happening: it
-// opens on a record within the day, closes on one older than that, and a reading that says
-// nothing (no record, or not read) neither opens it nor closes it before the day is up.
+// opens on a record within the day and says how many there are, takes its second title when
+// they are often, closes on records all older than a day, and a reading that says nothing (no
+// record, or not read) neither opens it nor closes it before the day is up.
 func TestAppMemoryAlerter(t *testing.T) {
 	ctx := context.Background()
 	// The store's clock in testStore starts here and gives each record the next minute.
 	t0 := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 	at := func(h float64) time.Time { return t0.Add(time.Duration(h * float64(time.Hour))) }
 	type reading struct {
-		hour   float64 // when the host reads
-		killed float64 // the newest record's hour; negative for a reading with none
+		hour  float64   // when the host reads
+		kills []float64 // the hours of the records the guest reports, oldest first
 	}
+	k := func(hours ...float64) []float64 { return hours }
 	run := func(t *testing.T, rs ...reading) (alerts []notify.Alert, logged int) {
 		fn := &fakeNotifier{}
 		n, a := testStore(t, fn), &appMemoryAlerter{}
@@ -417,17 +419,22 @@ func TestAppMemoryAlerter(t *testing.T) {
 		}
 		for _, r := range rs {
 			p := telemetry.AppResources{Name: "audiobookshelf", RSSKB: 300 << 10}
-			if r.killed >= 0 {
-				p.OOMKilledAt = at(r.killed).Unix()
+			for _, h := range r.kills {
+				p.OOMKills = append(p.OOMKills, at(h).Unix())
 			}
 			a.observe(ctx, n, "n1", []telemetry.AppResources{p}, at(r.hour), logf)
 		}
 		return fn.alerts, logged
 	}
+	// "open" is the first title, "often" the second.
 	kinds := func(as []notify.Alert) string {
 		var out []string
 		for _, a := range as {
-			out = append(out, string(a.Kind))
+			kind := string(a.Kind)
+			if a.Kind == notify.Open && a.Title == appMemoryOftenTitle("audiobookshelf") {
+				kind = "often"
+			}
+			out = append(out, kind)
 		}
 		return strings.Join(out, ",")
 	}
@@ -437,14 +444,19 @@ func TestAppMemoryAlerter(t *testing.T) {
 		want   string
 		logged int
 	}{
-		{"no record says nothing", []reading{{1, -1}, {30, -1}}, "", 0},
-		{"a kill opens once, however often it is read", []reading{{1, 0.5}, {1.1, 0.5}, {2, 0.5}}, "open", 1},
-		{"a second kill is a line in the log, not a second notice", []reading{{1, 0.5}, {2, 1.5}, {3, 1.5}}, "open", 2},
-		{"a day without one closes it", []reading{{1, 0.5}, {24.4, 0.5}, {24.6, 0.5}, {25, 0.5}}, "open,resolved", 1},
-		{"a record already a day old never opens", []reading{{30, 0.5}}, "", 0},
-		{"a reading with no record does not close it within the day", []reading{{1, 0.5}, {2, -1}, {23, -1}}, "open", 1},
-		{"...and closes it once it has been open a day", []reading{{1, 0.5}, {2, -1}, {26, -1}, {27, -1}}, "open,resolved", 1},
-		{"a kill after it closed opens it again", []reading{{1, 0.5}, {25, 0.5}, {40, 39.5}}, "open,resolved,open", 2},
+		{"no record says nothing", []reading{{1, nil}, {30, nil}}, "", 0},
+		{"a kill opens once, however often it is read", []reading{{1, k(0.5)}, {1.1, k(0.5)}, {2, k(0.5)}}, "open", 1},
+		{"a second kill is a line in the log, not a second notice", []reading{{1, k(0.5)}, {2, k(0.5, 1.5)}, {3, k(0.5, 1.5)}}, "open", 2},
+		{"a third within the day is told again, as often", []reading{{1, k(0.5)}, {2, k(0.5, 1.5)}, {3, k(0.5, 1.5, 2.5)}, {4, k(0.5, 1.5, 2.5)}}, "open,often", 3},
+		{"a loop found at the first reading opens as often", []reading{{1, k(0.5, 0.6, 0.7, 0.8)}}, "often", 1},
+		{"three kills, only two of them within the day, are not often", []reading{{30, k(0.5, 20, 29)}}, "open", 1},
+		{"often stays often while the count falls, then closes",
+			[]reading{{3, k(0.5, 1.5, 2.5)}, {25, k(0.5, 1.5, 2.5)}, {26, k(0.5, 1.5, 2.5)}, {27, k(0.5, 1.5, 2.5)}}, "often,resolved", 1},
+		{"a day without one closes it", []reading{{1, k(0.5)}, {24.4, k(0.5)}, {24.6, k(0.5)}, {25, k(0.5)}}, "open,resolved", 1},
+		{"a record already a day old never opens", []reading{{30, k(0.5)}}, "", 0},
+		{"a reading with no record does not close it within the day", []reading{{1, k(0.5)}, {2, nil}, {23, nil}}, "open", 1},
+		{"...and closes it once it has been open a day", []reading{{1, k(0.5)}, {2, nil}, {26, nil}, {27, nil}}, "open,resolved", 1},
+		{"a kill after it closed opens it again", []reading{{1, k(0.5)}, {25, k(0.5)}, {40, k(0.5, 39.5)}}, "open,resolved,open", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			as, logged := run(t, c.rs...)
@@ -457,11 +469,21 @@ func TestAppMemoryAlerter(t *testing.T) {
 		})
 	}
 
-	as, _ := run(t, reading{1, 0.5})
-	if len(as) != 1 || as[0].Key != "app-memory:audiobookshelf" || as[0].Severity != notify.Warning {
-		t.Fatalf("alerts = %+v, want one warning on the app's own key", as)
+	as, _ := run(t, reading{1, k(0.5)}, reading{3, k(0.5, 1.5, 2.5)})
+	if len(as) != 2 || as[0].Key != "app-memory:audiobookshelf" || as[0].Severity != notify.Warning || as[1].Severity != notify.Warning {
+		t.Fatalf("alerts = %+v, want two warnings on the app's own key", as)
 	}
 	if !strings.Contains(as[0].Body, "audiobookshelf") || !strings.Contains(as[0].Body, "n1") {
 		t.Errorf("body %q names neither the app nor the machine", as[0].Body)
+	}
+	if !strings.Contains(as[0].Body, " once in the last day") || !strings.Contains(as[1].Body, " 3 times in the last day") {
+		t.Errorf("bodies %q and %q do not say how many times", as[0].Body, as[1].Body)
+	}
+	var full []float64
+	for i := range telemetry.OOMKillsKept {
+		full = append(full, 0.5+float64(i)/100)
+	}
+	if as, _ := run(t, reading{1, full}); len(as) != 1 || !strings.Contains(as[0].Body, "20 times or more") {
+		t.Errorf("alerts = %+v, want a full reading to say it may be more", as)
 	}
 }

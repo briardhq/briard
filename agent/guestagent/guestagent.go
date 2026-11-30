@@ -2466,7 +2466,7 @@ func gatherResources(ctx context.Context, x Executor, req resourcesRequest) tele
 		if out, err := x.Run(ctx, "systemctl", "show", "-p", "NRestarts", "--value", s.Unit); err == nil {
 			sr.Restarts = parseUint(out)
 		}
-		sr.OOMKilledAt = lastOOMKill(ctx, x, s.Unit)
+		sr.OOMKills = oomKills(ctx, x, s.Unit)
 		r.Payloads = append(r.Payloads, sr)
 	}
 	if out, err := x.Run(ctx, "cat", "/proc/loadavg"); err == nil {
@@ -2590,30 +2590,33 @@ func splitJournalCursor(out []byte) (lines []string, cursor string) {
 // the unit restarts, which is what a kill of the main process causes.
 const oomKillMessageID = "fe6faa94e7774663a0da52717891d8ef"
 
-// lastOOMKill is when the killer last took a process of unit, in unix seconds; 0 when the
-// journal holds no such record or cannot be read.
-func lastOOMKill(ctx context.Context, x Executor, unit string) int64 {
-	out, err := x.Run(ctx, "journalctl", "-q", "--no-pager", "-n", "1", "-o", "short-unix",
+// oomKills is when the killer took a process of unit, in unix seconds: the newest
+// telemetry.OOMKillsKept records, oldest first. None when the journal holds no such record or
+// cannot be read.
+func oomKills(ctx context.Context, x Executor, unit string) []int64 {
+	out, err := x.Run(ctx, "journalctl", "-q", "--no-pager", "-n", strconv.Itoa(telemetry.OOMKillsKept), "-o", "short-unix",
 		"MESSAGE_ID="+oomKillMessageID, "UNIT="+unit)
 	if err != nil {
-		return 0
+		return nil
 	}
 	return parseShortUnix(out)
 }
 
-// parseShortUnix reads the time of a `journalctl -o short-unix` line, "<seconds>.<micros> host
-// ident: message", as whole seconds. 0 on empty or junk.
-func parseShortUnix(b []byte) int64 {
-	f := strings.Fields(string(b))
-	if len(f) == 0 {
-		return 0
+// parseShortUnix reads the times of `journalctl -o short-unix` lines, each "<seconds>.<micros>
+// host ident: message", as whole seconds. A line that does not start with a time is skipped.
+func parseShortUnix(b []byte) []int64 {
+	var out []int64
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		sec, _, _ := strings.Cut(f[0], ".")
+		if n, err := strconv.ParseInt(sec, 10, 64); err == nil && n > 0 {
+			out = append(out, n)
+		}
 	}
-	sec, _, _ := strings.Cut(f[0], ".")
-	n, err := strconv.ParseInt(sec, 10, 64)
-	if err != nil || n < 0 {
-		return 0
-	}
-	return n
+	return out
 }
 
 // parseUint reads a non-negative integer (e.g. systemd's NRestarts value). 0 on empty/junk.
