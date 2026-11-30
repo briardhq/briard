@@ -839,6 +839,8 @@ func TestTheAppFurthestOverItsPeakIsRestartedWhenTheMachineIsOut(t *testing.T) {
 		{"the host out, the guest with room and a DIMM, nothing coming back: the one over", hostOut, relief(700, 1500, 520), false, hasDIMM, "s1"},
 		{"...but not while a DIMM is on its way back", hostOut, relief(700, 1500, 520), true, hasDIMM, ""},
 		{"...nor from a guest with no DIMM to give: the memory would not reach the host", hostOut, relief(700, 1500, 520), false, noDIMM, ""},
+		{"...nor when what the app holds would not let a DIMM go: 300 + 420 - 256 is under twice the floor", hostOut, relief(300, 1500, 420), false, hasDIMM, ""},
+		{"...and it is when it would: 300 + 480 - 256", hostOut, relief(300, 1500, 480), false, hasDIMM, "s1"},
 		{"a host over its floor asks nothing of a guest with room", hostTight, relief(700, 1500, 520), false, hasDIMM, ""},
 		{"an unread host restarts nothing", hostMemory{}, relief(100, 1500, 520), false, hasDIMM, ""},
 		{"a host whose available memory is unread restarts nothing", hostMemory{8192, 0}, relief(100, 1500, 520), false, hasDIMM, ""},
@@ -852,7 +854,7 @@ func TestTheAppFurthestOverItsPeakIsRestartedWhenTheMachineIsOut(t *testing.T) {
 		if app != c.want {
 			t.Errorf("%s: chose %q at the second reading, want %q", c.name, app, c.want)
 		}
-		if app == "s1" && (held != 520 || peak != 400) {
+		if app == "s1" && c.r.Payloads[1].RSSKB == 520<<10 && (held != 520 || peak != 400) {
 			t.Errorf("%s: s1 reported at %d MB with a peak of %d, want 520 and 400", c.name, held, peak)
 		}
 	}
