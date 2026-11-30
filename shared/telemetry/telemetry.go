@@ -89,6 +89,7 @@ type NodeResources struct {
 type AppResources struct {
 	Name     string `json:"name"`
 	RSSKB    int64  `json:"rss_kb,omitempty"`   // the app unit's cgroup anon memory (page cache excluded)
+	SwapKB   int64  `json:"swap_kb,omitempty"`  // ...and what the cgroup has in swap: the part of its memory parked in zram
 	FDs      int    `json:"fds,omitempty"`      // its unit MainPID's open fds: the supervisor's, not the container's
 	Restarts uint64 `json:"restarts,omitempty"` // its unit NRestarts (crash-loop)
 	// OOMKills is when the kernel's out-of-memory killer took a process of the app's unit, in

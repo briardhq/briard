@@ -359,3 +359,33 @@ func TestOOMKills(t *testing.T) {
 		}
 	}
 }
+
+// An app's memory is its unit's cgroup: the anon line of memory.stat and what memory.swap.current
+// says is in swap, kept apart. A unit with no cgroup reads nothing, and a cgroup with no swap
+// file (swap accounting off) reads its anon alone.
+func TestCgroupMemoryIsAnonAndSwapKeptApart(t *testing.T) {
+	const unit, cg = "briard-audiobookshelf.service", "/system.slice/briard-audiobookshelf.service"
+	run := func(cgroup string) func(string, []string) ([]byte, error) {
+		return func(name string, args []string) ([]byte, error) {
+			switch name {
+			case "systemctl":
+				return []byte(cgroup + "\n"), nil
+			case "cat":
+				return []byte("anon 209715200\nfile 838860800\n"), nil
+			}
+			return nil, errors.New("unexpected " + name)
+		}
+	}
+	f := &fakeExec{runFn: run(cg), files: map[string]string{"/sys/fs/cgroup" + cg + "/memory.swap.current": "104857600\n"}}
+	if anon, swap := cgroupMemoryKB(context.Background(), f, unit); anon != 204800 || swap != 102400 {
+		t.Errorf("anon, swap = %d, %d KB; want 204800 and 102400 (200 MB and 100 MB)", anon, swap)
+	}
+	f = &fakeExec{runFn: run(cg)}
+	if anon, swap := cgroupMemoryKB(context.Background(), f, unit); anon != 204800 || swap != 0 {
+		t.Errorf("no swap file: anon, swap = %d, %d KB; want 204800 and 0", anon, swap)
+	}
+	f = &fakeExec{runFn: run(""), files: map[string]string{"/sys/fs/cgroup/memory.swap.current": "104857600\n"}}
+	if anon, swap := cgroupMemoryKB(context.Background(), f, unit); anon != 0 || swap != 0 {
+		t.Errorf("a unit with no cgroup: anon, swap = %d, %d KB; want nothing read", anon, swap)
+	}
+}

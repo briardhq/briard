@@ -79,7 +79,7 @@ func TestUninstallStopsTheAppThenRemovesItAndForgetsIt(t *testing.T) {
 			keys = append(keys, a.Key)
 		}
 	}
-	if want := []string{"app:home-assistant", "app-memory:home-assistant"}; len(n.alerts) != 2 || !slices.Equal(keys, want) {
+	if want := []string{"app:home-assistant", "app-memory:home-assistant", "app-over-peak:home-assistant"}; len(n.alerts) != 3 || !slices.Equal(keys, want) {
 		t.Errorf("alerts %+v, want %v resolved", n.alerts, want)
 	}
 }

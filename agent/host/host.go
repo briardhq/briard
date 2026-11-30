@@ -1424,6 +1424,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	sa := &appAlerter{}
 	// Whether a process of an installed app was killed for memory (alert.go); same reason.
 	am := &appMemoryAlerter{}
+	// How long each installed app has held more memory than its entry expects (alert.go); same reason.
+	op := &appPeakAlerter{}
 	// When the host disk holding this node's disks runs short (disks.go); same reason.
 	da := &diskAlerter{read: reportcard.DiskFreeMB}
 	// The health of the disks under this node's data (disks.go); same reason.
@@ -1602,6 +1604,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			cfg.writeTelemetry(res, logf) // a handoff, never a write: see telemetryWriter
 			// Whether a process of an app was killed for memory, from this reading: no read of its own.
 			am.observe(ctx, n, cfg.Node, res.Payloads, time.Now(), logf)
+			// ...and whether one has held more than its peak for long enough to say so.
+			op.observe(ctx, n, cfg.Node, cfg.Apps, res.Payloads, time.Now(), logf)
 		}
 		// The guest's memory, at every cycle: the level a guest grows below is read from one file
 		// (memory.read), because a guest short of memory has seconds, not the resources sample's
