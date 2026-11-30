@@ -9,6 +9,7 @@ import (
 	"briard.io/shared/api"
 	"briard.io/shared/model"
 	"briard.io/shared/notify"
+	"briard.io/shared/telemetry"
 )
 
 // rt0 is the redundancy tests' clock: one instant, past nothing, so only the grace test moves it.
@@ -392,4 +393,75 @@ func TestAppAlerter(t *testing.T) {
 			t.Fatalf("alerts = %+v, want the running-but-not-answering body", as)
 		}
 	})
+}
+
+// A process of an app killed for memory is one notice for as long as it keeps happening: it
+// opens on a record within the day, closes on one older than that, and a reading that says
+// nothing (no record, or not read) neither opens it nor closes it before the day is up.
+func TestAppMemoryAlerter(t *testing.T) {
+	ctx := context.Background()
+	// The store's clock in testStore starts here and gives each record the next minute.
+	t0 := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	at := func(h float64) time.Time { return t0.Add(time.Duration(h * float64(time.Hour))) }
+	type reading struct {
+		hour   float64 // when the host reads
+		killed float64 // the newest record's hour; negative for a reading with none
+	}
+	run := func(t *testing.T, rs ...reading) (alerts []notify.Alert, logged int) {
+		fn := &fakeNotifier{}
+		n, a := testStore(t, fn), &appMemoryAlerter{}
+		logf := func(f string, args ...any) {
+			if strings.HasPrefix(f, "memory:") {
+				logged++
+			}
+		}
+		for _, r := range rs {
+			p := telemetry.AppResources{Name: "audiobookshelf", RSSKB: 300 << 10}
+			if r.killed >= 0 {
+				p.OOMKilledAt = at(r.killed).Unix()
+			}
+			a.observe(ctx, n, "n1", []telemetry.AppResources{p}, at(r.hour), logf)
+		}
+		return fn.alerts, logged
+	}
+	kinds := func(as []notify.Alert) string {
+		var out []string
+		for _, a := range as {
+			out = append(out, string(a.Kind))
+		}
+		return strings.Join(out, ",")
+	}
+	for _, c := range []struct {
+		name   string
+		rs     []reading
+		want   string
+		logged int
+	}{
+		{"no record says nothing", []reading{{1, -1}, {30, -1}}, "", 0},
+		{"a kill opens once, however often it is read", []reading{{1, 0.5}, {1.1, 0.5}, {2, 0.5}}, "open", 1},
+		{"a second kill is a line in the log, not a second notice", []reading{{1, 0.5}, {2, 1.5}, {3, 1.5}}, "open", 2},
+		{"a day without one closes it", []reading{{1, 0.5}, {24.4, 0.5}, {24.6, 0.5}, {25, 0.5}}, "open,resolved", 1},
+		{"a record already a day old never opens", []reading{{30, 0.5}}, "", 0},
+		{"a reading with no record does not close it within the day", []reading{{1, 0.5}, {2, -1}, {23, -1}}, "open", 1},
+		{"...and closes it once it has been open a day", []reading{{1, 0.5}, {2, -1}, {26, -1}, {27, -1}}, "open,resolved", 1},
+		{"a kill after it closed opens it again", []reading{{1, 0.5}, {25, 0.5}, {40, 39.5}}, "open,resolved,open", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			as, logged := run(t, c.rs...)
+			if got := kinds(as); got != c.want {
+				t.Errorf("alerts = %q, want %q", got, c.want)
+			}
+			if logged != c.logged {
+				t.Errorf("%d kills in the log, want %d", logged, c.logged)
+			}
+		})
+	}
+
+	as, _ := run(t, reading{1, 0.5})
+	if len(as) != 1 || as[0].Key != "app-memory:audiobookshelf" || as[0].Severity != notify.Warning {
+		t.Fatalf("alerts = %+v, want one warning on the app's own key", as)
+	}
+	if !strings.Contains(as[0].Body, "audiobookshelf") || !strings.Contains(as[0].Body, "n1") {
+		t.Errorf("body %q names neither the app nor the machine", as[0].Body)
+	}
 }

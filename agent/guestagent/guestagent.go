@@ -2466,6 +2466,7 @@ func gatherResources(ctx context.Context, x Executor, req resourcesRequest) tele
 		if out, err := x.Run(ctx, "systemctl", "show", "-p", "NRestarts", "--value", s.Unit); err == nil {
 			sr.Restarts = parseUint(out)
 		}
+		sr.OOMKilledAt = lastOOMKill(ctx, x, s.Unit)
 		r.Payloads = append(r.Payloads, sr)
 	}
 	if out, err := x.Run(ctx, "cat", "/proc/loadavg"); err == nil {
@@ -2579,6 +2580,40 @@ func splitJournalCursor(out []byte) (lines []string, cursor string) {
 		lines = append(lines, raw)
 	}
 	return
+}
+
+// oomKillMessageID is the journal message systemd writes for a unit each time the kernel's
+// out-of-memory killer takes one of the unit's processes (its catalog's "A process of @UNIT@
+// unit has been killed by the OOM killer"). It is written for a kill at the unit's own limit
+// and for one because the guest ran out, and whether the unit's main process died or a child
+// did. The unit's own counter (memory.events) cannot stand in: it goes with the cgroup when
+// the unit restarts, which is what a kill of the main process causes.
+const oomKillMessageID = "fe6faa94e7774663a0da52717891d8ef"
+
+// lastOOMKill is when the killer last took a process of unit, in unix seconds; 0 when the
+// journal holds no such record or cannot be read.
+func lastOOMKill(ctx context.Context, x Executor, unit string) int64 {
+	out, err := x.Run(ctx, "journalctl", "-q", "--no-pager", "-n", "1", "-o", "short-unix",
+		"MESSAGE_ID="+oomKillMessageID, "UNIT="+unit)
+	if err != nil {
+		return 0
+	}
+	return parseShortUnix(out)
+}
+
+// parseShortUnix reads the time of a `journalctl -o short-unix` line, "<seconds>.<micros> host
+// ident: message", as whole seconds. 0 on empty or junk.
+func parseShortUnix(b []byte) int64 {
+	f := strings.Fields(string(b))
+	if len(f) == 0 {
+		return 0
+	}
+	sec, _, _ := strings.Cut(f[0], ".")
+	n, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // parseUint reads a non-negative integer (e.g. systemd's NRestarts value). 0 on empty/junk.

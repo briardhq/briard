@@ -2,6 +2,7 @@ package guestagent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -324,5 +325,32 @@ func TestResourcesVerbSkipsAAppWithNoUnit(t *testing.T) {
 	}
 	if len(r.Payloads) != 0 {
 		t.Errorf("Payloads = %+v, want none: an unmeasurable app must not report a zero row", r.Payloads)
+	}
+}
+
+// The time of the newest kill is read from systemd's own record of it for the unit, and a
+// journal with none, or one that cannot be read, is a zero.
+func TestLastOOMKill(t *testing.T) {
+	const unit = "briard-audiobookshelf.service"
+	for _, c := range []struct {
+		name string
+		out  string
+		err  error
+		want int64
+	}{
+		{"a record", "1764499200.123456 briard systemd[1]: " + unit + ": A process of this unit has been killed by the OOM killer.\n", nil, 1764499200},
+		{"none", "", nil, 0},
+		{"journalctl's own voice", "-- No entries --\n", nil, 0},
+		{"unreadable", "", errors.New("exit status 1"), 0},
+	} {
+		f := &fakeExec{runFn: func(name string, args []string) ([]byte, error) { return []byte(c.out), c.err }}
+		if got := lastOOMKill(context.Background(), f, unit); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+		// The match is systemd's message for the unit, and nothing narrower or wider.
+		if runIndex(f, 0, "journalctl", "-q", "--no-pager", "-n", "1", "-o", "short-unix",
+			"MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef", "UNIT="+unit) < 0 {
+			t.Errorf("%s: the journal was not asked for the unit's record", c.name)
+		}
 	}
 }

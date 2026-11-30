@@ -5,7 +5,8 @@
 # proves the rest on a booted guest: quadlet passes the lines into the generated systemd unit, the
 # kernel enforces them on that unit's whole cgroup, and a process growing past the limit is killed
 # by a cgroup out-of-memory (the kernel names the two differently) while the app and everything
-# beside it carry on.
+# beside it carry on. systemd writes the kill down for the unit, which is the record the guest agent
+# reads to tell the household.
 #
 # The leak (`tail /dev/zero`: one endless line, buffered without bound) runs in a child cgroup of
 # the unit, not in the container: the fixture image holds only its own binary, so there is nothing
@@ -79,6 +80,26 @@ pkgs.testers.runNixOSTest {
     ooms = int(node1.succeed(f"awk '/^oom_kill /{{print $2}}' /sys/fs/cgroup{cg}/memory.events").strip())
     assert ooms >= 1, f"{unit} records no OOM kill, yet the leak died"
     print(node1.succeed("journalctl -k --no-pager | grep -A1 'Memory cgroup out of memory' | tail -2"))
+
+    # 3b. ...and it is on record for the unit: systemd writes one journal entry for a unit each
+    # time the killer takes one of its processes, which is what the guest agent reads to tell the
+    # household (lastOOMKill; the same match, so a field systemd names otherwise fails here).
+    before = int(node1.succeed("date +%s").strip())
+    node1.wait_until_succeeds(
+        f"journalctl -q --no-pager -n 1 -o short-unix MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef UNIT={unit} | grep -q .",
+        timeout=30,
+    )
+    rec = node1.succeed(
+        f"journalctl -q --no-pager -n 1 -o short-unix MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef UNIT={unit}"
+    ).strip()
+    when = int(rec.split()[0].split(".")[0])
+    assert before - 300 < when <= before + 30, f"the record's time {when} is not the kill's (now {before}): {rec}"
+    # A unit nothing was killed in has none: the match is per unit, not "any kill in the guest".
+    other = node1.succeed(
+        "journalctl -q --no-pager -n 1 -o short-unix MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef UNIT=briard-reverse-proxy.service"
+    ).strip()
+    assert other == "", f"a unit nothing was killed in has a record: {other}"
+    print(f"systemd's record of the kill: {rec}")
 
     # 4. ...and only the leak paid: the app is up on the same main process and still serves,
     # and the guest beside it never noticed.
