@@ -232,26 +232,69 @@ func withApps(mb int, mins ...int) Config {
 	return cfg
 }
 
-// The boot size is the configured size, or more when the installed apps' minimums (plus the
-// system's share) say so -- and the next launch boots there, never at a size grown since.
-func TestBootMemoryMB(t *testing.T) {
+// Every launch boots at the configured size, whatever is installed; what the installed apps are
+// expected to hold (plus the system's share) is what the guest is grown to before they start,
+// in whole DIMMs, and what its size is measured against after.
+func TestALaunchBootsAtOneSizeAndIsGrownToItsApps(t *testing.T) {
 	for _, c := range []struct {
-		cfg  Config
-		want int
+		cfg                 Config
+		expected, held, add int
 	}{
-		{withApps(1024), 1024},           // nothing installed: the configured size
-		{withApps(1024, 512), 1024},      // Home Assistant fits: 384 + 512 < 1024
-		{withApps(1024, 512, 32), 1024},  // ...and so does a broker beside it
-		{withApps(1024, 512, 400), 1296}, // minimums past the configured size win
-		{withApps(2048, 512, 400), 2048}, // a configured size above them stands
-		{withApps(1024, 0, 0), 1024},     // apps that declare nothing count for nothing
+		{withApps(768), 768, 768, 0},              // nothing installed: the boot size
+		{withApps(768, 32, 51), 768, 768, 0},      // a broker and Files fit in it: 384 + 83
+		{withApps(768, 512), 896, 1024, 1},        // Home Assistant: 384 + 512, one DIMM
+		{withApps(768, 512, 128), 1024, 1024, 1},  // ...and Audiobookshelf beside it, exactly
+		{withApps(768, 512, 220), 1116, 1280, 2},  // ...or Mealie: a second DIMM
+		{withApps(2048, 512, 400), 2048, 2048, 0}, // a configured size above them stands
+		{withApps(768, 0, 0), 768, 768, 0},        // apps that declare nothing count for nothing
 	} {
-		if got := c.cfg.bootMemoryMB(); got != c.want {
-			t.Errorf("bootMemoryMB(%+v) = %d, want %d", c.cfg.Apps, got, c.want)
+		if got := c.cfg.guestSpec().MemoryMB; got != c.cfg.MemoryMB {
+			t.Errorf("%+v: guestSpec boots at %d, want the configured %d", c.cfg.Apps, got, c.cfg.MemoryMB)
 		}
-		if got := c.cfg.guestSpec().MemoryMB; got != c.want {
-			t.Errorf("guestSpec boots at %d, want %d", got, c.want)
+		if got := c.cfg.expectedMemoryMB(); got != c.expected {
+			t.Errorf("%+v: expectedMemoryMB = %d, want %d", c.cfg.Apps, got, c.expected)
 		}
+		vm := &fakeVM{mb: c.cfg.MemoryMB}
+		c.cfg.plugAppMemory(context.Background(), idle, vm.size, vm.add, t.Logf)
+		if vm.mb != c.held || vm.adds != c.add {
+			t.Errorf("%+v: the guest holds %d MB after %d DIMMs before its apps start, want %d after %d", c.cfg.Apps, vm.mb, vm.adds, c.held, c.add)
+		}
+	}
+}
+
+// A host that cannot spare all its apps are expected to hold gives the guest what it can, and
+// says so: a launch has nobody to refuse, so the apps start at what there is. One that spares
+// nothing adds nothing, and one that could not be read is not guessed at.
+func TestALaunchTakesWhatTheHostSpares(t *testing.T) {
+	cfg := withApps(768, 512, 512, 512) // 384 + 1536 = 1920: five DIMMs past 768
+	for _, c := range []struct {
+		name string
+		host hostMemory
+		held int
+		said string
+	}{
+		{"a host with room", idle, 2048, "holds 2048 MB for its apps before they start"},
+		// 4096 MB, floor 614: 1300 available spares two DIMMs (1300 - 512 >= 614) and not a third.
+		{"a host with room for two", hostMemory{4096, 1300}, 1280, "starts its apps at 1280 MB of the 1920 MB they are expected to hold: this machine has no more to give"},
+		{"a host under its floor", hostMemory{4096, 500}, 768, "starts its apps at 768 MB of the 1920 MB"},
+		{"a host that could not be read", hostMemory{}, 768, "starts its apps at 768 MB of the 1920 MB"},
+	} {
+		vm := &fakeVM{mb: 768}
+		var said []string
+		cfg.plugAppMemory(context.Background(), c.host, vm.size, vm.add, func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) })
+		if vm.mb != c.held {
+			t.Errorf("%s: the guest holds %d MB, want %d", c.name, vm.mb, c.held)
+		}
+		if len(said) != 1 || !strings.Contains(said[0], c.said) {
+			t.Errorf("%s: said %q, want one line with %q", c.name, said, c.said)
+		}
+	}
+	// A DIMM that could not be plugged stops there, with what was reached.
+	vm := &fakeVM{mb: 768, addErr: errors.New("qmp: no slot")}
+	var said string
+	cfg.plugAppMemory(context.Background(), idle, vm.size, vm.add, func(f string, a ...any) { said = fmt.Sprintf(f, a...) })
+	if vm.mb != 768 || !strings.Contains(said, "starts its apps at 768 MB") || !strings.Contains(said, "no slot") {
+		t.Errorf("a failed plug: the guest holds %d MB, said %q", vm.mb, said)
 	}
 }
 
