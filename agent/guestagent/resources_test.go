@@ -3,6 +3,7 @@ package guestagent
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -328,29 +329,33 @@ func TestResourcesVerbSkipsAAppWithNoUnit(t *testing.T) {
 	}
 }
 
-// The time of the newest kill is read from systemd's own record of it for the unit, and a
-// journal with none, or one that cannot be read, is a zero.
-func TestLastOOMKill(t *testing.T) {
+// The times of the newest kills are read from systemd's own records of them for the unit, and
+// a journal with none, or one that cannot be read, gives none.
+func TestOOMKills(t *testing.T) {
 	const unit = "briard-audiobookshelf.service"
+	rec := func(sec string) string {
+		return sec + ".123456 briard systemd[1]: " + unit + ": The kernel OOM killer killed some processes in this unit.\n"
+	}
 	for _, c := range []struct {
 		name string
 		out  string
 		err  error
-		want int64
+		want []int64
 	}{
-		{"a record", "1764499200.123456 briard systemd[1]: " + unit + ": A process of this unit has been killed by the OOM killer.\n", nil, 1764499200},
-		{"none", "", nil, 0},
-		{"journalctl's own voice", "-- No entries --\n", nil, 0},
-		{"unreadable", "", errors.New("exit status 1"), 0},
+		{"one record", rec("1764499200"), nil, []int64{1764499200}},
+		{"several, oldest first", rec("1764499200") + rec("1764499260") + rec("1764502800"), nil, []int64{1764499200, 1764499260, 1764502800}},
+		{"none", "", nil, nil},
+		{"journalctl's own voice", "-- No entries --\n", nil, nil},
+		{"unreadable", "", errors.New("exit status 1"), nil},
 	} {
 		f := &fakeExec{runFn: func(name string, args []string) ([]byte, error) { return []byte(c.out), c.err }}
-		if got := lastOOMKill(context.Background(), f, unit); got != c.want {
-			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		if got := oomKills(context.Background(), f, unit); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 		// The match is systemd's message for the unit, and nothing narrower or wider.
-		if runIndex(f, 0, "journalctl", "-q", "--no-pager", "-n", "1", "-o", "short-unix",
+		if runIndex(f, 0, "journalctl", "-q", "--no-pager", "-n", "20", "-o", "short-unix",
 			"MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef", "UNIT="+unit) < 0 {
-			t.Errorf("%s: the journal was not asked for the unit's record", c.name)
+			t.Errorf("%s: the journal was not asked for the unit's records", c.name)
 		}
 	}
 }
