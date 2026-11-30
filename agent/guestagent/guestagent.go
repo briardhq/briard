@@ -354,6 +354,11 @@ const (
 	// runs short within seconds. sys.resources carries the same two figures once a minute, with
 	// everything else it measures.
 	verbMemoryRead = "memory.read"
+	// memory.swap sets how many zram devices the guest holds as swap beside the one it boots
+	// with: the host states the number for the DIMMs the VM holds, and the guest adds a device or
+	// drops its newest to match. zram may then hold in proportion to the guest's size, and no
+	// more once the guest has shrunk again.
+	verbMemorySwap = "memory.swap"
 	// app.list names the apps the volume carries, which lets a converged node say what it runs:
 	// converge-at-promotion renders from the volume, so a survivor that never installed anything
 	// runs apps the host was never told about, and the host's node-local cache is written only by
@@ -553,7 +558,7 @@ var guestCapabilities = []string{
 	verbFilesTick, verbFilesTickResult,
 	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupResult, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
 	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBCheckResult, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
-	verbAppPulling, verbStorageFree, verbStorageGrow, verbMemoryOnline, verbMemoryRead, verbDeadmanEpisode,
+	verbAppPulling, verbStorageFree, verbStorageGrow, verbMemoryOnline, verbMemoryRead, verbMemorySwap, verbDeadmanEpisode,
 	verbOSSystem, verbOSState, guestfirmware.VerbOSPowerOff,
 	verbReactorPause, verbReactorResume, verbReactorEvict,
 	verbCertWrite, verbCertRead,
@@ -601,6 +606,8 @@ var besideActs = map[string]bool{
 	verbMemoryOnline: true,
 	// ...and be seen to run short while one does
 	verbMemoryRead: true,
+	// ...and its zram follows its DIMMs while one does
+	verbMemorySwap: true,
 }
 
 // isAct is ServeFrames' lane predicate: anything not declared to run beside acts is one.
@@ -1646,6 +1653,15 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 			}
 			if err := x.WriteFile(autoOnlineBlocks, []byte(zone)); err != nil {
 				return nil, fmt.Errorf("%s: %w", verbMemoryOnline, err)
+			}
+			return nil, nil
+		case verbMemorySwap:
+			var req memorySwapRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			if err := setSwapDevices(ctx, x, req); err != nil {
+				return nil, fmt.Errorf("%s: %w", verbMemorySwap, err)
 			}
 			return nil, nil
 		case verbMemoryRead:
@@ -3275,6 +3291,154 @@ type storageGrowRequest struct {
 	Size int64 `json:"size"`
 }
 
+// memorySwapRequest is memory.swap's: the number of zram devices to hold beside the boot one, the
+// size of one, and, for a drop, what must be left available after it.
+type memorySwapRequest struct {
+	Devices  int   `json:"devices"`
+	DeviceMB int   `json:"device_mb"`
+	KeepKB   int64 `json:"keep_kb,omitempty"`
+}
+
+// The kernel's own switches for zram devices: reading hot_add makes one and answers its number,
+// writing a number to hot_remove takes that one away.
+const (
+	zramHotAdd    = "/sys/class/zram-control/hot_add"
+	zramHotRemove = "/sys/class/zram-control/hot_remove"
+	bootZram      = "zram0"
+)
+
+// errSwapNoRoom is a drop refused: the device holds more than the guest could take back.
+var errSwapNoRoom = errors.New("no room for what the zram device holds")
+
+// swapDevice is one zram device the guest swaps to beside its boot one.
+type swapDevice struct {
+	name     string // zram<n>
+	usedKB   int64
+	priority int
+}
+
+// extraSwapDevices lists the zram devices in use as swap other than the boot one, oldest first.
+// The kernel gives each device added with no priority one below every device before it, and
+// fills them in that order, so the last is the newest and the one filled last.
+func extraSwapDevices(x Executor) ([]swapDevice, error) {
+	b, err := x.ReadFile("/proc/swaps")
+	if err != nil {
+		return nil, err
+	}
+	var devs []swapDevice
+	for _, line := range strings.Split(string(b), "\n")[1:] {
+		f := strings.Fields(line) // /dev/zram1 partition 262140 1024 -2
+		if len(f) != 5 || !strings.HasPrefix(f[0], "/dev/zram") || f[0] == "/dev/"+bootZram {
+			continue
+		}
+		used, err1 := strconv.ParseInt(f[3], 10, 64)
+		prio, err2 := strconv.Atoi(f[4])
+		if err1 != nil || err2 != nil {
+			return nil, fmt.Errorf("/proc/swaps: cannot read %q", line)
+		}
+		devs = append(devs, swapDevice{name: strings.TrimPrefix(f[0], "/dev/"), usedKB: used, priority: prio})
+	}
+	sort.SliceStable(devs, func(i, j int) bool { return devs[i].priority > devs[j].priority })
+	return devs, nil
+}
+
+// setSwapDevices adds zram devices, or drops the newest, until the guest holds req.Devices beside
+// its boot one. The host states the number and the guest counts what it has, so the two cannot
+// drift: an add that failed, or a host restarted between a DIMM and its device, is put right by
+// the next call.
+func setSwapDevices(ctx context.Context, x Executor, req memorySwapRequest) error {
+	if req.Devices < 0 || req.DeviceMB <= 0 {
+		return fmt.Errorf("%d devices of %d MB is not a size", req.Devices, req.DeviceMB)
+	}
+	have, err := extraSwapDevices(x)
+	if err != nil {
+		return err
+	}
+	for n := len(have); n < req.Devices; n++ {
+		if err := addSwapDevice(ctx, x, req.DeviceMB); err != nil {
+			return err
+		}
+	}
+	for n := len(have); n > req.Devices; n-- {
+		if err := dropSwapDevice(ctx, x, have[n-1], req.KeepKB); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addSwapDevice makes one more zram device, with the boot device's compression, and swaps to it.
+// No priority is named: the kernel then fills it after every device before it. A device that
+// could not be made swap is taken away again rather than left half made.
+func addSwapDevice(ctx context.Context, x Executor, mb int) error {
+	b, err := x.ReadFile(zramHotAdd)
+	if err != nil {
+		return fmt.Errorf("add a zram device: %w", err)
+	}
+	id := strings.TrimSpace(string(b))
+	name, sys := "zram"+id, "/sys/block/zram"+id
+	err = func() error {
+		// The boot device's algorithm is the one in brackets: "lzo-rle lzo lz4 [zstd] deflate".
+		if b, err := x.ReadFile("/sys/block/" + bootZram + "/comp_algorithm"); err == nil {
+			if _, rest, ok := strings.Cut(string(b), "["); ok {
+				if algo, _, ok := strings.Cut(rest, "]"); ok {
+					if err := x.WriteFile(sys+"/comp_algorithm", []byte(algo)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if err := x.WriteFile(sys+"/disksize", []byte(strconv.FormatInt(int64(mb)<<20, 10))); err != nil {
+			return err
+		}
+		if out, err := x.Run(ctx, "mkswap", "/dev/"+name); err != nil {
+			return fmt.Errorf("mkswap: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		if out, err := x.Run(ctx, "swapon", "/dev/"+name); err != nil {
+			return fmt.Errorf("swapon: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}()
+	if err != nil {
+		_ = x.WriteFile(zramHotRemove, []byte(id))
+		return fmt.Errorf("make %s swap: %w", name, err)
+	}
+	return nil
+}
+
+// dropSwapDevice empties a zram device back into memory and takes it away. Emptying needs as much
+// memory as the device holds, so it is asked only when the guest's available memory, less that,
+// is at least keepKB, read here and now; a figure that cannot be read, or none given, refuses.
+//
+// swapoff runs in a unit of its own. Without room the kernel kills the swapoff itself and nothing
+// else, which is the failure wanted, but systemd stops the unit a killed process was in: as this
+// agent's child it would take the agent with it.
+func dropSwapDevice(ctx context.Context, x Executor, d swapDevice, keepKB int64) error {
+	b, err := x.ReadFile("/proc/meminfo")
+	if err != nil {
+		return err
+	}
+	if _, avail, _ := parseMeminfo(b); keepKB <= 0 || avail <= 0 || avail-d.usedKB < keepKB {
+		return fmt.Errorf("%w: %s holds %d MB, %d MB are available and %d MB must stay so", errSwapNoRoom, d.name, d.usedKB>>10, avail>>10, keepKB>>10)
+	}
+	if out, err := x.Run(ctx, "systemd-run", "--wait", "--collect", "--quiet", "--unit=briard-swapoff",
+		"--setenv=PATH="+os.Getenv("PATH"), "swapoff", "/dev/"+d.name); err != nil {
+		return fmt.Errorf("swapoff %s: %w: %s", d.name, err, strings.TrimSpace(string(out)))
+	}
+	// The kernel holds the device a moment longer than swapoff takes to return.
+	id := strings.TrimPrefix(d.name, "zram")
+	for try := 0; ; try++ {
+		if err = x.WriteFile(zramHotRemove, []byte(id)); err == nil || try == 8 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if err != nil {
+		return fmt.Errorf("remove %s: %w", d.name, err)
+	}
+	return nil
+}
+
 // memoryReading is memory.read's answer: MemTotal and MemAvailable, in KB.
 type memoryReading struct {
 	TotalKB     int64 `json:"total_kb"`
@@ -3401,6 +3565,17 @@ func (g *Client) MemoryRead(ctx context.Context) (totalKB, availableKB int64, er
 // SupportsMemoryRead reports whether the guest answers memory.read. One that does not is read once
 // a minute, with its resources.
 func (g *Client) SupportsMemoryRead() bool { return g.Supports(verbMemoryRead) }
+
+// MemorySwap sets how many zram devices of deviceMB the guest holds as swap beside its boot one.
+// Dropping one needs keepKB: what the guest must still have available once the device's contents
+// are back in its memory; the guest refuses without that much.
+func (g *Client) MemorySwap(ctx context.Context, devices, deviceMB int, keepKB int64) error {
+	return g.c.Call(ctx, verbMemorySwap, memorySwapRequest{Devices: devices, DeviceMB: deviceMB, KeepKB: keepKB}, nil)
+}
+
+// SupportsMemorySwap reports whether the guest answers memory.swap. One that does not keeps the
+// zram it booted with whatever it grows to.
+func (g *Client) SupportsMemorySwap() bool { return g.Supports(verbMemorySwap) }
 
 // SupportsMemoryOnline reports whether the guest takes the zone of its next DIMM from the host. One
 // that does not onlines every DIMM for its kernel.

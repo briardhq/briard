@@ -188,7 +188,21 @@ type memoryVM interface {
 type memoryOnliner interface {
 	MemoryOnline(ctx context.Context, movable bool) error
 	SupportsMemoryOnline() bool
+	MemorySwap(ctx context.Context, devices, deviceMB int, keepKB int64) error
+	SupportsMemorySwap() bool
 }
+
+// The guest's zram follows its DIMMs: one more zram device for every two DIMMs it holds, each the
+// size of one DIMM, so what zram may hold stays at half the guest's memory or just under, as it
+// is at boot, and is never without bound however far the guest once grew. The kernel takes
+// maxSwapDevices of them beside the boot device; DIMMs past that add none.
+const (
+	maxSwapDevices = 23
+	swapDeviceMB   = platform.MemoryStepMB
+)
+
+// swapDevicesFor is how many zram devices, beside its boot one, a guest holding dimms DIMMs has.
+func swapDevicesFor(dimms int) int { return min(maxSwapDevices, dimms/2) }
 
 // memoryAdding makes naming a DIMM's zone and plugging the DIMM one step. The tick grows the guest
 // and so does an install, off the loop, and the zone one of them named must not be the zone the
@@ -196,12 +210,14 @@ type memoryOnliner interface {
 var memoryAdding sync.Mutex
 
 // addGuestMemory is growth's one step, as growGuestMemory takes it: choose the DIMM's zone from
-// what the VM holds, have the guest online its next DIMM there, plug it. A guest that takes no
-// zone from the host (none to ask, or one without the verb) onlines every DIMM for its kernel, and
-// the DIMM is plugged as that. A zone that could not be named plugs nothing: a DIMM believed
-// movable that the kernel took for itself is a removal refused, but one believed the kernel's
-// that is movable is movable memory the ratio never counted.
-func addGuestMemory(vm memoryVM, g memoryOnliner) func(context.Context) error {
+// what the VM holds, have the guest online its next DIMM there, plug it, and tell the guest how
+// many zram devices go with the DIMMs it now holds. A guest that takes no zone from the host (none
+// to ask, or one without the verb) onlines every DIMM for its kernel, and the DIMM is plugged as
+// that. A zone that could not be named plugs nothing: a DIMM believed movable that the kernel
+// took for itself is a removal refused, but one believed the kernel's that is movable is movable
+// memory the ratio never counted. A zram device that could not be added is said and no more: the
+// DIMM is in, and the next step states the number again.
+func addGuestMemory(vm memoryVM, g memoryOnliner, logf func(string, ...any)) func(context.Context) error {
 	return func(ctx context.Context) error {
 		memoryAdding.Lock()
 		defer memoryAdding.Unlock()
@@ -216,7 +232,15 @@ func addGuestMemory(vm memoryVM, g memoryOnliner) func(context.Context) error {
 		if err := g.MemoryOnline(ctx, movable); err != nil {
 			return fmt.Errorf("name the zone of the guest's next DIMM: %w", err)
 		}
-		return vm.AddMemory(ctx, movable)
+		if err := vm.AddMemory(ctx, movable); err != nil {
+			return err
+		}
+		if g.SupportsMemorySwap() {
+			if err := g.MemorySwap(ctx, swapDevicesFor(len(m.DIMMs)+1), swapDeviceMB, 0); err != nil {
+				logf("memory: the guest's zram did not follow its %d DIMMs: %v", len(m.DIMMs)+1, err)
+			}
+		}
+		return nil
 	}
 }
 
@@ -274,27 +298,32 @@ type memoryGrower struct {
 	refusedAt     time.Time // when the host last had nothing to give
 }
 
-// decide reports whether the guest should grow by a step now, given this cycle's reading: the
-// level as read this cycle, the pressure as last sampled. An unread guest (no MemTotal) says
-// nothing, so it clears the clock rather than extending it: a condition must hold across
-// readings that were actually taken.
-func (m *memoryGrower) decide(now time.Time, r *telemetry.NodeResources) bool {
+// decide reports how many steps the guest should grow by now, given this cycle's reading: the
+// level as read this cycle, the pressure as last sampled. None, one, or two when the reading is
+// under half the floor: a guest that far down has less time than one step buys it. An unread
+// guest (no MemTotal) says nothing, so it clears the clock rather than extending it: a condition
+// must hold across readings that were actually taken.
+func (m *memoryGrower) decide(now time.Time, r *telemetry.NodeResources) int {
 	if r == nil || r.MemTotalKB == 0 {
 		m.pressureSince = time.Time{}
-		return false
+		return 0
 	}
-	low := r.MemAvailableKB < growthFloorKB(r.MemTotalKB)
+	floor := growthFloorKB(r.MemTotalKB)
+	low := r.MemAvailableKB < floor
 	pressure := heldFor(&m.pressureSince, now, r.MemPSISome60 > memPressurePct)
 	if !m.refusedAt.IsZero() && now.Sub(m.refusedAt) < memRefusedFor {
-		return false
+		return 0
 	}
 	paced := !m.lastGrow.IsZero() && now.Sub(m.lastGrow) < memGrowCooldown
 	if !low && (pressure < memPressureFor || paced) {
-		return false
+		return 0
 	}
 	m.lastGrow = now
 	m.pressureSince = time.Time{}
-	return true
+	if r.MemAvailableKB < floor/2 {
+		return 2
+	}
+	return 1
 }
 
 // refused records that the host had nothing to give at now, which holds both rules back for
@@ -369,17 +398,19 @@ type memoryShrinker struct {
 	quietSince time.Time
 	asked      string    // the DIMM last asked for, until the VM says what became of it
 	askedAt    time.Time // ...and when
+	swapKept   bool      // the last ask stopped at a zram device the guest would not drop: said once
 }
 
 // restart clears the room clocks: the guest was just grown, so no DIMM has room to go.
 func (s *memoryShrinker) restart() { s.roomSince = nil }
 
 // shrink is one sample's worth of taking memory back: it settles what the last removal became,
-// keeps each DIMM's clock, and asks for at most one DIMM whose conditions have held for window:
+// keeps each DIMM's clock, and asks for at most one DIMM whose conditions have held for window
+// (taking first, through sw, the zram device a pair of DIMMs carries when this one breaks the pair):
 // memShrinkWindow, or no time at all when the host is under its own floor (hostMemory.short), since
 // memory the guest is not using is then what the host is missing. The VM is read only when the sample has
 // room for a step to go or a removal is unsettled, so a guest with nothing to spare costs nothing.
-func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry.NodeResources, vm memoryVM, window time.Duration, logf func(string, ...any)) {
+func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry.NodeResources, vm memoryVM, sw memoryOnliner, window time.Duration, logf func(string, ...any)) {
 	if r == nil || r.MemTotalKB == 0 {
 		s.roomSince, s.quietSince = nil, time.Time{}
 		return
@@ -448,6 +479,26 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 	s.roomSince = since
 	if ask == "" {
 		return
+	}
+	// A release that breaks a pair of DIMMs takes the pair's zram device first (swapDevicesFor).
+	// The guest drops it only with room for what it holds beside the room the DIMM needs, and a
+	// device that stays keeps its DIMM: the clocks run on, and the next sample asks again.
+	if n := len(m.DIMMs); sw != nil && sw.SupportsMemorySwap() && swapDevicesFor(n-1) < swapDevicesFor(n) {
+		var goneKB int64
+		for _, d := range m.DIMMs {
+			if d.ID == ask {
+				goneKB = int64(d.MB) << 10
+			}
+		}
+		keepKB := goneKB + memShrinkRoom*growthFloorKB(r.MemTotalKB-goneKB)
+		if err := sw.MemorySwap(ctx, swapDevicesFor(n-1), swapDeviceMB, keepKB); err != nil {
+			if !s.swapKept {
+				logf("memory: %s stays for now: the guest kept the zram device that goes with it (%v)", ask, err)
+			}
+			s.swapKept = true
+			return
+		}
+		s.swapKept = false
 	}
 	if err := vm.RemoveMemory(ctx, ask); err != nil {
 		logf("memory: %v", err)

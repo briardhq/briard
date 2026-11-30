@@ -599,10 +599,10 @@ func TestMemoryArg(t *testing.T) {
 		want     string
 	}{
 		{1024, 0, "1024"},
-		{1024, 1024, "1024"},                                             // no room: nothing to reserve
-		{1024, 3072, "1024,slots=4,maxmem=3072M"},                        // 2 GB = four 512 MB steps
-		{1024, 3000, "1024,slots=4,maxmem=3000M"},                        // a partial step still needs a slot
-		{1024, 1024 + 300*MemoryStepMB, "1024,slots=256,maxmem=154624M"}, // capped at QEMU's limit
+		{1024, 1024, "1024"},                                            // no room: nothing to reserve
+		{1024, 3072, "1024,slots=8,maxmem=3072M"},                       // 2 GB = eight steps
+		{1024, 3000, "1024,slots=8,maxmem=3000M"},                       // a partial step still needs a slot
+		{1024, 1024 + 300*MemoryStepMB, "1024,slots=256,maxmem=77824M"}, // capped at QEMU's limit
 	} {
 		if got := memoryArg(QEMUSpec{MemoryMB: c.mem, MaxMemoryMB: c.max}); got != c.want {
 			t.Errorf("memoryArg(%d, %d) = %q, want %q", c.mem, c.max, got, c.want)

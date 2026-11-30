@@ -75,7 +75,7 @@ func (v *fakeVM) add(context.Context) error {
 		return v.addErr
 	}
 	v.adds++
-	v.mb += 512
+	v.mb += platform.MemoryStepMB
 	return nil
 }
 
@@ -83,7 +83,7 @@ func (v *fakeVM) add(context.Context) error {
 // grew before an agent restart keeps growing from where it is.
 func TestGrowGuestMemoryGrowsFromTheVMsOwnSize(t *testing.T) {
 	vm := &fakeVM{mb: 1536}
-	for _, want := range []int{2048, 2560} {
+	for _, want := range []int{1792, 2048} {
 		got, err := growGuestMemory(context.Background(), idle, vm.size, vm.add)
 		if err != nil || got != want {
 			t.Fatalf("grow = %d, %v; want %d", got, err, want)
@@ -120,8 +120,8 @@ func TestGrowGuestMemoryFailures(t *testing.T) {
 	}
 	// A host that would not keep its floor: nothing is asked of QEMU at all.
 	vm = &fakeVM{mb: 1536}
-	if _, err := growGuestMemory(context.Background(), hostMemory{3584, 900}, vm.size, vm.add); !errors.Is(err, errNoHostMemory) || vm.adds != 0 {
-		t.Errorf("err = %v, adds = %d; want errNoHostMemory and no add (900 - 512 is under the floor of 537)", err, vm.adds)
+	if _, err := growGuestMemory(context.Background(), hostMemory{3584, 700}, vm.size, vm.add); !errors.Is(err, errNoHostMemory) || vm.adds != 0 {
+		t.Errorf("err = %v, adds = %d; want errNoHostMemory and no add (700 less a step is under the floor of 537)", err, vm.adds)
 	}
 	// ...nor of one whose memory could not be read.
 	if _, err := growGuestMemory(context.Background(), hostMemory{}, vm.size, vm.add); !errors.Is(err, errNoHostMemory) || vm.adds != 0 {
@@ -139,7 +139,7 @@ func memSample(availMB int, psi float64) *telemetry.NodeResources {
 func feed(m *memoryGrower, t0 time.Time, d time.Duration, s *telemetry.NodeResources) []time.Duration {
 	var fired []time.Duration
 	for at := time.Duration(0); at <= d; at += 5 * time.Second {
-		if m.decide(t0.Add(at), s) {
+		if m.decide(t0.Add(at), s) > 0 {
 			fired = append(fired, at)
 		}
 	}
@@ -187,7 +187,7 @@ func TestTheLevelIsNotPaced(t *testing.T) {
 	if got := feed(m, t0, time.Minute, memSample(600, 50)); fmt.Sprint(got) != fmt.Sprint([]time.Duration{time.Minute}) {
 		t.Fatalf("pressure fired at %v, want once at a minute", got)
 	}
-	if !m.decide(t0.Add(time.Minute+5*time.Second), memSample(200, 0)) {
+	if m.decide(t0.Add(time.Minute+5*time.Second), memSample(200, 0)) == 0 {
 		t.Error("a guest under its floor waited for the cooldown")
 	}
 }
@@ -197,14 +197,14 @@ func TestTheLevelIsNotPaced(t *testing.T) {
 func TestARefusalHoldsGrowthBackForAMinute(t *testing.T) {
 	t0 := time.Unix(1_800_000_000, 0)
 	m := &memoryGrower{}
-	if !m.decide(t0, memSample(200, 0)) {
+	if m.decide(t0, memSample(200, 0)) == 0 {
 		t.Fatal("a guest under its floor did not ask")
 	}
 	m.refused(t0)
 	if got := feed(m, t0.Add(5*time.Second), memRefusedFor-10*time.Second, memSample(200, 50)); got != nil {
 		t.Errorf("asked again %v after a refusal, inside %s", got, memRefusedFor)
 	}
-	if !m.decide(t0.Add(memRefusedFor), memSample(200, 0)) {
+	if m.decide(t0.Add(memRefusedFor), memSample(200, 0)) == 0 {
 		t.Errorf("did not ask again %s after the refusal", memRefusedFor)
 	}
 }
@@ -270,8 +270,8 @@ func TestMemoryNeededCountsTheInstalledAppOnce(t *testing.T) {
 func TestGrowGuestMemoryTo(t *testing.T) {
 	// Short by more than one step: grown step by step until it holds the target.
 	vm := &fakeVM{mb: 1024}
-	if err := growGuestMemoryTo(context.Background(), 1900, idle, vm.size, vm.add); err != nil || vm.mb != 2048 || vm.adds != 2 {
-		t.Errorf("err = %v, size = %d, adds = %d; want 2048 after 2 adds", err, vm.mb, vm.adds)
+	if err := growGuestMemoryTo(context.Background(), 1900, idle, vm.size, vm.add); err != nil || vm.mb != 2048 || vm.adds != 4 {
+		t.Errorf("err = %v, size = %d, adds = %d; want 2048 after 4 adds", err, vm.mb, vm.adds)
 	}
 	// Already there: nothing is added.
 	vm = &fakeVM{mb: 2048}
@@ -281,7 +281,7 @@ func TestGrowGuestMemoryTo(t *testing.T) {
 	// A target the host cannot give in full is refused up front -- not half-reached.
 	vm = &fakeVM{mb: 1024}
 	if err := growGuestMemoryTo(context.Background(), 3000, hostMemory{4096, 2000}, vm.size, vm.add); !errors.Is(err, errNoHostMemory) || vm.adds != 0 {
-		t.Errorf("err = %v, adds = %d; want errNoHostMemory with nothing added (four steps of an available 2000 leave less than the floor)", err, vm.adds)
+		t.Errorf("err = %v, adds = %d; want errNoHostMemory with nothing added (eight steps of an available 2000 leave less than the floor)", err, vm.adds)
 	}
 	// ...unless the guest already holds it (it booted there, above what the host could grow it to).
 	vm = &fakeVM{mb: 3072}
@@ -338,7 +338,7 @@ func (v *fakeMemVM) Memory(context.Context) (platform.Memory, error) {
 }
 
 func (v *fakeMemVM) AddMemory(_ context.Context, movable bool) error {
-	v.mem.DIMMs = append(v.mem.DIMMs, platform.DIMM{ID: fmt.Sprintf("d%d", len(v.mem.DIMMs)), MB: 512, Movable: movable})
+	v.mem.DIMMs = append(v.mem.DIMMs, platform.DIMM{ID: fmt.Sprintf("d%d", len(v.mem.DIMMs)), MB: platform.MemoryStepMB, Movable: movable})
 	return nil
 }
 
@@ -361,16 +361,19 @@ func (v *fakeMemVM) RemoveMemory(_ context.Context, id string) error {
 func dimms(base int, zones string) platform.Memory {
 	m := platform.Memory{BaseMB: base}
 	for i, z := range zones {
-		m.DIMMs = append(m.DIMMs, platform.DIMM{ID: fmt.Sprintf("d%d", i), MB: 512, Movable: z == 'm'})
+		m.DIMMs = append(m.DIMMs, platform.DIMM{ID: fmt.Sprintf("d%d", i), MB: platform.MemoryStepMB, Movable: z == 'm'})
 	}
 	return m
 }
 
-// fakeOnliner is the guest as the zone choice asks it.
+// fakeOnliner is the guest as the zone choice and the zram count ask it.
 type fakeOnliner struct {
-	old   bool
-	err   error
-	zones []bool
+	old     bool
+	err     error
+	zones   []bool
+	swaps   []int   // every device count the host stated
+	keeps   []int64 // ...and what it said must be left, in KB
+	swapErr error
 }
 
 func (o *fakeOnliner) SupportsMemoryOnline() bool { return !o.old }
@@ -380,14 +383,19 @@ func (o *fakeOnliner) MemoryOnline(_ context.Context, movable bool) error {
 	}
 	return o.err
 }
+func (o *fakeOnliner) SupportsMemorySwap() bool { return !o.old }
+func (o *fakeOnliner) MemorySwap(_ context.Context, devices, deviceMB int, keepKB int64) error {
+	o.swaps, o.keeps = append(o.swaps, devices), append(o.keeps, keepKB)
+	return o.swapErr
+}
 
 // DIMMs are movable until one more would take the movable memory past three times the kernel's;
 // that one is the kernel's and makes room for three after it. The guest is told each DIMM's zone
 // before it is plugged, the ratio holds after every step, and growth never stops for it.
 func TestEachDIMMsZoneKeepsTheRatioWithoutEndingGrowth(t *testing.T) {
 	vm, g := &fakeMemVM{mem: dimms(1024, "")}, &fakeOnliner{}
-	add := addGuestMemory(vm, g)
-	want := "mmmmmmkmmmkmmm"
+	add := addGuestMemory(vm, g, t.Logf)
+	want := "mmmmmmmmmmmmkmmmkmmm"
 	for i := range want {
 		if err := add(context.Background()); err != nil {
 			t.Fatal(err)
@@ -401,12 +409,12 @@ func TestEachDIMMsZoneKeepsTheRatioWithoutEndingGrowth(t *testing.T) {
 		}
 	}
 	// DIMMs the guest onlined for its kernel count as the kernel's: two of them make room for
-	// twelve movable ones, not six.
-	if m := dimms(1024, "kkmmmmmmmmmmm"); !nextDIMMMovable(m) {
-		t.Error("eleven movable DIMMs over 2 GB of kernel memory leave room for a twelfth")
+	// eighteen movable ones, not twelve.
+	if m := dimms(1024, "kk"+strings.Repeat("m", 17)); !nextDIMMMovable(m) {
+		t.Error("seventeen movable DIMMs over 1.5 GB of kernel memory leave room for an eighteenth")
 	}
-	if m := dimms(1024, "kkmmmmmmmmmmmm"); nextDIMMMovable(m) {
-		t.Error("a thirteenth would pass the ratio")
+	if m := dimms(1024, "kk"+strings.Repeat("m", 18)); nextDIMMMovable(m) {
+		t.Error("a nineteenth would pass the ratio")
 	}
 }
 
@@ -415,7 +423,7 @@ func TestEachDIMMsZoneKeepsTheRatioWithoutEndingGrowth(t *testing.T) {
 func TestAGuestThatTakesNoZoneGetsKernelDIMMs(t *testing.T) {
 	for _, g := range []memoryOnliner{nil, &fakeOnliner{old: true}} {
 		vm := &fakeMemVM{mem: dimms(1024, "")}
-		if err := addGuestMemory(vm, g)(context.Background()); err != nil {
+		if err := addGuestMemory(vm, g, t.Logf)(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if len(vm.mem.DIMMs) != 1 || vm.mem.DIMMs[0].Movable || vm.reads != 0 {
@@ -423,17 +431,17 @@ func TestAGuestThatTakesNoZoneGetsKernelDIMMs(t *testing.T) {
 		}
 	}
 	vm := &fakeMemVM{mem: dimms(1024, "")}
-	if err := addGuestMemory(vm, &fakeOnliner{err: errors.New("channel down")})(context.Background()); err == nil || len(vm.mem.DIMMs) != 0 {
+	if err := addGuestMemory(vm, &fakeOnliner{err: errors.New("channel down")}, t.Logf)(context.Background()); err == nil || len(vm.mem.DIMMs) != 0 {
 		t.Errorf("err = %v with %d DIMMs plugged; a zone that was not named must plug nothing", err, len(vm.mem.DIMMs))
 	}
 	vm = &fakeMemVM{memErr: errors.New("no monitor")}
-	if err := addGuestMemory(vm, &fakeOnliner{})(context.Background()); err == nil || len(vm.mem.DIMMs) != 0 {
+	if err := addGuestMemory(vm, &fakeOnliner{}, t.Logf)(context.Background()); err == nil || len(vm.mem.DIMMs) != 0 {
 		t.Errorf("err = %v with %d DIMMs plugged; DIMMs that could not be read must plug nothing", err, len(vm.mem.DIMMs))
 	}
 }
 
 // shrinkRun feeds the shrinker a sample a minute, taken from the guest as it then is: every DIMM
-// that has left takes its 512 MB out of both numbers. It returns the minute each DIMM was asked at.
+// that has left takes its size out of both numbers. It returns the minute each DIMM was asked at.
 func shrinkRun(s *memoryShrinker, vm *fakeMemVM, minutes int, sample func(minute int) (availMB, totalMB int, psi float64), logf func(string, ...any)) map[string]int {
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -442,10 +450,10 @@ func shrinkRun(s *memoryShrinker, vm *fakeMemVM, minutes int, sample func(minute
 	at, start := map[string]int{}, len(vm.mem.DIMMs)
 	for minute := 0; minute <= minutes; minute++ {
 		avail, total, psi := sample(minute)
-		left := 512 * (start - len(vm.mem.DIMMs))
+		left := platform.MemoryStepMB * (start - len(vm.mem.DIMMs))
 		r := &telemetry.NodeResources{MemAvailableKB: int64(avail-left) << 10, MemTotalKB: int64(total-left) << 10, MemPSISome60: psi}
 		n := len(vm.asked)
-		s.shrink(context.Background(), t0.Add(time.Duration(minute)*time.Minute), r, vm, memShrinkWindow(), logf)
+		s.shrink(context.Background(), t0.Add(time.Duration(minute)*time.Minute), r, vm, nil, memShrinkWindow(), logf)
 		if len(vm.asked) > n {
 			at[vm.asked[n]] = minute
 		}
@@ -473,9 +481,9 @@ func TestABreakRestartsOnlyTheClocksOfTheDIMMsItBroke(t *testing.T) {
 	vm := &fakeMemVM{mem: dimms(1024, "mm")}
 	at := shrinkRun(&memoryShrinker{}, vm, 45, func(minute int) (int, int, float64) {
 		if minute == 10 {
-			return 1500, 2000, 0 // room for one DIMM to go, not for two
+			return 900, 1500, 0 // room for one DIMM to go, not for two
 		}
-		return 1900, 2000, 0
+		return 1400, 1500, 0
 	}, nil)
 	if at["d1"] != 30 || at["d0"] != 41 {
 		t.Errorf("asked at %v, want d1 at minute 30 and d0 at 41, thirty minutes after its break", at)
@@ -486,23 +494,23 @@ func TestABreakRestartsOnlyTheClocksOfTheDIMMsItBroke(t *testing.T) {
 // from when it came back.
 func TestNoRoomAsksNothingAndReadsNothing(t *testing.T) {
 	vm := &fakeMemVM{mem: dimms(1024, "m")}
-	if at := shrinkRun(&memoryShrinker{}, vm, 90, steady(1000, 1500), nil); len(at) != 0 || vm.reads != 0 {
-		t.Errorf("asked %v after %d reads of the VM, want neither: 488 MB would be left, under twice the floor", at, vm.reads)
+	if at := shrinkRun(&memoryShrinker{}, vm, 90, steady(700, 1280), nil); len(at) != 0 || vm.reads != 0 {
+		t.Errorf("asked %v after %d reads of the VM, want neither: 444 MB would be left, under twice the floor", at, vm.reads)
 	}
 	s := &memoryShrinker{}
 	at := shrinkRun(s, vm, 70, func(minute int) (int, int, float64) {
 		if minute == 29 {
-			return 1000, 1500, 0
+			return 700, 1280, 0
 		}
-		return 1300, 1500, 0
+		return 900, 1280, 0
 	}, nil)
 	if at["d0"] != 60 {
 		t.Errorf("asked at %v, want minute 60: thirty minutes after the room came back at 30", at)
 	}
 	// A sample that was not read says nothing, and restarts the clocks the same way.
 	vm, s = &fakeMemVM{mem: dimms(1024, "m")}, &memoryShrinker{}
-	shrinkRun(s, vm, 29, steady(1300, 1500), nil)
-	s.shrink(context.Background(), time.Unix(1_700_000_000, 0).Add(29*time.Minute+30*time.Second), &telemetry.NodeResources{}, vm, memShrinkWindow(), t.Logf)
+	shrinkRun(s, vm, 29, steady(900, 1280), nil)
+	s.shrink(context.Background(), time.Unix(1_700_000_000, 0).Add(29*time.Minute+30*time.Second), &telemetry.NodeResources{}, vm, nil, memShrinkWindow(), t.Logf)
 	if len(s.roomSince) != 0 || !s.quietSince.IsZero() {
 		t.Errorf("an unread sample left clocks running: %v, %v", s.roomSince, s.quietSince)
 	}
@@ -528,17 +536,17 @@ func TestPressureMustBeQuietForTheWindowToo(t *testing.T) {
 // ratio would hold without it, which is once the newest movable DIMM has gone. The movable DIMMs
 // older than it do not wait for its clock.
 func TestAKernelDIMMIsNotTakenFromUnderMovableMemory(t *testing.T) {
-	vm := &fakeMemVM{mem: dimms(1024, "mmmmmmkm")}
-	vm.mem.DIMMs[7].Refused = true
-	at := shrinkRun(&memoryShrinker{}, vm, 65, steady(4900, 5000), nil)
-	if got, want := fmt.Sprint(vm.asked), "[d5 d4 d3 d2 d1 d0 d6]"; got != want || at["d5"] != 30 || at["d0"] != 35 || at["d6"] != 61 {
-		t.Errorf("asked %s at %v, want %s: d5 to d0 at minutes 30 to 35, and d6 at 61", got, at, want)
+	vm := &fakeMemVM{mem: dimms(1024, "mmmmmmmmmmmmkm")}
+	vm.mem.DIMMs[13].Refused = true
+	at := shrinkRun(&memoryShrinker{}, vm, 65, steady(4500, 4608), nil)
+	if got, want := fmt.Sprint(vm.asked), "[d11 d10 d9 d8 d7 d6 d5 d4 d3 d2 d1 d0 d12]"; got != want || at["d11"] != 30 || at["d0"] != 41 || at["d12"] != 61 {
+		t.Errorf("asked %s at %v, want %s: d11 to d0 at minutes 30 to 41, and d12 at 61", got, at, want)
 	}
 	// Whatever its clock says, it is not asked while a newer movable DIMM is still to go.
 	vm = &fakeMemVM{mem: dimms(1024, "km")}
 	t0 := time.Unix(1_700_000_000, 0)
 	s := &memoryShrinker{roomSince: map[string]time.Time{"d0": t0.Add(-time.Hour)}, quietSince: t0.Add(-time.Hour)}
-	s.shrink(context.Background(), t0, &telemetry.NodeResources{MemAvailableKB: 1900 << 10, MemTotalKB: 2000 << 10}, vm, memShrinkWindow(), t.Logf)
+	s.shrink(context.Background(), t0, &telemetry.NodeResources{MemAvailableKB: 1900 << 10, MemTotalKB: 2000 << 10}, vm, nil, memShrinkWindow(), t.Logf)
 	if len(vm.asked) != 0 {
 		t.Errorf("asked %v: the kernel's DIMM went before the movable one above it", vm.asked)
 	}
@@ -566,7 +574,7 @@ func TestOneRemovalAtATimeAndARefusalIsSaidOnce(t *testing.T) {
 		if len(vm.mem.DIMMs) == 1 && minute > leftAt {
 			vm.mem.FreedMB = 0
 		}
-		return 1900, 2000, 0
+		return 1400, 1500, 0
 	}, nil)
 	if at["d1"] != 30 || at["d0"] != 62 {
 		t.Errorf("asked at %v, want d1 at minute 30 and d0 at 62, thirty minutes after d1 was gone", at)
@@ -607,29 +615,137 @@ func TestTheShrinkWindowOutlastsGrowthsWindows(t *testing.T) {
 // is one under pressure.
 func TestAShortHostIsGivenBackAtOnceWhatTheGuestHasRoomFor(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0)
-	// A 2 GB guest, two movable DIMMs: room for one to go needs 512 + 2 x 256 MB available.
+	// A 2 GB guest, two movable DIMMs: room for one to go needs its 256 MB and twice the floor of 262.
 	roomy := &telemetry.NodeResources{MemAvailableKB: 1100 << 10, MemTotalKB: 2000 << 10}
-	tight := &telemetry.NodeResources{MemAvailableKB: 900 << 10, MemTotalKB: 2000 << 10}
+	tight := &telemetry.NodeResources{MemAvailableKB: 700 << 10, MemTotalKB: 2000 << 10}
 	pressed := &telemetry.NodeResources{MemAvailableKB: 1100 << 10, MemTotalKB: 2000 << 10, MemPSISome60: 8}
 
 	vm, s := &fakeMemVM{mem: dimms(1024, "mm")}, &memoryShrinker{}
-	s.shrink(context.Background(), t0, roomy, vm, 0, t.Logf)
+	s.shrink(context.Background(), t0, roomy, vm, nil, 0, t.Logf)
 	if fmt.Sprint(vm.asked) != "[d1]" {
 		t.Errorf("asked %v on the first sample with room, want the newest DIMM", vm.asked)
 	}
 	// ...and with the window the same sample asks nothing.
 	vm, s = &fakeMemVM{mem: dimms(1024, "mm")}, &memoryShrinker{}
-	s.shrink(context.Background(), t0, roomy, vm, memShrinkWindow(), t.Logf)
+	s.shrink(context.Background(), t0, roomy, vm, nil, memShrinkWindow(), t.Logf)
 	if len(vm.asked) != 0 {
 		t.Errorf("asked %v on the first sample, inside the window", vm.asked)
 	}
 	for name, r := range map[string]*telemetry.NodeResources{"no room": tight, "pressure": pressed} {
 		vm, s = &fakeMemVM{mem: dimms(1024, "mm")}, &memoryShrinker{}
 		for i := range 3 {
-			s.shrink(context.Background(), t0.Add(time.Duration(i)*time.Minute), r, vm, 0, t.Logf)
+			s.shrink(context.Background(), t0.Add(time.Duration(i)*time.Minute), r, vm, nil, 0, t.Logf)
 		}
 		if len(vm.asked) != 0 {
 			t.Errorf("%s: asked %v of a guest that cannot spare it, short host or not", name, vm.asked)
 		}
+	}
+}
+
+// A reading under the floor adds one DIMM, and one under half the floor adds two: a guest that
+// far down has less time than one step buys it. Pressure adds one.
+func TestAReadingFarUnderTheFloorAddsTwoDIMMs(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	for _, c := range []struct {
+		availMB, want int
+	}{{600, 0}, {256, 0}, {255, 1}, {128, 1}, {127, 2}, {10, 2}} {
+		if got := (&memoryGrower{}).decide(t0, memSample(c.availMB, 0)); got != c.want {
+			t.Errorf("%d MB available of a 1 GB guest: %d steps, want %d", c.availMB, got, c.want)
+		}
+	}
+	m := &memoryGrower{}
+	m.decide(t0, memSample(600, 50))
+	if got := m.decide(t0.Add(time.Minute), memSample(600, 50)); got != 1 {
+		t.Errorf("pressure for a minute: %d steps, want 1", got)
+	}
+}
+
+// The guest holds one more zram device for every two DIMMs, up to what its kernel takes.
+func TestOneZramDeviceForEveryTwoDIMMs(t *testing.T) {
+	for dimms, want := range map[int]int{0: 0, 1: 0, 2: 1, 3: 1, 4: 2, 45: 22, 46: 23, 47: 23, 200: 23} {
+		if got := swapDevicesFor(dimms); got != want {
+			t.Errorf("%d DIMMs: %d devices, want %d", dimms, got, want)
+		}
+	}
+	// Each step states the number for the DIMMs the guest then holds: the second of a pair adds
+	// the device. A device that could not be added does not undo the DIMM.
+	vm, g := &fakeMemVM{mem: dimms(1024, "")}, &fakeOnliner{}
+	add := addGuestMemory(vm, g, t.Logf)
+	for range 5 {
+		if err := add(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fmt.Sprint(g.swaps) != "[0 1 1 2 2]" || fmt.Sprint(g.keeps) != "[0 0 0 0 0]" {
+		t.Errorf("stated %v (keep %v), want [0 1 1 2 2] and no figure: growth never drops a device", g.swaps, g.keeps)
+	}
+	vm, g = &fakeMemVM{mem: dimms(1024, "m")}, &fakeOnliner{swapErr: errors.New("mkswap: no")}
+	said := 0
+	logf := func(f string, a ...any) {
+		if strings.Contains(f, "zram did not follow") {
+			said++
+		}
+	}
+	if err := addGuestMemory(vm, g, logf)(context.Background()); err != nil || len(vm.mem.DIMMs) != 2 || said != 1 {
+		t.Errorf("err %v, %d DIMMs, said %d times; want the DIMM in and the device's failure said", err, len(vm.mem.DIMMs), said)
+	}
+	// A guest without the verb is not asked.
+	vm, g = &fakeMemVM{mem: dimms(1024, "m")}, &fakeOnliner{}
+	old := &oldSwapGuest{g}
+	if err := addGuestMemory(vm, old, t.Logf)(context.Background()); err != nil || len(g.swaps) != 0 {
+		t.Errorf("err %v, stated %v to a guest without the verb", err, g.swaps)
+	}
+}
+
+// oldSwapGuest takes a DIMM's zone from the host and knows nothing of zram devices.
+type oldSwapGuest struct{ *fakeOnliner }
+
+func (oldSwapGuest) SupportsMemorySwap() bool { return false }
+
+// A release that breaks a pair of DIMMs takes the pair's zram device first, telling the guest what
+// must be left: the DIMM's own size and twice the floor of the guest without it. One that leaves a
+// pair whole asks nothing of zram. A device the guest keeps keeps its DIMM, and that is said once.
+func TestAReleaseThatBreaksAPairDropsItsZramDeviceFirst(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	roomy := &telemetry.NodeResources{MemAvailableKB: 1500 << 10, MemTotalKB: 2000 << 10}
+	keep := int64(256<<10) + memShrinkRoom*growthFloorKB((2000-256)<<10)
+
+	// Three DIMMs: the third leaves the pair below it whole; the second breaks it.
+	vm, g, s := &fakeMemVM{mem: dimms(1024, "mmm")}, &fakeOnliner{}, &memoryShrinker{}
+	s.shrink(context.Background(), t0, roomy, vm, g, 0, t.Logf)
+	if fmt.Sprint(vm.asked) != "[d2]" || len(g.swaps) != 0 {
+		t.Fatalf("asked %v, stated %v; want d2 gone and nothing asked of zram", vm.asked, g.swaps)
+	}
+	s.shrink(context.Background(), t0.Add(time.Minute), roomy, vm, g, 0, t.Logf)
+	if fmt.Sprint(vm.asked) != "[d2 d1]" || fmt.Sprint(g.swaps) != "[0]" || g.keeps[0] != keep {
+		t.Errorf("asked %v, stated %v keeping %v KB; want d1 gone after zram was told 0 devices, keeping %d KB", vm.asked, g.swaps, g.keeps, keep)
+	}
+
+	// The guest keeps the device (no room for what it holds): the DIMM stays, said once, and is
+	// asked for again at each sample until the device goes.
+	vm, g, s = &fakeMemVM{mem: dimms(1024, "mm")}, &fakeOnliner{swapErr: errors.New("no room for what the zram device holds")}, &memoryShrinker{}
+	said := 0
+	logf := func(f string, a ...any) {
+		if strings.Contains(f, "stays for now") {
+			said++
+		}
+	}
+	for i := range 3 {
+		s.shrink(context.Background(), t0.Add(time.Duration(i)*time.Minute), roomy, vm, g, 0, logf)
+	}
+	if len(vm.asked) != 0 || len(g.swaps) != 3 || said != 1 {
+		t.Errorf("asked %v, zram told %d times, said %d times; want no DIMM asked for, zram told at each sample, said once", vm.asked, len(g.swaps), said)
+	}
+	g.swapErr = nil
+	s.shrink(context.Background(), t0.Add(3*time.Minute), roomy, vm, g, 0, logf)
+	if fmt.Sprint(vm.asked) != "[d1]" {
+		t.Errorf("asked %v once the device went, want d1", vm.asked)
+	}
+
+	// A guest without the verb gives its DIMMs back as before.
+	vm, g, s = &fakeMemVM{mem: dimms(1024, "mm")}, &fakeOnliner{}, &memoryShrinker{}
+	s.shrink(context.Background(), t0, roomy, vm, &oldSwapGuest{g}, 0, t.Logf)
+	if fmt.Sprint(vm.asked) != "[d1]" || len(g.swaps) != 0 {
+		t.Errorf("asked %v, stated %v; want d1 gone and zram not asked", vm.asked, g.swaps)
 	}
 }

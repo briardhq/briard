@@ -2574,3 +2574,88 @@ func TestMemoryReadIsOneFileAndNoProcess(t *testing.T) {
 		t.Error("memory.read must be advertised and must run beside an act")
 	}
 }
+
+// memory.swap makes the guest hold the number of zram devices the host states, beside the one it
+// boots with: it adds one with the boot device's compression and no priority (so the kernel fills
+// it last), or drops its newest. A drop is asked only with room for what the device holds, read
+// at that moment, and its swapoff runs in a unit of its own.
+func TestMemorySwapAddsAndDropsZramDevices(t *testing.T) {
+	const header = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+	const boot = "/dev/zram0                              partition\t459772\t\t300000\t\t5\n"
+	const one = "/dev/zram1                              partition\t262140\t\t10240\t\t-2\n"
+	const two = "/dev/zram2                              partition\t262140\t\t51200\t\t-3\n"
+	guest := func(swaps string, availKB int) *fakeExec {
+		x := &fakeExec{}
+		_ = x.WriteFile("/proc/swaps", []byte(header+swaps))
+		_ = x.WriteFile("/proc/meminfo", []byte(fmt.Sprintf("MemTotal: 1400000 kB\nMemAvailable: %d kB\n", availKB)))
+		_ = x.WriteFile("/sys/block/zram0/comp_algorithm", []byte("lzo-rle lzo lz4 [zstd] deflate\n"))
+		_ = x.WriteFile(zramHotAdd, []byte("1\n"))
+		return x
+	}
+	call := func(x *fakeExec, payload string) error {
+		_, err := dispatch(x)(context.Background(), verbMemorySwap, []byte(payload))
+		return err
+	}
+	swapoff := func(dev string) []string {
+		return []string{"systemd-run", "--wait", "--collect", "--quiet", "--unit=briard-swapoff", "--setenv=PATH=" + os.Getenv("PATH"), "swapoff", dev}
+	}
+
+	// One more: made from the kernel's switch, with zstd, 256 MB, and swapped to with no priority.
+	x := guest(boot, 600000)
+	if err := call(x, `{"devices":1,"device_mb":256}`); err != nil {
+		t.Fatal(err)
+	}
+	if x.files["/sys/block/zram1/comp_algorithm"] != "zstd" || x.files["/sys/block/zram1/disksize"] != "268435456" {
+		t.Errorf("the new device: algorithm %q, size %q", x.files["/sys/block/zram1/comp_algorithm"], x.files["/sys/block/zram1/disksize"])
+	}
+	if runIndex(x, 0, "mkswap", "/dev/zram1") < 0 || runIndex(x, 0, "swapon", "/dev/zram1") < 0 {
+		t.Errorf("ran %v, want mkswap and a swapon that names no priority", x.runs)
+	}
+	// Already there: nothing is done.
+	x = guest(boot+one, 600000)
+	if err := call(x, `{"devices":1,"device_mb":256}`); err != nil || len(x.runs) != 0 {
+		t.Errorf("err %v, ran %v; want nothing for a guest that holds the number", err, x.runs)
+	}
+	// One fewer, with room: the newest goes (the lowest priority), emptied in its own unit.
+	x = guest(boot+two+one, 900000)
+	if err := call(x, `{"devices":1,"device_mb":256,"keep_kb":786432}`); err != nil {
+		t.Fatal(err)
+	}
+	if len(x.runs) != 1 || !slices.Equal(x.runs[0], swapoff("/dev/zram2")) || x.files[zramHotRemove] != "2" {
+		t.Errorf("ran %v, removed %q; want zram2 emptied by swapoff in a unit of its own, then removed", x.runs, x.files[zramHotRemove])
+	}
+	// Without room, with no figure, or with memory that cannot be read: refused, nothing run.
+	for name, c := range map[string]struct {
+		avail   int
+		payload string
+	}{
+		"no room":   {800000, `{"devices":1,"device_mb":256,"keep_kb":786432}`},
+		"no figure": {900000, `{"devices":1,"device_mb":256}`},
+		"unread":    {0, `{"devices":1,"device_mb":256,"keep_kb":786432}`},
+	} {
+		x = guest(boot+one+two, c.avail)
+		if err := call(x, c.payload); !errors.Is(err, errSwapNoRoom) || len(x.runs) != 0 || x.files[zramHotRemove] != "" {
+			t.Errorf("%s: err %v, ran %v; want the drop refused and nothing run", name, err, x.runs)
+		}
+	}
+	// A swapoff that failed (the kernel killed it for lack of room): an error, the device stays.
+	x = guest(boot+one+two, 900000)
+	x.runFn = func(name string, args []string) ([]byte, error) { return nil, errors.New("exit status 137") }
+	if err := call(x, `{"devices":1,"device_mb":256,"keep_kb":786432}`); err == nil || x.files[zramHotRemove] != "" {
+		t.Errorf("err %v, removed %q; want an error and the device left in place", err, x.files[zramHotRemove])
+	}
+	// A device that could not be made swap is taken away again.
+	x = guest(boot, 600000)
+	x.runFn = func(name string, args []string) ([]byte, error) {
+		if name == "swapon" {
+			return []byte("swapon: failed"), errors.New("exit status 255")
+		}
+		return nil, nil
+	}
+	if err := call(x, `{"devices":1,"device_mb":256}`); err == nil || x.files[zramHotRemove] != "1" {
+		t.Errorf("err %v, removed %q; want an error and the half-made device removed", err, x.files[zramHotRemove])
+	}
+	if !slices.Contains(guestCapabilities, verbMemorySwap) || isAct(verbMemorySwap) {
+		t.Error("memory.swap must be advertised and must run beside an act")
+	}
+}
