@@ -155,10 +155,11 @@ const (
 	svcFD = 4
 )
 
-// MemoryStepMB is the size of one DIMM, the unit the VM grows by. Half a gigabyte is small
-// enough that a step is not a jump for a 1 GB guest and large enough that a household's growth is
-// a handful of steps, not dozens of slots.
-const MemoryStepMB = 512
+// MemoryStepMB is the size of one DIMM, the unit the VM grows by. A quarter of a gigabyte: the step
+// has to fit in what the host has to spare, which on a small machine is little, and a host that
+// commits memory when it is given commits the whole step. The guest's kernel takes memory in
+// blocks of 128 MB, so this is two.
+const MemoryStepMB = 256
 
 // maxDIMMSlots is QEMU's ceiling on memory-hotplug slots (ACPI_MAX_RAM_SLOTS); asking for more
 // refuses the launch.

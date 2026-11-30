@@ -649,7 +649,7 @@ func (cfg Config) memoryFor(ctx context.Context, g memoryOnliner, m manifest.Man
 	}
 	vm := platform.Adopt(cfg.guestSpec())
 	host := readHostMemory()
-	switch err := growGuestMemoryTo(ctx, need, host, vm.MemoryMB, addGuestMemory(vm, g)); {
+	switch err := growGuestMemoryTo(ctx, need, host, vm.MemoryMB, addGuestMemory(vm, g, logf)); {
 	case errors.Is(err, errNoHostMemory):
 		return fmt.Sprintf("not enough memory on this machine: %s needs the VM to hold %d MB, and of this machine's %d MB only %d MB are free, with %d MB kept for the machine itself",
 			m.Name, need, host.TotalMB, host.AvailableMB, hostMemoryFloorMB(host.TotalMB))

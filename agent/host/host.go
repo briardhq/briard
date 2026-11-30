@@ -1613,7 +1613,9 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		} else if !fresh {
 			mem.MemTotalKB = 0 // a guest read only once a minute is decided on once a minute
 		}
-		grow := mg.decide(time.Now(), &mem)
+		steps := mg.decide(time.Now(), &mem)
+		grow := steps > 0
+		onliner, _ := r.(memoryOnliner)
 		if fresh && !grow {
 			// A guest that has had room to spare for long enough gives a DIMM back (memory.go),
 			// and one whose host is short of memory gives back at once what it has room for.
@@ -1622,17 +1624,27 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			if readHostMemory().short() {
 				window = 0
 			}
-			sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			ms.shrink(sctx, time.Now(), res, platform.Adopt(cfg.guestSpec()), window, logf)
+			sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			ms.shrink(sctx, time.Now(), res, platform.Adopt(cfg.guestSpec()), onliner, window, logf)
 			cancel()
 		}
 		if grow {
 			cfg.beat.Beat()
-			gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			gctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			vm := platform.Adopt(cfg.guestSpec())
 			host := readHostMemory()
-			onliner, _ := r.(memoryOnliner)
-			size, err := growGuestMemory(gctx, host, vm.MemoryMB, addGuestMemory(vm, onliner))
+			add := addGuestMemory(vm, onliner, logf)
+			var size int
+			var err error
+			for i := range steps {
+				if size, err = growGuestMemory(gctx, host, vm.MemoryMB, add); err != nil {
+					if i > 0 && errors.Is(err, errNoHostMemory) {
+						err = nil // the host gave the first step and has no second: the guest grew
+					}
+					break
+				}
+				host.AvailableMB -= platform.MemoryStepMB
+			}
 			ms.restart()
 			cancel()
 			if err == nil || errors.Is(err, errNoHostMemory) {
