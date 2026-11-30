@@ -223,9 +223,9 @@ if ($rc -ne 0 -and $rc -ne 3010) { Die 'the install did not finish (the agent sa
 
 # ---- 4. the hand-over, after the restart ----------------------------------------------
 # The service starts by itself at boot, with no window. The hand-over is the agent's, laid down
-# above: at the installing account's next logon the notification-area icon starts once with
-# --open, says Briard is starting, and opens the dashboard in that person's browser once the node
-# serves.
+# above: at the installing account's next logon a task starts the notification-area icon once
+# with --logon, which shows a window while Briard starts and opens the dashboard in that person's
+# browser once the node serves.
 $exe = "$Prefix\agent\briard-agent.exe"
 
 Unlock # installed: what follows is the ending, and a retry no longer races anything

@@ -27,8 +27,9 @@ import (
 
 // What the Windows install made (install.ps1 and layDownOS), and so what goes:
 //
-//   - the agent's service and the warden's, the update task, and the console task an earlier
-//     install.ps1 registered for the closing;
+//   - the agent's service and the warden's, the update task, the hand-over task (OpenTask) when
+//     nobody has logged on since the install, and the console task an earlier install.ps1
+//     registered for the closing;
 //   - the bridge, with its member's checksum offload put back from the record, the TAP adapter by
 //     instance, the bridge's spanning-tree value, and the backup store's firewall rule;
 //   - the tree under %ProgramData%\briard, its bin on the system PATH, and its entry in Installed
@@ -80,6 +81,9 @@ func (cfg Config) removeServices(ctx context.Context, logf func(string, ...any))
 	if err := run(ctx, "schtasks", "/delete", "/tn", selfupdate.DefaultUpdateUnit, "/f"); err != nil {
 		logf("the update task: %v", err)
 	}
+	// The hand-over is there only when nobody has logged on since the install: its absence is the
+	// rule, and not worth a line.
+	_ = run(ctx, "schtasks", "/delete", "/tn", OpenTask, "/f")
 	return nil
 }
 
@@ -315,7 +319,8 @@ func offPath(bin string) error {
 }
 
 // offLogon deletes the tray's Run and RunOnce values from the install user's hive (runAtLogon);
-// the RunOnce one is still there when nobody has logged on since the install. Loaded while that
+// the RunOnce one is an earlier release's hand-over, still there when nobody has logged on since
+// that install. Loaded while that
 // account is logged on -- the one uninstalling, as a rule; when it is not, the values stay,
 // naming a program that is gone, which Windows skips.
 func (cfg Config) offLogon() error {
