@@ -105,6 +105,10 @@ func loadConfigFile(path string) {
 	}
 }
 
+// defaultDataSize is the data volume's size when nothing names one: the agent's, and the installer's
+// when it makes the disks itself (fillAtInstall).
+const defaultDataSize = "4G"
+
 // ConfigFromEnv builds a Config from the environment, with config.env as the default layer under
 // it (loadConfigFile).
 func ConfigFromEnv() Config {
@@ -160,7 +164,7 @@ func ConfigFromEnv() Config {
 		// number rather than a path, so no rig depends on its absence. Sized for a real app's
 		// data -- Home Assistant's `.storage` plus the recorder SQLite outgrows a gigabyte in
 		// months, and growing a DRBD-backed volume afterwards is not a one-liner.
-		DataSize:    env("DATA_SIZE", "4G"),
+		DataSize:    env("DATA_SIZE", defaultDataSize),
 		ControlSock: env("CONTROL_SOCK", filepath.Join(runDir, "ctl.sock")),
 		// QEMU's own control channel -- the VM, not the guest OS inside it. Without
 		// it the host's only way to stop a guest is killing qemu, i.e. a power cut to the

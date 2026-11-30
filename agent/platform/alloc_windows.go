@@ -16,8 +16,9 @@ import (
 // length up front (SetFileValidData) needs SE_MANAGE_VOLUME_NAME because it exposes whatever was
 // previously on the disk; a briard host is somebody's desktop, and that trade is not worth making.
 //
-// So this writes the zeros once, before the guest exists, where nothing is waiting on the cost:
-// the answer the Linux arm falls back to on a filesystem without fallocate.
+// So this writes the zeros once, before the guest exists: the answer the Linux arm falls back to on
+// a filesystem without fallocate. A first install calls it beside its download, where nothing
+// waits on it (earlyFill, in agent/host); at the agent's own first start, the household does.
 func allocate(f *os.File, from, size int64) error {
 	if _, err := f.Seek(from, io.SeekStart); err != nil {
 		return err

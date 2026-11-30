@@ -156,7 +156,9 @@ func (cfg Config) joinFill(ctx context.Context, local <-chan localRequest, f *di
 // ⚠️ It provisions only what it was told about, and that predicate does real work, not defence:
 // an empty path is how a harness says "this node has no such disk", so a path invented here would
 // hand qemu a `-drive` for a file nobody made. As everywhere in the install layout, the installer
-// decides the layout and writes the paths down; the agent makes what those paths name.
+// decides the layout and writes the paths down; the agent makes what those paths name. (On
+// Windows a first install starts this same making beside its download, earlyFill, and the
+// agent's first start finds the disks made.)
 //
 // Both disks are thick, and their directory is marked no-copy-on-write before either is made
 // (platform.SetNoCOW): on a btrfs host a reservation does not otherwise cover a later overwrite.

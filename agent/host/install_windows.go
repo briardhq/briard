@@ -566,6 +566,12 @@ func (r installRoots) bundleLines(string) string {
 	return fmt.Sprintf("QEMU=%s\nQEMU_DATADIR=%s\n", filepath.Join(q, "qemu-system-x86_64.exe"), filepath.Join(q, "share", "qemu"))
 }
 
+// fillAtInstall: a first install makes the disks while it downloads (earlyFill). NTFS reserves them
+// only by writing their zeros (platform.allocate): at the agent's first start that is after the
+// restart, with the household looking at a desktop that says nothing, and the download is a wait
+// the install has anyway.
+const fillAtInstall = true
+
 // osRoots has nothing to add: the service is registered, not a unit file, and `briard` goes on
 // PATH under the prefix (onPath).
 func (r installRoots) osRoots() installRoots { return r }
