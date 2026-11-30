@@ -118,9 +118,9 @@ func (r installRoots) layDownOS(ctx context.Context, hostSrc string, say func(st
 	// which Settings > Apps > Startup lists and switches off. It starts at the next logon, never
 	// from here: a program this elevated process started would run elevated, and so would the
 	// browser it opens. A SYSTEM install has no such account, and no tray. The hand-over is the
-	// same tray, once: that logon also runs it with --open, which says Briard is starting and opens
-	// the dashboard in the person's browser once it serves -- the install's closing, with no
-	// console window.
+	// same tray, once, from a task (OpenTask): that logon also runs it with --logon, which shows a
+	// window while Briard starts and opens the dashboard in the person's browser once it serves --
+	// the install's closing, with no console window.
 	say("installing the notification-area icon")
 	tray := filepath.Join(agentDir, trayExe)
 	if err := installFile(filepath.Join(hostSrc, trayExe), tray, 0o755); err != nil {
@@ -128,6 +128,9 @@ func (r installRoots) layDownOS(ctx context.Context, hostSrc string, say func(st
 	}
 	if err := runAtLogon(installUser(), tray); err != nil {
 		return fmt.Errorf("starting the icon at logon: %w", err)
+	}
+	if err := r.openAtLogon(ctx, installUser(), tray); err != nil {
+		return fmt.Errorf("opening Briard at the next logon: %w", err)
 	}
 	// The Start menu entry, every account's: "Briard" runs the tray with --open, which starts
 	// briard if it is stopped and opens the dashboard once it serves (or says why not). The
@@ -587,7 +590,7 @@ func stopRunning(ctx context.Context, say func(string, ...any)) error {
 
 // runKey is where an account's programs to start at its logon are named, under its own hive;
 // runOnceKey names the ones to start at its next logon only, each value deleted by Windows before
-// it runs.
+// it runs -- where a release before OpenTask put the hand-over, which the uninstall still deletes.
 const (
 	runKey     = `Software\Microsoft\Windows\CurrentVersion\Run`
 	runOnceKey = `Software\Microsoft\Windows\CurrentVersion\RunOnce`
@@ -596,28 +599,66 @@ const (
 // trayValue is the tray's name there, which Settings > Apps > Startup shows.
 const trayValue = "Briard"
 
-// runAtLogon names the tray in the install user's Run key, and the tray with --open in their
-// RunOnce key, through HKEY_USERS by SID: the same keys the uninstall deletes from, whoever runs
-// it. The hive is loaded, its owner being the one installing. No install user: nothing.
+// runAtLogon names the tray in the install user's Run key, through HKEY_USERS by SID: the key the
+// uninstall deletes from, whoever runs it. The hive is loaded, its owner being the one installing.
+// No install user: nothing.
 //
-// Both start at the next logon, and the tray's one-per-session rule makes them one: the second to
-// start hands its --open to the first, or leaves the --open one in charge.
+// The tray and the hand-over (openAtLogon) both start at the next logon, and the tray's
+// one-per-session rule makes them one: the second to start hands its --logon to the first, or
+// leaves the --logon one in charge.
 func runAtLogon(sid, exe string) error {
 	if sid == "" {
 		return nil
 	}
-	for key, cmd := range map[string]string{runKey: windows.EscapeArg(exe), runOnceKey: windows.EscapeArg(exe) + " --open"} {
-		k, _, err := registry.CreateKey(registry.USERS, sid+`\`+key, registry.SET_VALUE)
-		if err != nil {
-			return err
-		}
-		err = k.SetStringValue(trayValue, cmd)
-		k.Close()
-		if err != nil {
-			return err
-		}
+	k, _, err := registry.CreateKey(registry.USERS, sid+`\`+runKey, registry.SET_VALUE)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer k.Close()
+	return k.SetStringValue(trayValue, windows.EscapeArg(exe))
+}
+
+// OpenTask is the install's hand-over at the next logon of the account that installed: a task that
+// runs the tray with --logon, which shows a window while Briard starts and opens the dashboard once
+// it serves. A task, not the RunOnce key: Explorer runs that key's programs only after every one in
+// the Run key, one at a time and each waited on -- on a desktop whose browser starts its helpers at
+// logon, about a minute after it -- while Task Scheduler starts a logon task at the logon itself.
+// Once, as RunOnce is: the tray deletes the task as it starts, which the task's security
+// descriptor lets that account do (by default only an administrator could).
+const OpenTask = "briard-open"
+
+// openTaskXML is OpenTask for an account (%[1]s, its SID) and the tray (%[2]s): at that account's
+// logon, as that account and unelevated, in its session; on battery too; never stopped by Task
+// Scheduler, since the tray it starts may be the session's tray from then on; at the normal
+// priority a program the person started has, where a task's default is below it.
+const openTaskXML = `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Opens Briard at the first logon after its install</Description>
+    <SecurityDescriptor>D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;%[1]s)</SecurityDescriptor>
+  </RegistrationInfo>
+  <Triggers><LogonTrigger><UserId>%[1]s</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>%[1]s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>%[2]s</Command><Arguments>--logon</Arguments></Exec>
+  </Actions>
+</Task>
+`
+
+// openAtLogon registers OpenTask for the install user, replacing any earlier one. No install
+// user: nothing.
+func (r installRoots) openAtLogon(ctx context.Context, sid, tray string) error {
+	if sid == "" {
+		return nil
+	}
+	return r.registerTask(ctx, OpenTask, fmt.Sprintf(openTaskXML, sid, tray))
 }
 
 // endTrays ends every running tray, in every session, and waits for each to exit: a reinstall
@@ -685,20 +726,25 @@ const updateTaskXML = `<?xml version="1.0" encoding="UTF-16"?>
 `
 
 // registerUpdateTask registers the update task to run script, replacing any earlier registration.
-// schtasks reads a task's full definition only as an XML file, UTF-16 as it declares.
 func (r installRoots) registerUpdateTask(ctx context.Context, script string) error {
-	u := utf16.Encode([]rune(fmt.Sprintf(updateTaskXML, script)))
+	return r.registerTask(ctx, selfupdate.DefaultUpdateUnit, fmt.Sprintf(updateTaskXML, script))
+}
+
+// registerTask registers the task name as def says, replacing any earlier registration. schtasks
+// reads a task's full definition only as an XML file, UTF-16 as it declares.
+func (r installRoots) registerTask(ctx context.Context, name, def string) error {
+	u := utf16.Encode([]rune(def))
 	b := make([]byte, 2, 2+2*len(u))
 	binary.LittleEndian.PutUint16(b, 0xfeff)
 	for _, c := range u {
 		b = binary.LittleEndian.AppendUint16(b, c)
 	}
-	def := filepath.Join(r.run, "briard-update-task.xml")
-	if err := os.WriteFile(def, b, 0o600); err != nil {
+	path := filepath.Join(r.run, name+"-task.xml")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
 		return err
 	}
-	defer os.Remove(def)
-	return run(ctx, "schtasks", "/create", "/tn", selfupdate.DefaultUpdateUnit, "/xml", def, "/f")
+	defer os.Remove(path)
+	return run(ctx, "schtasks", "/create", "/tn", name, "/xml", path, "/f")
 }
 
 // StartAgent starts the agent's service to RUNNING, then the warden, brought to the agent in place

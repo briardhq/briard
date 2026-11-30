@@ -183,11 +183,10 @@ type tray struct {
 	note    string            // a balloon to show: an action's failure, in words
 	offer   string            // a balloon to show: an update newly on offer (offerToast)
 
-	// A Start menu click being carried out (launch): when it came, whether its start of briard
-	// is under way or has returned, and whether its "starting" balloon has been shown.
+	// A Start menu click being carried out (launch): when it came, and whether its start of briard
+	// is under way or has returned.
 	launchAt    time.Time
 	launchStart int // 0 none yet, 1 under way, 2 returned
-	launchNoted bool
 
 	// The drive (drive.go): what the icon mapped, and whether a step is under way.
 	drive   driveMap
@@ -198,10 +197,17 @@ var t *tray
 
 func main() {
 	runtime.LockOSThread()
-	// --open is the Start menu entry's, and the install's hand-over at the next logon (the RunOnce
-	// key): start briard if it is stopped and open the dashboard once it serves (launch).
-	// Without it -- the Run key at logon -- the icon only shows.
-	open := len(os.Args) > 1 && os.Args[1] == "--open"
+	// --open is the Start menu entry's: start briard if it is stopped and open the dashboard once it
+	// serves (launch). --logon is the same, from the install's hand-over at the next logon
+	// (host.OpenTask), which it deletes first, so it runs once. Without either -- the Run key at
+	// logon -- the icon only shows.
+	logon := len(os.Args) > 1 && os.Args[1] == "--logon"
+	open := logon || (len(os.Args) > 1 && os.Args[1] == "--open")
+	var ended sync.WaitGroup
+	if logon {
+		ended.Add(1)
+		go func() { defer ended.Done(); endOpenTask() }()
+	}
 	// The Start menu shortcut's identity (host.AppID), declared before any window or icon: Windows
 	// then titles this process's notifications with the shortcut's name and icon, not the file name.
 	if id, err := windows.UTF16PtrFromString(host.AppID); err == nil {
@@ -223,6 +229,7 @@ func main() {
 				postMessage.Call(w, msgLaunch, 0, 0)
 			}
 		}
+		ended.Wait()
 		return
 	}
 	exe, _ := os.Executable()
@@ -449,12 +456,20 @@ func box(s string) {
 }
 
 // begin takes a Start menu click. A second one while the first is being carried out joins it.
+// Unless the last reading opens the page or says why not at once, the window that says Briard is
+// starting comes up now, not a reading later: at the hand-over, the first reading waits on an
+// agent busy bringing its VM up.
 func (t *tray) begin() {
 	t.mu.Lock()
-	if t.launchAt.IsZero() {
-		t.launchAt, t.launchStart, t.launchNoted = time.Now(), 0, false
+	fresh := t.launchAt.IsZero()
+	if fresh {
+		t.launchAt, t.launchStart = time.Now(), 0
 	}
+	st, _ := launch(t.last, false, 0)
 	t.mu.Unlock()
+	if fresh && st != openPage && st != failWith {
+		t.showStarting()
+	}
 	t.poke()
 }
 
@@ -468,22 +483,18 @@ func (t *tray) launchStep(r reading) {
 	switch st {
 	case openPage:
 		t.launchAt = time.Time{}
+		endStarting()
 		go t.openOr(box)
-		return
 	case failWith:
 		t.launchAt = time.Time{}
 		if t.pending == "start" {
 			t.pending = ""
 		}
+		endStarting()
 		go box(why)
-		return
 	case startIt:
 		t.launchStart, t.pending = 1, "start"
 		go t.launchStartIt()
-	}
-	if !t.launchNoted {
-		t.launchNoted = true
-		t.note = "Briard is starting and opens when it is ready."
 	}
 }
 
@@ -502,6 +513,7 @@ func (t *tray) launchStartIt() {
 	t.mu.Lock()
 	if err != nil {
 		t.launchAt, t.pending = time.Time{}, ""
+		endStarting()
 	} else {
 		t.launchStart = 2
 	}
