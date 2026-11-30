@@ -102,13 +102,19 @@ type Manifest struct {
 	// Both or neither; zero means unmeasured (no bar, no gate, the default pull bound).
 	Size          int64 `json:"size,omitempty"`
 	InstalledSize int64 `json:"installedSize,omitempty"`
-	// MinMemoryMB is the memory the app needs to run, in MB: its settled footprint with room
-	// for its own startup, not its worst case. The node boots its guest with at least the system's
-	// share plus every installed app's minimum, and grows the guest to it before installing
-	// one more -- anything above it is found at runtime, by growth. It also sizes each
-	// container's memory limit (agent/quadlet). Zero means the entry does not say (the app counts
-	// for nothing until it needs more, and has no limit).
+	// MinMemoryMB is what the app typically holds, in MB: what covers half of its time in
+	// ordinary use, with data in it -- a median, not its worst case and, the field's name
+	// notwithstanding, not the least it runs in. The node grows its guest to the system's share
+	// plus every installed app's figure before the apps start, and before installing one more;
+	// anything above it is found at runtime, by growth. Zero means the entry does not say (the
+	// app counts for nothing until it needs more, and has no limit).
 	MinMemoryMB int `json:"minMemoryMB,omitempty"`
+	// PeakMemoryMB is the app's heaviest ordinary work, in MB (a library scan, a full sync): the
+	// line between what the app is expected to hold and what it is not. Optional; an entry that
+	// does not say has PeakFactor times MinMemoryMB (PeakMB). It sizes the container's memory
+	// limit (agent/quadlet), and it is what the node compares the app against when it says the
+	// app holds more than expected. Never under MinMemoryMB.
+	PeakMemoryMB int `json:"peakMemoryMB,omitempty"`
 	// MinBriard is the oldest briard release that can run this version, as a release id of the
 	// release channel (`v5.26112015.d76f0bc`); empty means any. A version that needs something
 	// of the agent that an older one lacks, a container the agent has to configure, says so
@@ -331,6 +337,9 @@ func (m Manifest) Validate() error {
 	if m.MinMemoryMB < 0 {
 		return fmt.Errorf("%w: app %q has a negative minMemoryMB", ErrInvalid, m.Name)
 	}
+	if m.PeakMemoryMB < 0 || (m.PeakMemoryMB > 0 && m.PeakMemoryMB < max(m.MinMemoryMB, 1)) || (m.PeakMemoryMB > 0 && m.MinMemoryMB == 0) {
+		return fmt.Errorf("%w: app %q has a peakMemoryMB of %d, which is under its minMemoryMB of %d or stands without one", ErrInvalid, m.Name, m.PeakMemoryMB, m.MinMemoryMB)
+	}
 	if m.Size < 0 || m.InstalledSize < 0 {
 		return fmt.Errorf("%w: app %q has a negative size", ErrInvalid, m.Name)
 	}
@@ -441,3 +450,16 @@ const (
 // question every reader asks (the renderer, converge, agent/mosquitto), so that "" and "private"
 // cannot be handled differently by accident.
 func (m Manifest) HostNetwork() bool { return m.Network == NetworkHost }
+
+// PeakFactor is an app's peak as a multiple of what it typically holds, for an entry that
+// declares no peak of its own.
+const PeakFactor = 4
+
+// PeakMB is the app's peak memory in MB: the entry's PeakMemoryMB, or PeakFactor times what it
+// typically holds. Zero when the entry declares neither.
+func (m Manifest) PeakMB() int {
+	if m.PeakMemoryMB > 0 {
+		return m.PeakMemoryMB
+	}
+	return PeakFactor * m.MinMemoryMB
+}

@@ -1,7 +1,7 @@
 # A leak stays in its own app.
 #
-# An app declaring a minimum memory gets a container limit of quadlet.MemoryLimitFactor times it
-# (and its minimum in swap). The renderer's unit test proves the quadlet source says so; this
+# An app declaring its memory gets a container limit of quadlet.MemoryLimitFactor times its peak
+# (and what it typically holds in swap). The renderer's unit test proves the quadlet source says so; this
 # proves the rest on a booted guest: quadlet passes the lines into the generated systemd unit, the
 # kernel enforces them on that unit's whole cgroup, and a process growing past the limit is killed
 # by a cgroup out-of-memory (the kernel names the two differently) while the app and everything
@@ -16,9 +16,9 @@
 
 let
   h = import ./lib.nix { inherit pkgs guestModule; };
-  # 16 MB declared -> MemoryMax 64 MB, MemorySwapMax 16 MB: small enough that the leak meets the
+  # 16 MB typical and a peak of 32 -> MemoryMax 64 MB, MemorySwapMax 16 MB: small enough that the leak meets the
   # app's limit long before it could meet the guest's.
-  fixture = import ./fixture-app.nix { inherit pkgs; minMemoryMB = 16; };
+  fixture = import ./fixture-app.nix { inherit pkgs; minMemoryMB = 16; peakMemoryMB = 32; };
   node = h.mkNode {
     inherit fixture;
     replicated = false;
@@ -54,8 +54,8 @@ pkgs.testers.runNixOSTest {
     # 1. The generated unit carries the limits: quadlet passed the [Service] lines through.
     mem = node1.succeed(f"systemctl show -p MemoryMax --value {unit}").strip()
     swap = node1.succeed(f"systemctl show -p MemorySwapMax --value {unit}").strip()
-    assert mem == str(64 << 20), f"{unit} MemoryMax={mem}, want 64 MB (4 x the declared 16)"
-    assert swap == str(16 << 20), f"{unit} MemorySwapMax={swap}, want 16 MB (the declared minimum)"
+    assert mem == str(64 << 20), f"{unit} MemoryMax={mem}, want 64 MB (twice the declared peak of 32)"
+    assert swap == str(16 << 20), f"{unit} MemorySwapMax={swap}, want 16 MB (what the app typically holds)"
     cg = node1.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
     main_pid = node1.succeed(f"systemctl show -p MainPID --value {unit}").strip()
     print(f"{unit}: MemoryMax={mem} MemorySwapMax={swap} cgroup={cg} main={main_pid}")

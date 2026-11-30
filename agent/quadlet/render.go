@@ -66,11 +66,12 @@ func PullTimeout(size int64) time.Duration {
 	return PullAllowance + time.Duration(size*8/PullBitrate)*time.Second
 }
 
-// MemoryLimitFactor is how far past its declared minimum an app may grow before its own
-// container is OOM-killed and restarted: relaxed enough for a real app's swings (a database
-// migration, a backup, a heavy integration starting), tight enough that one leak cannot take the
-// guest's growth up to the host's ceiling. See the [Service] lines in Render.
-const MemoryLimitFactor = 4
+// MemoryLimitFactor is how far past its peak (manifest.Manifest.PeakMB) an app may grow before
+// its own container is OOM-killed and restarted. The peak is the app's heaviest ordinary work,
+// so the limit is not where ordinary work ends: it is what an app only a leak takes it to, tight
+// enough that one leak cannot take the guest's growth up to what the host has. See the [Service]
+// lines in Render.
+const MemoryLimitFactor = 2
 
 // Rendered is one app's quadlet source plus the units that run it.
 type Rendered struct {
@@ -252,18 +253,18 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 			lines = append(lines, "EnvironmentFile="+apps.UserEnv())
 		}
 		// A leak stays in its own app. The guest grows when it runs short, so a leaking app would
-		// be fed DIMM after DIMM up to the host's ceiling, squeezing everything beside it. The
-		// limit is relaxed on purpose (MemoryLimitFactor times the declared minimum, room for real
+		// be fed DIMM after DIMM up to what the host has, squeezing everything beside it. The
+		// limit is relaxed on purpose (MemoryLimitFactor times the app's peak, room for real
 		// swings) and hard: past it the kernel's OOM killer acts inside this unit only, and
-		// Restart= brings the app back fresh, the cure for a leak. Swap is capped at the declared
-		// minimum, because zram is shared by the whole guest and a memory limit does not count it.
-		// No declared minimum, no limit: an unmeasured entry must not be guessed into a cage. The
-		// container's processes are accounted under this unit's cgroup, so the limit is per
-		// container -- per app while every app is one container; an app of several would need it on
-		// a shared slice.
+		// Restart= brings the app back fresh, the cure for a leak. Swap is capped at what the app
+		// typically holds, because zram is shared by the whole guest and a memory limit does not
+		// count it. No declared figure, no limit: an unmeasured entry must not be guessed into a
+		// cage. The container's processes are accounted under this unit's cgroup, so the limit is
+		// per container -- per app while every app is one container; an app of several would need
+		// it on a shared slice.
 		if m.MinMemoryMB > 0 {
 			lines = append(lines,
-				fmt.Sprintf("MemoryMax=%dM", MemoryLimitFactor*m.MinMemoryMB),
+				fmt.Sprintf("MemoryMax=%dM", MemoryLimitFactor*m.PeakMB()),
 				fmt.Sprintf("MemorySwapMax=%dM", m.MinMemoryMB))
 		}
 		// The ring's generic hook, for every catalogued app: a member of its data, taken while the
