@@ -129,9 +129,11 @@ type AppSpec struct {
 	// Version is that manifest's upstream version, for people: what a page says the app runs
 	// and what an offered update moves it from.
 	Version string
-	// MinMemoryMB is the manifest's declared minimum (shared/manifest.Manifest.MinMemoryMB): what
-	// the guest must hold for this app from its first second, before growth can react.
-	MinMemoryMB int
+	// MinMemoryMB is what the app typically holds (shared/manifest.Manifest.MinMemoryMB): what
+	// the guest is grown to hold for this app before it starts. PeakMemoryMB is its peak
+	// (Manifest.PeakMB), declared or derived: what the app is not expected to pass.
+	MinMemoryMB  int
+	PeakMemoryMB int
 }
 
 // ServingUnit is the systemd unit that answers "is this app up?", and therefore the one to

@@ -45,9 +45,10 @@
   # Published ports, meaningful only on a private pod: a host-networked one already holds the
   # guest ports, and the schema refuses the combination.
   ports ? [ ],
-  # The declared minimum memory (manifest minMemoryMB), and with it the container memory limit.
-  # Zero, the default, declares none.
+  # What the app typically holds and its peak (manifest minMemoryMB and peakMemoryMB), and with
+  # them the container memory limit. Zero, the default, declares none.
   minMemoryMB ? 0,
+  peakMemoryMB ? 0,
   # The declared sizes (manifest size / installedSize, bytes): what the download stages and the
   # image store holds once pulled, which the host grows the guest disk for and gates the install
   # on. Declared, not measured from the tarball: the host reads the numbers. Zero declares none.
@@ -121,9 +122,11 @@ let
   # Published ports, omitted when empty so a host-networked fixture keeps its exact manifest
   # bytes; the schema refuses `ports` alongside host networking.
   portsJSON = ps: if ps == [ ] then "" else '',"ports":${builtins.toJSON ps}'';
-  # The declared minimum memory, omitted when zero so every fixture that asks for no limit keeps
+  # The declared memory figures, omitted when zero so every fixture that asks for no limit keeps
   # its exact bytes (and with them its identity).
-  minMemJSON = if minMemoryMB == 0 then "" else '',"minMemoryMB":${toString minMemoryMB}'';
+  minMemJSON =
+    (if minMemoryMB == 0 then "" else '',"minMemoryMB":${toString minMemoryMB}'')
+    + (if peakMemoryMB == 0 then "" else '',"peakMemoryMB":${toString peakMemoryMB}'');
   sizeJSON = if installedSize == 0 then "" else '',"size":${toString size},"installedSize":${toString installedSize}'';
   variantImages = lib.mapAttrs (
     label: v:

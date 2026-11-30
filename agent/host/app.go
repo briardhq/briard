@@ -797,9 +797,10 @@ func specOf(raw []byte) (model.AppSpec, quadlet.Rendered, error) {
 		Unit:    quadlet.ContainerName(m.Name, primary.Name) + ".service",
 		// The identity of the bytes as read, not of a re-marshalling of them -- Parse returns it
 		// here for free, which is why the report reads it from the spec.
-		Manifest:    string(id),
-		Version:     m.Version,
-		MinMemoryMB: m.MinMemoryMB,
+		Manifest:     string(id),
+		Version:      m.Version,
+		MinMemoryMB:  m.MinMemoryMB,
+		PeakMemoryMB: m.PeakMB(),
 	}, rendered, nil
 }
 

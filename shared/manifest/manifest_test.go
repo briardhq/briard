@@ -95,6 +95,9 @@ func TestValidateRejects(t *testing.T) {
 		{"uppercase app name", func(m *Manifest) { m.Name = "HomeAssistant" }},
 		{"no containers", func(m *Manifest) { m.Containers = nil }},
 		{"negative minimum memory", func(m *Manifest) { m.MinMemoryMB = -1 }},
+		{"negative peak memory", func(m *Manifest) { m.MinMemoryMB, m.PeakMemoryMB = 64, -1 }},
+		{"peak memory under the typical figure", func(m *Manifest) { m.MinMemoryMB, m.PeakMemoryMB = 64, 32 }},
+		{"peak memory with no typical figure", func(m *Manifest) { m.PeakMemoryMB = 256 }},
 		{"container name not a slug", func(m *Manifest) { m.Containers[0].Name = "../escape" }},
 		{"tagged image", func(m *Manifest) { m.Containers[0].Image = "ghcr.io/foo/bar:latest" }},
 		{"bare image", func(m *Manifest) { m.Containers[0].Image = "redis" }},
@@ -349,5 +352,21 @@ func TestAnEnvValueMayNameTheUser(t *testing.T) {
 	}
 	if !m.NamesUser() || !m.Containers[0].NamesUser() {
 		t.Fatal("a manifest holding the placeholder is not read as naming the user")
+	}
+}
+
+// An entry's peak is the figure it declares, and PeakFactor times what it typically holds when it
+// declares none; an entry that declares neither has none.
+func TestPeakIsDeclaredOrDerived(t *testing.T) {
+	for _, c := range []struct{ typical, declared, want int }{
+		{128, 0, 512},
+		{128, 400, 400},
+		{128, 128, 128},
+		{0, 0, 0},
+	} {
+		m := Manifest{MinMemoryMB: c.typical, PeakMemoryMB: c.declared}
+		if got := m.PeakMB(); got != c.want {
+			t.Errorf("typical %d, declared peak %d: PeakMB() = %d, want %d", c.typical, c.declared, got, c.want)
+		}
 	}
 }

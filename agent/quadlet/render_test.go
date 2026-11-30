@@ -638,22 +638,31 @@ func TestThePodOutlivesItsContainers(t *testing.T) {
 	}
 }
 
-// An app that declares a minimum is capped at MemoryLimitFactor times it in RAM and at the
-// minimum in swap, inside its own unit; one that declares nothing is not capped at all -- an
-// unmeasured entry must not be guessed into a cage.
-func TestContainerMemoryLimitFollowsTheDeclaredMinimum(t *testing.T) {
+// An app is capped at MemoryLimitFactor times its peak in RAM and at what it typically holds in
+// swap, inside its own unit: the peak it declares, or the one derived from its typical figure.
+// One that declares nothing is not capped at all -- an unmeasured entry must not be guessed into
+// a cage.
+func TestContainerMemoryLimitFollowsThePeak(t *testing.T) {
 	m := ha()
 	m.MinMemoryMB = 512
 	c := mustRender(t, m).Files["briard-home-assistant-ha.container"]
 	svc := c[strings.Index(c, "\n[Service]\n"):]
-	for _, want := range []string{"\nMemoryMax=2048M\n", "\nMemorySwapMax=512M\n"} {
+	for _, want := range []string{"\nMemoryMax=4096M\n", "\nMemorySwapMax=512M\n"} {
 		if !strings.Contains(svc, want) {
-			t.Errorf("[Service] lacks %q:\n%s", strings.TrimSpace(want), svc)
+			t.Errorf("no declared peak: [Service] lacks %q:\n%s", strings.TrimSpace(want), svc)
+		}
+	}
+	m.MinMemoryMB, m.PeakMemoryMB = 128, 400
+	c = mustRender(t, m).Files["briard-home-assistant-ha.container"]
+	svc = c[strings.Index(c, "\n[Service]\n"):]
+	for _, want := range []string{"\nMemoryMax=800M\n", "\nMemorySwapMax=128M\n"} {
+		if !strings.Contains(svc, want) {
+			t.Errorf("a declared peak of 400: [Service] lacks %q:\n%s", strings.TrimSpace(want), svc)
 		}
 	}
 	c = mustRender(t, ha()).Files["briard-home-assistant-ha.container"]
 	if strings.Contains(c, "MemoryMax=") || strings.Contains(c, "MemorySwapMax=") {
-		t.Errorf("an app with no declared minimum was capped:\n%s", c)
+		t.Errorf("an app with no declared figure was capped:\n%s", c)
 	}
 }
 
