@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"briard.io/agent/platform"
+	"briard.io/agent/reportcard"
 	"briard.io/shared/notify"
 	"briard.io/shared/telemetry"
 )
@@ -23,19 +24,52 @@ import (
 // about as long as the burst lasts. Every launch boots at its boot size (bootMemoryMB) whatever
 // the last one held, which returns the DIMMs a running guest could not give back and keeps a rare
 // leak from being carried into every boot after it. The cost: a guest that genuinely needs more
-// re-grows, one window at a time, in zram meanwhile rather than out of memory.
+// grows again, a DIMM at each reading that finds it short.
 
-// hostMemoryReserveMB is what the guest may never grow into: the host's own OS, the agent and
-// QEMU's overhead. The report card refuses a host below 4 GB (3584 MB as the OS reports it), so
-// the smallest admitted host can still grow its guest to ~1.5 GB.
-const hostMemoryReserveMB = 2048
+// The host's floor is what the guest's growth leaves the machine it runs on: a share of its RAM,
+// and never less than hostFloorMinMB. A share, because the machine may be anything from a laptop
+// in a drawer, whose own system needs a few hundred MB, to the desktop somebody works at; what
+// tells them apart is not a setting but the reading: growth is allowed by what the host has
+// available now (hostMemory), so a machine whose owner is using its memory gives the guest less.
+const (
+	hostFloorShare = 0.15
+	hostFloorMinMB = 512
+)
 
-var errMemoryCeiling = errors.New("the guest is at its memory ceiling")
+// hostMemoryFloorMB is the floor of a host with totalMB of RAM.
+func hostMemoryFloorMB(totalMB int) int {
+	return max(hostFloorMinMB, int(float64(totalMB)*hostFloorShare))
+}
 
-// guestMemoryCeilingMB is how far the guest may grow on a host with hostMB of RAM; 0 when that
-// cannot be read, which leaves the guest at the size it boots at rather than guessing.
+// hostMemory is the host's memory as its OS reports it this moment (reportcard.MemTotalMB and
+// MemAvailableMB); a zero is a reading that could not be taken.
+type hostMemory struct{ TotalMB, AvailableMB int }
+
+func readHostMemory() hostMemory {
+	return hostMemory{TotalMB: reportcard.MemTotalMB(), AvailableMB: reportcard.MemAvailableMB()}
+}
+
+// spares reports whether the host would keep its floor after giving mb more to the guest. A
+// reading that could not be taken spares nothing: the guest stays at its size rather than grow
+// on a guess.
+func (h hostMemory) spares(mb int) bool {
+	return h.TotalMB > 0 && h.AvailableMB > 0 && h.AvailableMB-mb >= hostMemoryFloorMB(h.TotalMB)
+}
+
+// short reports whether the host is under its floor now: the guest then gives back at once what
+// it has room for (memoryShrinker). An unread host is not short.
+func (h hostMemory) short() bool {
+	return h.TotalMB > 0 && h.AvailableMB > 0 && h.AvailableMB < hostMemoryFloorMB(h.TotalMB)
+}
+
+var errNoHostMemory = errors.New("the host has no memory to give the guest")
+
+// guestMemoryCeilingMB is the most the guest could ever hold on a host with hostMB of RAM, the
+// host's floor left out: what a launch reserves DIMM slots for. 0 when the host's RAM cannot be
+// read, which leaves the guest at the size it boots at rather than guessing. Whether the guest may
+// grow at a given moment is the host's reading (hostMemory.spares), not this.
 func guestMemoryCeilingMB(hostMB int) int {
-	if c := hostMB - hostMemoryReserveMB; hostMB > 0 && c > 0 {
+	if c := hostMB - hostMemoryFloorMB(hostMB); hostMB > 0 && c > 0 {
 		return c
 	}
 	return 0
@@ -43,15 +77,15 @@ func guestMemoryCeilingMB(hostMB int) int {
 
 // growGuestMemory adds one step to the running guest and returns its new size. The current size
 // is the VM's own answer (size), not something the agent remembers: an agent restarted while the
-// guest kept running has nothing to remember it with. At the ceiling it adds nothing and returns
-// errMemoryCeiling.
-func growGuestMemory(ctx context.Context, hostMB int, size func(context.Context) (int, error), add func(context.Context) error) (int, error) {
+// guest kept running has nothing to remember it with. When the host would not keep its floor
+// after the step it adds nothing and returns errNoHostMemory.
+func growGuestMemory(ctx context.Context, host hostMemory, size func(context.Context) (int, error), add func(context.Context) error) (int, error) {
 	cur, err := size(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("read the guest's memory size: %w", err)
 	}
-	if cur+platform.MemoryStepMB > guestMemoryCeilingMB(hostMB) {
-		return cur, errMemoryCeiling
+	if !host.spares(platform.MemoryStepMB) || cur+platform.MemoryStepMB > guestMemoryCeilingMB(host.TotalMB) {
+		return cur, errNoHostMemory
 	}
 	if err := add(ctx); err != nil {
 		return cur, fmt.Errorf("grow the guest's memory past %d MB: %w", cur, err)
@@ -83,26 +117,28 @@ func (cfg Config) memoryNeeded(except string, extraMB int) int {
 func (cfg Config) bootMemoryMB() int { return max(cfg.MemoryMB, cfg.memoryNeeded("", 0)) }
 
 // growGuestMemoryTo grows the running guest one step at a time until it holds at least needMB.
-// A target above the ceiling is refused up front (errMemoryCeiling) rather than half-reached.
-func growGuestMemoryTo(ctx context.Context, needMB, hostMB int, size func(context.Context) (int, error), add func(context.Context) error) error {
-	if needMB > guestMemoryCeilingMB(hostMB) {
-		if cur, err := size(ctx); err == nil && cur >= needMB {
-			return nil // it already holds it (it booted there)
-		}
-		return errMemoryCeiling
+// A target the host cannot give in full is refused up front (errNoHostMemory) rather than
+// half-reached; host is one reading, and each step is counted against it, since a DIMM the guest
+// has not used yet is not yet missing from the host's own reading.
+func growGuestMemoryTo(ctx context.Context, needMB int, host hostMemory, size func(context.Context) (int, error), add func(context.Context) error) error {
+	cur, err := size(ctx)
+	if err != nil {
+		return fmt.Errorf("read the guest's memory size: %w", err)
 	}
-	for {
-		cur, err := size(ctx)
-		if err != nil {
-			return fmt.Errorf("read the guest's memory size: %w", err)
-		}
-		if cur >= needMB {
-			return nil
-		}
-		if _, err := growGuestMemory(ctx, hostMB, size, add); err != nil {
+	if cur >= needMB {
+		return nil // it already holds it (it booted there)
+	}
+	steps := (needMB - cur + platform.MemoryStepMB - 1) / platform.MemoryStepMB
+	if !host.spares(steps*platform.MemoryStepMB) || cur+steps*platform.MemoryStepMB > guestMemoryCeilingMB(host.TotalMB) {
+		return errNoHostMemory
+	}
+	for range steps {
+		if _, err := growGuestMemory(ctx, host, size, add); err != nil {
 			return err
 		}
+		host.AvailableMB -= platform.MemoryStepMB
 	}
+	return nil
 }
 
 // movablePerKernel is how much movable memory the guest may hold for each unit of its kernel's.
@@ -112,7 +148,7 @@ func growGuestMemoryTo(ctx context.Context, needMB, hostMB int, size func(contex
 // tables, its caches), which cannot live there. So DIMMs are onlined movable until the movable
 // memory would pass this many times the kernel's; the DIMM that would pass it is onlined for the
 // kernel, and makes room for this many times its own size after it. Growth therefore has no end
-// but the host's ceiling, and what a guest grown past the ratio cannot return is the kernel's
+// but what the host has to give, and what a guest grown past the ratio cannot return is the kernel's
 // share of its peak, about a quarter.
 //
 // Three is the Linux kernel's guidance ("ratios of up to 3:1 or even 4:1 are fine") and its
@@ -184,29 +220,32 @@ func addGuestMemory(vm memoryVM, g memoryOnliner) func(context.Context) error {
 	}
 }
 
-// When the guest grows. Two conditions, each a number the resources verb already reports, each
-// sustained so a spike is absorbed (by zram, by the kernel) rather than answered:
+// When the guest grows. Two conditions:
 //
-//   - Level: MemAvailable below max(memLowFloorMB, memLowShare of MemTotal) for memLowFor. It
-//     already reflects zram -- parking cold memory raises it by the compression saving -- so it
-//     falls only once zram stops keeping up: slow growth, a new app settling in.
+//   - Level: MemAvailable below max(memLowFloorMB, memLowShare of MemTotal), on one reading. The
+//     guest is read at every cycle (memory.read, one file), because this is the condition that
+//     warns: a guest whose apps want more than it has drops its file cache first, which stalls
+//     nothing, and when there is none left it stops altogether, the host's channel with it,
+//     until its kernel kills something. Between the floor and that there are seconds, so a
+//     reading under the floor is answered at once. A dip of a second is answered too; that costs
+//     one DIMM, which the guest gives back (memoryShrinker).
 //   - Pressure: memory PSI "some" (avg60) above memPressurePct for memPressureFor -- what the
 //     level cannot see: a working set that does not fit, swapping in and out of zram while
-//     MemAvailable looks fine.
+//     MemAvailable looks fine. Read once a minute with the rest of the resources, and paced by
+//     memGrowCooldown, since its window is short and a step takes a while to show in an average.
 //
-// A step restarts both windows, so each later decision is measured on the guest after its last
-// step; memGrowCooldown bounds how often a step can come at all, which paces the pressure rule
-// (its window is shorter). Page cache never triggers either: it counts as available and stalls
-// nothing.
+// A step restarts the pressure window, so each later decision is measured on the guest after its
+// last step. Page cache never triggers either: it counts as available and stalls nothing. A host
+// with nothing to give is not asked again for memRefusedFor, by either rule.
 const (
 	memLowFloorMB   = 256
 	memLowShare     = 0.15
-	memLowFor       = 5 * time.Minute
 	memPressurePct  = 10.0
 	memPressureFor  = time.Minute
 	memGrowCooldown = 5 * time.Minute
-	// resourcesEvery paces the sample on a node where the grower is its only reader: the
-	// pressure window is a minute, so a minute is the finest it can tell apart.
+	memRefusedFor   = time.Minute
+	// resourcesEvery paces the resources sample on a node where the grower is its only reader:
+	// the pressure window is a minute, so a minute is the finest it can tell apart.
 	resourcesEvery = time.Minute
 )
 
@@ -230,30 +269,37 @@ func heldFor(t *time.Time, now time.Time, holds bool) time.Duration {
 
 // memoryGrower holds the decision's clocks across observe cycles. Zero value ready.
 type memoryGrower struct {
-	lowSince, pressureSince time.Time // zero: the condition does not hold right now
-	lastGrow                time.Time
+	pressureSince time.Time // zero: the condition does not hold right now
+	lastGrow      time.Time
+	refusedAt     time.Time // when the host last had nothing to give
 }
 
-// decide reports whether the guest should grow by a step now, given this cycle's sample. An
-// unread sample (no MemTotal) says nothing, so it clears the clocks rather than extending them:
-// a condition must hold across samples that were actually read.
+// decide reports whether the guest should grow by a step now, given this cycle's reading: the
+// level as read this cycle, the pressure as last sampled. An unread guest (no MemTotal) says
+// nothing, so it clears the clock rather than extending it: a condition must hold across
+// readings that were actually taken.
 func (m *memoryGrower) decide(now time.Time, r *telemetry.NodeResources) bool {
 	if r == nil || r.MemTotalKB == 0 {
-		m.lowSince, m.pressureSince = time.Time{}, time.Time{}
+		m.pressureSince = time.Time{}
 		return false
 	}
-	low := heldFor(&m.lowSince, now, r.MemAvailableKB < growthFloorKB(r.MemTotalKB))
+	low := r.MemAvailableKB < growthFloorKB(r.MemTotalKB)
 	pressure := heldFor(&m.pressureSince, now, r.MemPSISome60 > memPressurePct)
-	if !m.lastGrow.IsZero() && now.Sub(m.lastGrow) < memGrowCooldown {
+	if !m.refusedAt.IsZero() && now.Sub(m.refusedAt) < memRefusedFor {
 		return false
 	}
-	if low < memLowFor && pressure < memPressureFor {
+	paced := !m.lastGrow.IsZero() && now.Sub(m.lastGrow) < memGrowCooldown
+	if !low && (pressure < memPressureFor || paced) {
 		return false
 	}
 	m.lastGrow = now
-	m.lowSince, m.pressureSince = time.Time{}, time.Time{}
+	m.pressureSince = time.Time{}
 	return true
 }
+
+// refused records that the host had nothing to give at now, which holds both rules back for
+// memRefusedFor: a guest under its floor would otherwise ask, and be told so, at every cycle.
+func (m *memoryGrower) refused(now time.Time) { m.refusedAt = now }
 
 // When the guest gives memory back. A removal is not an attempt: once asked, the guest's kernel
 // empties the DIMM by whatever that takes, swap and then the OOM killer, and a guest with nowhere
@@ -329,9 +375,11 @@ type memoryShrinker struct {
 func (s *memoryShrinker) restart() { s.roomSince = nil }
 
 // shrink is one sample's worth of taking memory back: it settles what the last removal became,
-// keeps each DIMM's clock, and asks for at most one DIMM. The VM is read only when the sample has
+// keeps each DIMM's clock, and asks for at most one DIMM whose conditions have held for window:
+// memShrinkWindow, or no time at all when the host is under its own floor (hostMemory.short), since
+// memory the guest is not using is then what the host is missing. The VM is read only when the sample has
 // room for a step to go or a removal is unsettled, so a guest with nothing to spare costs nothing.
-func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry.NodeResources, vm memoryVM, logf func(string, ...any)) {
+func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry.NodeResources, vm memoryVM, window time.Duration, logf func(string, ...any)) {
 	if r == nil || r.MemTotalKB == 0 {
 		s.roomSince, s.quietSince = nil, time.Time{}
 		return
@@ -340,8 +388,8 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 		gone := int64(goneMB) << 10
 		return r.MemAvailableKB-gone >= memShrinkRoom*growthFloorKB(r.MemTotalKB-gone)
 	}
-	window := memShrinkWindow()
-	quiet := heldFor(&s.quietSince, now, r.MemPSISome60 <= memQuietPct)
+	quietNow := r.MemPSISome60 <= memQuietPct
+	quiet := heldFor(&s.quietSince, now, quietNow)
 	if !room(platform.MemoryStepMB) && s.asked == "" {
 		s.roomSince = nil
 		return
@@ -385,11 +433,14 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 		}
 		gone += d.MB
 		t := s.roomSince[d.ID]
-		held := heldFor(&t, now, room(gone))
+		has := room(gone)
+		held := heldFor(&t, now, has)
 		if !t.IsZero() {
 			since[d.ID] = t
 		}
-		if ask == "" && held >= window && quiet >= window && (d.Movable || !movableAhead) {
+		// has and quietNow, said outright: with no window to wait, a clock at zero is also what a
+		// condition that does not hold reads as.
+		if ask == "" && has && quietNow && held >= window && quiet >= window && (d.Movable || !movableAhead) {
 			ask = d.ID
 		}
 		movableAhead = movableAhead || d.Movable
@@ -414,32 +465,40 @@ func (s *memoryShrinker) shrink(ctx context.Context, now time.Time, r *telemetry
 // that outgrew what it declares.
 const memoryAlertFactor = 2.5
 
-// memoryAlert is what the guest's size says about it, asserted after each growth decision
-// (atCeiling when the guest needed a step and the host had none left): unusual at
-// memoryAlertFactor, critical at the ceiling, fine below the threshold -- which the guest brings
-// about by giving memory back, or a relaunch does (the observe loop asserts memoryReturned when it
-// next reads the VM's size, on the clock reader's cadence). The alert store makes one alert per
+// memoryAlert is what the guest's size says about it, asserted after each growth decision (short
+// when the guest needed a step and the host had none to give): unusual at memoryAlertFactor,
+// critical when the host has none, fine below the threshold -- which the guest brings about by
+// giving memory back, or a relaunch does (the observe loop asserts memoryReturned when it next
+// reads the VM's size, on the clock reader's cadence). The alert store makes one alert per
 // change: growing, then out, then back.
-func memoryAlert(node string, sizeMB, bootMB, ceilingMB int, atCeiling bool) notify.Alert {
+func memoryAlert(node string, sizeMB, bootMB int, host hostMemory, short bool) notify.Alert {
 	threshold := int(float64(bootMB) * memoryAlertFactor)
-	if !atCeiling && sizeMB < threshold {
+	if !short && sizeMB < threshold {
 		return memoryReturned(node)
 	}
-	if atCeiling {
+	if short {
 		return notify.Alert{Key: "memory", Kind: notify.Open, Severity: notify.Critical, Title: "Briard: out of memory to give",
-			Body: fmt.Sprintf("the VM on machine %s has grown to %d MB, the most this host can give it (%d MB of RAM are kept for the host itself), "+
-				"and it still needs more. Its apps will start failing or being restarted for lack of memory. "+
-				"Restarting the VM returns what it grew; if this comes back, one of its apps needs more memory than this machine has.",
-				node, sizeMB, hostMemoryReserveMB)}
+			Body: fmt.Sprintf("the VM on machine %s holds %d MB and needs more, and this machine has none to give it: %d MB of its %d MB are free, "+
+				"and %d MB are kept for the machine itself. Its apps will start failing or being restarted for lack of memory. "+
+				"Closing other programs on this machine gives the VM room; if this comes back with nothing else running, "+
+				"one of its apps needs more memory than this machine has.",
+				node, sizeMB, host.AvailableMB, host.TotalMB, hostMemoryFloorMB(host.TotalMB))}
 	}
 	return notify.Alert{Key: "memory", Kind: notify.Open, Severity: notify.Warning, Title: "Briard: memory growing unusually",
 		Body: fmt.Sprintf("the VM on machine %s has grown to %d MB, %.1f times the %d MB it started with. "+
-			"An app is probably leaking, or needs more than it declares. The VM can keep growing to %d MB; "+
-			"restarting it returns the memory.", node, sizeMB, float64(sizeMB)/float64(bootMB), bootMB, ceilingMB)}
+			"An app is probably leaking, or needs more than it declares. The VM can keep growing while this machine has memory free; "+
+			"it gives the memory back once it no longer needs it, and restarting it returns it at once.", node, sizeMB, float64(sizeMB)/float64(bootMB), bootMB)}
 }
 
 // memoryReturned resolves the memory alert: the guest is back at a size that is not unusual.
 func memoryReturned(node string) notify.Alert {
 	return notify.Alert{Key: "memory", Kind: notify.Resolved, Title: "Briard: the VM's memory is back to normal",
 		Body: fmt.Sprintf("the VM on machine %s is back at an ordinary size.", node)}
+}
+
+// memoryReader is the guest as the level rule reads it at every cycle (guestagent.Client): its
+// memory this moment, by a verb an older guest may not answer.
+type memoryReader interface {
+	MemoryRead(ctx context.Context) (totalKB, availableKB int64, err error)
+	SupportsMemoryRead() bool
 }

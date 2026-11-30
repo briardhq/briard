@@ -4,8 +4,8 @@
 # The real agent boots the real guest disk at 1 GB under nested QEMU, with room to grow
 # (-m 1024,slots=…,maxmem=…). The test makes the guest short the one way that cannot be argued
 # with (incompressible data in a tmpfs: neither page cache nor anything zram can shrink) and does
-# nothing else. The agent must decide on its own: MemAvailable below the floor for the level
-# window, one DIMM hot-added over QMP, and the guest kernel counting it (MemTotal, as the
+# nothing else. The agent must decide on its own: MemAvailable below the floor on one reading,
+# taken at every cycle, one DIMM hot-added over QMP, and the guest kernel counting it (MemTotal, as the
 # resources verb reports it in the host's status line).
 #
 # Then the test frees the data and again does nothing else. The agent must decide that too: room
@@ -27,12 +27,14 @@ let
     mkdir -p /run/hog && mount -t tmpfs -o size=2G hog /run/hog
     a=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo); head -c $((a - 150))M /dev/urandom > /run/hog/f; echo HOG=$a
   '';
-  # Typed the same way once the guest has grown. It runs the guest's memory through the DIMM, so
+  # Typed the same way once the guest has grown. It frees the first hog and runs the guest's memory
+  # through the DIMM (the kernel fills its movable zone first, and with the hog gone the guest stays
+  # above its floor, so it is not grown a second time), so
   # QEMU holds the DIMM's pages for real, says how much of the guest is movable, and frees all of
   # it, the first hog's data included.
   churn = pkgs.writeText "churn.sh" ''
-    head -c 450M /dev/urandom > /run/hog/g; awk '/^Node/{z=$4} /present /{if (z == "Movable") print "MOVABLE_PAGES=" $2}' /proc/zoneinfo
-    rm -f /run/hog/f /run/hog/g; echo FREED
+    rm -f /run/hog/f; head -c 450M /dev/urandom > /run/hog/g; awk '/^Node/{z=$4} /present /{if (z == "Movable") print "MOVABLE_PAGES=" $2}' /proc/zoneinfo
+    rm -f /run/hog/g; echo FREED
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -42,8 +44,8 @@ pkgs.testers.runNixOSTest {
   nodes.host =
     { ... }:
     {
-      # 4 GB of host: the 2 GB reserve leaves the guest a ceiling of just under 2 GB, so a 1 GB
-      # guest has room for one step and not two.
+      # 4 GB of host: its floor is 15%, so with the guest at 1 GB it has a step to give and
+      # keeps its floor after it.
       virtualisation.memorySize = 4096;
       virtualisation.cores = 4;
       virtualisation.diskSize = 10240;
@@ -108,14 +110,24 @@ pkgs.testers.runNixOSTest {
     host.succeed("(printf '\\n'; sleep 2; cat ${hog}; sleep 40; printf '\\035') | briard-agent debug shell > /tmp/hog.out 2>&1")
     hog_out = host.succeed("cat /tmp/hog.out")
     assert re.search(r"HOG=\d+", hog_out), f"the guest was not made short of memory:\n{hog_out}"
-    # Short, by the agent's own reading -- under the 256 MB floor. The agent samples the guest once
-    # a minute (resourcesEvery), so each wait on its reading allows two samples.
-    host.wait_until_succeeds(f"test \"$({last_mem} | cut -d/ -f1)\" -lt {256 << 10}", timeout=120)
-    print(f"short: available {mem_mb()[0]} MB")
-
-    # The agent's own decision, after the level window: one step, logged -- its size read off the VM.
-    host.wait_until_succeeds("journalctl -u briard-agent -o cat | grep -q 'memory: grew the guest to 1536 MB'", timeout=600)
+    # The agent's own decision, on the reading that shows the guest short: one step, logged, its
+    # size read off the VM, and the reading it grew on under the 256 MB floor.
+    host.wait_until_succeeds("journalctl -u briard-agent -o cat | grep -q 'memory: grew the guest to 1536 MB'", timeout=120)
     print(host.succeed("journalctl -u briard-agent -o cat | grep 'memory: '"))
+    def stamp(line):
+        return datetime.strptime(line[:19], "%Y/%m/%d %H:%M:%S")
+    lines = host.succeed("journalctl -u briard-agent -o cat").splitlines()
+    grew = [l for l in lines if "memory: grew the guest to" in l]
+    assert len(grew) == 1, f"the guest was grown {len(grew)} times for one shortage: {grew}"
+    m = re.search(r"available was (\d+) MB of", grew[0])
+    assert m and int(m.group(1)) < 256, f"the guest was grown on a reading that was not short: {grew[0]}"
+    # ...and it did not wait: the status line carries each cycle's reading (every 2 s here), so the
+    # first one under the floor is when the agent could first know, and the step is in that cycle
+    # or the next.
+    short = next(l for l in lines if (s := re.search(r" mem=(\d+)/", l)) and 0 < int(s.group(1)) < 256 << 10)
+    late = (stamp(grew[0]) - stamp(short)).total_seconds()
+    print(f"short from {short[:19]}, grown at {grew[0][:19]}: {late:.0f} s")
+    assert late <= 5, f"the agent grew the guest {late:.0f} s after its first reading under the floor, more than two cycles"
 
     # ...and the guest's kernel counts it: MemTotal up by (nearly exactly) one step.
     host.wait_until_succeeds(f"test \"$({last_mem} | cut -d/ -f2)\" -ge {(total0 + 500) << 10}", timeout=120)
@@ -144,11 +156,10 @@ pkgs.testers.runNixOSTest {
     print(host.succeed("journalctl -u briard-agent -o cat | grep 'memory: '"))
 
     # ...and it waited the window: from the first reading with room for the DIMM to go, to the
-    # asking. A status line carries the newest reading and is written every 2 s, so the first one
-    # with room is that reading to within 2 s; the agent reads once a minute, so the asking falls
-    # on the reading that completes the window and no later than the next.
-    def stamp(line):
-        return datetime.strptime(line[:19], "%Y/%m/%d %H:%M:%S")
+    # asking. A status line carries each cycle's reading, so the first one with room is when the
+    # room appeared, to within 2 s. A removal's clocks run on the resources sample, once a minute:
+    # the window starts on the next sample after that and the asking falls on the sample that
+    # completes it, so the wait is the window and at most two samples more.
     lines = host.succeed("journalctl -u briard-agent -o cat").splitlines()
     asked = [l for l in lines if "memory: asking the guest for briard-movable-dimm0 back" in l]
     assert len(asked) == 1 and "for 3m0s" in asked[0], f"the DIMM was not asked for once, after the 3-minute window: {asked}"
@@ -156,7 +167,7 @@ pkgs.testers.runNixOSTest {
     room = next(l for l in lines[grown:] if (m := re.search(r" mem=(\d+)/", l)) and int(m.group(1)) >= (512 + 2 * 256) << 10)
     waited = (stamp(asked[0]) - stamp(room)).total_seconds()
     print(f"room from {room[:19]}, asked at {asked[0][:19]}: waited {waited:.0f} s")
-    assert 178 <= waited <= 250, f"the agent waited {waited:.0f} s for a 180 s window"
+    assert 178 <= waited <= 310, f"the agent waited {waited:.0f} s for a 180 s window"
 
     # The guest's kernel counts it gone, the host has the memory, and the guest is still served:
     # its status lines keep coming, with the size it booted at.

@@ -1597,37 +1597,59 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			// Whether a process of an app was killed for memory, from this reading: no read of its own.
 			am.observe(ctx, n, cfg.Node, res.Payloads, time.Now(), logf)
 		}
-		grow := fresh && mg.decide(time.Now(), res)
+		// The guest's memory, at every cycle: the level a guest grows below is read from one file
+		// (memory.read), because a guest short of memory has seconds, not the resources sample's
+		// minute (memory.go). The pressure the other rule reads stays the last sample's.
+		mem := telemetry.NodeResources{MemTotalKB: res.MemTotalKB, MemAvailableKB: res.MemAvailableKB, MemPSISome60: res.MemPSISome60}
+		if lr, ok := r.(memoryReader); ok && !fresh && lr.SupportsMemoryRead() {
+			mctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			total, avail, err := lr.MemoryRead(mctx)
+			cancel()
+			if err != nil {
+				mem.MemTotalKB = 0 // unread this cycle: says nothing
+			} else {
+				mem.MemTotalKB, mem.MemAvailableKB = total, avail
+			}
+		} else if !fresh {
+			mem.MemTotalKB = 0 // a guest read only once a minute is decided on once a minute
+		}
+		grow := mg.decide(time.Now(), &mem)
 		if fresh && !grow {
-			// A guest that has had room to spare for long enough gives a DIMM back (memory.go).
+			// A guest that has had room to spare for long enough gives a DIMM back (memory.go),
+			// and one whose host is short of memory gives back at once what it has room for.
 			cfg.beat.Beat()
+			window := memShrinkWindow()
+			if readHostMemory().short() {
+				window = 0
+			}
 			sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			ms.shrink(sctx, time.Now(), res, platform.Adopt(cfg.guestSpec()), logf)
+			ms.shrink(sctx, time.Now(), res, platform.Adopt(cfg.guestSpec()), window, logf)
 			cancel()
 		}
 		if grow {
 			cfg.beat.Beat()
 			gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			vm := platform.Adopt(cfg.guestSpec())
-			hostMB := reportcard.MemTotalMB()
+			host := readHostMemory()
 			onliner, _ := r.(memoryOnliner)
-			size, err := growGuestMemory(gctx, hostMB, vm.MemoryMB, addGuestMemory(vm, onliner))
+			size, err := growGuestMemory(gctx, host, vm.MemoryMB, addGuestMemory(vm, onliner))
 			ms.restart()
 			cancel()
-			if err == nil || errors.Is(err, errMemoryCeiling) {
+			if err == nil || errors.Is(err, errNoHostMemory) {
 				// ...and whether that growth is worth telling the household about.
-				fireAlert(ctx, n, logf, memoryAlert(cfg.Node, size, cfg.bootMemoryMB(), guestMemoryCeilingMB(hostMB), err != nil))
+				fireAlert(ctx, n, logf, memoryAlert(cfg.Node, size, cfg.bootMemoryMB(), host, err != nil))
 			}
 
 			switch {
-			case errors.Is(err, errMemoryCeiling):
-				logf("memory: the guest needs more memory and is at its ceiling (%d MB): available %d MB, pressure %.1f%%",
-					size, res.MemAvailableKB>>10, res.MemPSISome60)
+			case errors.Is(err, errNoHostMemory):
+				mg.refused(time.Now())
+				logf("memory: the guest needs more memory at %d MB and the host has none to give (%d MB free of %d, its floor %d): the guest has %d MB available, pressure %.1f%%",
+					size, host.AvailableMB, host.TotalMB, hostMemoryFloorMB(host.TotalMB), mem.MemAvailableKB>>10, mem.MemPSISome60)
 			case err != nil:
 				logf("memory: %v", err)
 			default:
 				logf("memory: grew the guest to %d MB: available was %d MB of %d, pressure %.1f%%",
-					size, res.MemAvailableKB>>10, res.MemTotalKB>>10, res.MemPSISome60)
+					size, mem.MemAvailableKB>>10, mem.MemTotalKB>>10, mem.MemPSISome60)
 			}
 		} else if now := time.Now(); res.MemTotalKB > 0 && now.After(memSizeNext) {
 			// ...and whether an earlier unusual growth is over. A relaunch returns the memory and so
@@ -1677,9 +1699,16 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				}(uploading, time.Now(), agg.snapshot())
 			}
 		}
+		// The status line carries the guest's memory as read this cycle, the rest as last sampled.
+		shown := res
+		if mem.MemTotalKB > 0 {
+			c := *res
+			c.MemTotalKB, c.MemAvailableKB = mem.MemTotalKB, mem.MemAvailableKB
+			shown = &c
+		}
 		logf("status node=%s role=%s primary=%t quorate=%t connected=%d healthy=%t probe=%s apps=%s bundle=%s%s tick=%dms",
 			st.NodeName, st.Role, st.Quorum.Primary, st.Quorum.Quorate, st.Quorum.Connected, st.Healthy,
-			orDash(probe), orDash(appLog(st.Apps)), orDash(st.GuestBundle), resourceLog(res),
+			orDash(probe), orDash(appLog(st.Apps)), orDash(st.GuestBundle), resourceLog(shown),
 			time.Since(tickStart).Milliseconds())
 		if cfg.healthy != nil {
 			cfg.healthy.Store(st.Healthy)

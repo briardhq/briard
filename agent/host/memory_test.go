@@ -13,18 +13,54 @@ import (
 	"briard.io/shared/telemetry"
 )
 
-func TestGuestMemoryCeiling(t *testing.T) {
-	for _, c := range []struct{ host, want int }{
-		{0, 0},       // unreadable: no growth, not a guess
-		{2048, 0},    // nothing above the reserve
-		{4096, 2048}, // a 4 GB host, the report card's floor
-		{16384, 14336},
+// The host's floor is a share of its RAM and never under the minimum, and the most a launch
+// reserves slots for is the RAM less the floor.
+func TestTheHostsFloorAndTheGuestsCeiling(t *testing.T) {
+	for _, c := range []struct{ host, floor, ceiling int }{
+		{0, 512, 0},       // unreadable: no growth, not a guess
+		{512, 512, 0},     // nothing above the floor
+		{2048, 512, 1536}, // the minimum
+		{4096, 614, 3482}, // a 4 GB host, the report card's floor: 15%
+		{16384, 2457, 13927},
 	} {
-		if got := guestMemoryCeilingMB(c.host); got != c.want {
-			t.Errorf("guestMemoryCeilingMB(%d) = %d, want %d", c.host, got, c.want)
+		if got := hostMemoryFloorMB(c.host); got != c.floor {
+			t.Errorf("hostMemoryFloorMB(%d) = %d, want %d", c.host, got, c.floor)
+		}
+		if got := guestMemoryCeilingMB(c.host); got != c.ceiling {
+			t.Errorf("guestMemoryCeilingMB(%d) = %d, want %d", c.host, got, c.ceiling)
 		}
 	}
 }
+
+// Whether the guest may grow is the host's reading at that moment: it must keep its floor after
+// the step. The same 16 GB machine gives when it is idle and does not when its owner is using it,
+// and a reading that could not be taken gives nothing.
+func TestTheHostsReadingDecidesWhatItSpares(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		h             hostMemory
+		spares, short bool
+	}{
+		{"a desktop at rest", hostMemory{16384, 12000}, true, false},
+		{"the same desktop, in use", hostMemory{16384, 2900}, false, false}, // 2900 - 512 < 2457
+		{"...and short itself", hostMemory{16384, 2000}, false, true},
+		{"a laptop in a drawer", hostMemory{3900, 3500}, true, false}, // floor 585
+		{"exactly the floor after the step", hostMemory{4096, 614 + 512}, true, false},
+		{"one MB less", hostMemory{4096, 614 + 511}, false, false},
+		{"unread", hostMemory{}, false, false},
+		{"available unread", hostMemory{16384, 0}, false, false},
+	} {
+		if got := c.h.spares(512); got != c.spares {
+			t.Errorf("%s: spares = %t, want %t", c.name, got, c.spares)
+		}
+		if got := c.h.short(); got != c.short {
+			t.Errorf("%s: short = %t, want %t", c.name, got, c.short)
+		}
+	}
+}
+
+// idle is a host with memory to give.
+var idle = hostMemory{TotalMB: 8192, AvailableMB: 6000}
 
 // fakeVM is a running guest's memory as QMP would report it.
 type fakeVM struct {
@@ -48,7 +84,7 @@ func (v *fakeVM) add(context.Context) error {
 func TestGrowGuestMemoryGrowsFromTheVMsOwnSize(t *testing.T) {
 	vm := &fakeVM{mb: 1536}
 	for _, want := range []int{2048, 2560} {
-		got, err := growGuestMemory(context.Background(), 8192, vm.size, vm.add)
+		got, err := growGuestMemory(context.Background(), idle, vm.size, vm.add)
 		if err != nil || got != want {
 			t.Fatalf("grow = %d, %v; want %d", got, err, want)
 		}
@@ -63,7 +99,7 @@ func TestGrowGuestMemoryGrowsFromTheVMsOwnSize(t *testing.T) {
 func TestEveryLaunchBootsAtTheConfiguredSize(t *testing.T) {
 	cfg := Config{MemoryMB: 1024}
 	vm := &fakeVM{mb: 1024}
-	if _, err := growGuestMemory(context.Background(), 8192, vm.size, vm.add); err != nil {
+	if _, err := growGuestMemory(context.Background(), idle, vm.size, vm.add); err != nil {
 		t.Fatal(err)
 	}
 	if got := cfg.guestSpec().MemoryMB; got != 1024 {
@@ -74,18 +110,22 @@ func TestEveryLaunchBootsAtTheConfiguredSize(t *testing.T) {
 func TestGrowGuestMemoryFailures(t *testing.T) {
 	// Refused by QEMU: the error says so, and the size reported is the one the guest still has.
 	vm := &fakeVM{mb: 1024, addErr: errors.New("no slot")}
-	if got, err := growGuestMemory(context.Background(), 8192, vm.size, vm.add); err == nil || got != 1024 {
+	if got, err := growGuestMemory(context.Background(), idle, vm.size, vm.add); err == nil || got != 1024 {
 		t.Errorf("refused add = %d, %v; want 1024 and an error", got, err)
 	}
 	// A size QEMU would not tell: nothing is added blind.
 	vm = &fakeVM{mb: 1024, sizeErr: errors.New("qmp down")}
-	if _, err := growGuestMemory(context.Background(), 8192, vm.size, vm.add); err == nil || vm.adds != 0 {
+	if _, err := growGuestMemory(context.Background(), idle, vm.size, vm.add); err == nil || vm.adds != 0 {
 		t.Errorf("err = %v, adds = %d; want an error and no add", err, vm.adds)
 	}
-	// At the ceiling nothing is asked of QEMU at all.
+	// A host that would not keep its floor: nothing is asked of QEMU at all.
 	vm = &fakeVM{mb: 1536}
-	if _, err := growGuestMemory(context.Background(), 3584, vm.size, vm.add); !errors.Is(err, errMemoryCeiling) || vm.adds != 0 {
-		t.Errorf("err = %v, adds = %d; want errMemoryCeiling and no add (1536 + 512 > 3584 - 2048)", err, vm.adds)
+	if _, err := growGuestMemory(context.Background(), hostMemory{3584, 900}, vm.size, vm.add); !errors.Is(err, errNoHostMemory) || vm.adds != 0 {
+		t.Errorf("err = %v, adds = %d; want errNoHostMemory and no add (900 - 512 is under the floor of 537)", err, vm.adds)
+	}
+	// ...nor of one whose memory could not be read.
+	if _, err := growGuestMemory(context.Background(), hostMemory{}, vm.size, vm.add); !errors.Is(err, errNoHostMemory) || vm.adds != 0 {
+		t.Errorf("an unread host: err = %v, adds = %d; want errNoHostMemory and no add", err, vm.adds)
 	}
 }
 
@@ -94,10 +134,11 @@ func memSample(availMB int, psi float64) *telemetry.NodeResources {
 	return &telemetry.NodeResources{MemTotalKB: 1000 << 10, MemAvailableKB: int64(availMB) << 10, MemPSISome60: psi}
 }
 
-// feed runs the grower over one sample every 10 s for d, and returns the offsets at which it said grow.
+// feed runs the grower over one reading every 5 s (the loop's cycle) for d, and returns the
+// offsets at which it said grow.
 func feed(m *memoryGrower, t0 time.Time, d time.Duration, s *telemetry.NodeResources) []time.Duration {
 	var fired []time.Duration
-	for at := time.Duration(0); at <= d; at += 10 * time.Second {
+	for at := time.Duration(0); at <= d; at += 5 * time.Second {
 		if m.decide(t0.Add(at), s) {
 			fired = append(fired, at)
 		}
@@ -116,19 +157,18 @@ func TestMemoryGrowerDecides(t *testing.T) {
 		// A 1000 MB guest: 15 % is 150 MB, so the 256 MB floor is the threshold.
 		{"healthy: plenty available, no pressure", memSample(600, 0), 20 * time.Minute, nil},
 		{"page cache is not demand: available stays high however full", memSample(900, 0), 20 * time.Minute, nil},
-		{"low, but not yet for five minutes", memSample(200, 0), 4*time.Minute + 50*time.Second, nil},
-		// The window restarts at each step and runs through the cooldown, so a guest that stays
-		// short grows once per window, each one measured on the guest after its last step.
-		{"low for five minutes: grow, and again each window it stays low",
-			memSample(200, 0), 16 * time.Minute, []time.Duration{5 * time.Minute, 10*time.Minute + 10*time.Second, 15*time.Minute + 20*time.Second}},
+		{"just above the floor never grows", memSample(257, 0), 20 * time.Minute, nil},
+		// The level is answered on the reading that shows it, and at every reading while it lasts:
+		// each is taken on the guest after its last step.
+		{"under the floor: grow on that reading, and on each one it stays under",
+			memSample(200, 0), 10 * time.Second, []time.Duration{0, 5 * time.Second, 10 * time.Second}},
 		// Pressure's window is shorter than the cooldown, so the cooldown is what paces it.
 		{"sustained pressure grows at most once per cooldown",
 			memSample(600, 50), 12 * time.Minute, []time.Duration{time.Minute, 6 * time.Minute, 11 * time.Minute}},
-		{"just above the floor never grows", memSample(257, 0), 20 * time.Minute, nil},
 		{"pressure for a minute grows even with memory available", memSample(600, 12), 2 * time.Minute, []time.Duration{time.Minute}},
 		{"pressure at the threshold is not above it", memSample(600, 10), 5 * time.Minute, nil},
-		{"an unread sample never grows", &telemetry.NodeResources{}, 20 * time.Minute, nil},
-		{"no sample never grows", nil, 20 * time.Minute, nil},
+		{"an unread reading never grows", &telemetry.NodeResources{}, 20 * time.Minute, nil},
+		{"no reading never grows", nil, 20 * time.Minute, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := feed(&memoryGrower{}, t0, c.d, c.s)
@@ -139,16 +179,46 @@ func TestMemoryGrowerDecides(t *testing.T) {
 	}
 }
 
-// A condition must hold continuously: one healthy sample, or one unread one, restarts its clock.
-func TestMemoryGrowerNeedsAnUnbrokenWindow(t *testing.T) {
+// The level does not wait for the pressure rule's pace: a guest that grew for pressure a moment
+// ago and then runs short is grown on the reading that shows it.
+func TestTheLevelIsNotPaced(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	m := &memoryGrower{}
+	if got := feed(m, t0, time.Minute, memSample(600, 50)); fmt.Sprint(got) != fmt.Sprint([]time.Duration{time.Minute}) {
+		t.Fatalf("pressure fired at %v, want once at a minute", got)
+	}
+	if !m.decide(t0.Add(time.Minute+5*time.Second), memSample(200, 0)) {
+		t.Error("a guest under its floor waited for the cooldown")
+	}
+}
+
+// A host with nothing to give is not asked again at every reading: both rules hold back for
+// memRefusedFor, then ask again, since what a host has free changes with what its owner does.
+func TestARefusalHoldsGrowthBackForAMinute(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	m := &memoryGrower{}
+	if !m.decide(t0, memSample(200, 0)) {
+		t.Fatal("a guest under its floor did not ask")
+	}
+	m.refused(t0)
+	if got := feed(m, t0.Add(5*time.Second), memRefusedFor-10*time.Second, memSample(200, 50)); got != nil {
+		t.Errorf("asked again %v after a refusal, inside %s", got, memRefusedFor)
+	}
+	if !m.decide(t0.Add(memRefusedFor), memSample(200, 0)) {
+		t.Errorf("did not ask again %s after the refusal", memRefusedFor)
+	}
+}
+
+// Pressure must hold continuously: one quiet sample, or one unread one, restarts its clock.
+func TestPressureNeedsAnUnbrokenWindow(t *testing.T) {
 	t0 := time.Unix(1_800_000_000, 0)
 	for _, gap := range []*telemetry.NodeResources{memSample(600, 0), {}} {
 		m := &memoryGrower{}
-		if feed(m, t0, 4*time.Minute, memSample(200, 0)) != nil {
+		if feed(m, t0, 50*time.Second, memSample(600, 50)) != nil {
 			t.Fatal("grew inside the window")
 		}
-		m.decide(t0.Add(4*time.Minute+5*time.Second), gap)
-		if got := feed(m, t0.Add(4*time.Minute+10*time.Second), 4*time.Minute, memSample(200, 0)); got != nil {
+		m.decide(t0.Add(52*time.Second), gap)
+		if got := feed(m, t0.Add(55*time.Second), 50*time.Second, memSample(600, 50)); got != nil {
 			t.Errorf("after a %+v sample the window did not restart: fired at %v", gap, got)
 		}
 	}
@@ -200,22 +270,22 @@ func TestMemoryNeededCountsTheInstalledAppOnce(t *testing.T) {
 func TestGrowGuestMemoryTo(t *testing.T) {
 	// Short by more than one step: grown step by step until it holds the target.
 	vm := &fakeVM{mb: 1024}
-	if err := growGuestMemoryTo(context.Background(), 1900, 8192, vm.size, vm.add); err != nil || vm.mb != 2048 || vm.adds != 2 {
+	if err := growGuestMemoryTo(context.Background(), 1900, idle, vm.size, vm.add); err != nil || vm.mb != 2048 || vm.adds != 2 {
 		t.Errorf("err = %v, size = %d, adds = %d; want 2048 after 2 adds", err, vm.mb, vm.adds)
 	}
 	// Already there: nothing is added.
 	vm = &fakeVM{mb: 2048}
-	if err := growGuestMemoryTo(context.Background(), 1900, 8192, vm.size, vm.add); err != nil || vm.adds != 0 {
+	if err := growGuestMemoryTo(context.Background(), 1900, idle, vm.size, vm.add); err != nil || vm.adds != 0 {
 		t.Errorf("err = %v, adds = %d; want nothing added", err, vm.adds)
 	}
-	// A target past the ceiling is refused up front -- not half-reached.
+	// A target the host cannot give in full is refused up front -- not half-reached.
 	vm = &fakeVM{mb: 1024}
-	if err := growGuestMemoryTo(context.Background(), 3000, 4096, vm.size, vm.add); !errors.Is(err, errMemoryCeiling) || vm.adds != 0 {
-		t.Errorf("err = %v, adds = %d; want errMemoryCeiling with nothing added", err, vm.adds)
+	if err := growGuestMemoryTo(context.Background(), 3000, hostMemory{4096, 2000}, vm.size, vm.add); !errors.Is(err, errNoHostMemory) || vm.adds != 0 {
+		t.Errorf("err = %v, adds = %d; want errNoHostMemory with nothing added (four steps of an available 2000 leave less than the floor)", err, vm.adds)
 	}
 	// ...unless the guest already holds it (it booted there, above what the host could grow it to).
 	vm = &fakeVM{mb: 3072}
-	if err := growGuestMemoryTo(context.Background(), 3000, 4096, vm.size, vm.add); err != nil {
+	if err := growGuestMemoryTo(context.Background(), 3000, hostMemory{4096, 600}, vm.size, vm.add); err != nil {
 		t.Errorf("a guest already holding the target was refused: %v", err)
 	}
 }
@@ -225,7 +295,7 @@ func TestGrowGuestMemoryTo(t *testing.T) {
 // repeats the same alert and a change (growing -> out of memory -> back) is a new one.
 func TestMemoryAlertAssertsTheSize(t *testing.T) {
 	say := func(size int, ceiling bool) string {
-		al := memoryAlert("n1", size, 1024, 6144, ceiling)
+		al := memoryAlert("n1", size, 1024, hostMemory{8192, 700}, ceiling)
 		return string(al.Kind) + " " + al.Title
 	}
 	for _, size := range []int{1536, 2048} {
@@ -375,7 +445,7 @@ func shrinkRun(s *memoryShrinker, vm *fakeMemVM, minutes int, sample func(minute
 		left := 512 * (start - len(vm.mem.DIMMs))
 		r := &telemetry.NodeResources{MemAvailableKB: int64(avail-left) << 10, MemTotalKB: int64(total-left) << 10, MemPSISome60: psi}
 		n := len(vm.asked)
-		s.shrink(context.Background(), t0.Add(time.Duration(minute)*time.Minute), r, vm, logf)
+		s.shrink(context.Background(), t0.Add(time.Duration(minute)*time.Minute), r, vm, memShrinkWindow(), logf)
 		if len(vm.asked) > n {
 			at[vm.asked[n]] = minute
 		}
@@ -432,7 +502,7 @@ func TestNoRoomAsksNothingAndReadsNothing(t *testing.T) {
 	// A sample that was not read says nothing, and restarts the clocks the same way.
 	vm, s = &fakeMemVM{mem: dimms(1024, "m")}, &memoryShrinker{}
 	shrinkRun(s, vm, 29, steady(1300, 1500), nil)
-	s.shrink(context.Background(), time.Unix(1_700_000_000, 0).Add(29*time.Minute+30*time.Second), &telemetry.NodeResources{}, vm, t.Logf)
+	s.shrink(context.Background(), time.Unix(1_700_000_000, 0).Add(29*time.Minute+30*time.Second), &telemetry.NodeResources{}, vm, memShrinkWindow(), t.Logf)
 	if len(s.roomSince) != 0 || !s.quietSince.IsZero() {
 		t.Errorf("an unread sample left clocks running: %v, %v", s.roomSince, s.quietSince)
 	}
@@ -468,7 +538,7 @@ func TestAKernelDIMMIsNotTakenFromUnderMovableMemory(t *testing.T) {
 	vm = &fakeMemVM{mem: dimms(1024, "km")}
 	t0 := time.Unix(1_700_000_000, 0)
 	s := &memoryShrinker{roomSince: map[string]time.Time{"d0": t0.Add(-time.Hour)}, quietSince: t0.Add(-time.Hour)}
-	s.shrink(context.Background(), t0, &telemetry.NodeResources{MemAvailableKB: 1900 << 10, MemTotalKB: 2000 << 10}, vm, t.Logf)
+	s.shrink(context.Background(), t0, &telemetry.NodeResources{MemAvailableKB: 1900 << 10, MemTotalKB: 2000 << 10}, vm, memShrinkWindow(), t.Logf)
 	if len(vm.asked) != 0 {
 		t.Errorf("asked %v: the kernel's DIMM went before the movable one above it", vm.asked)
 	}
@@ -521,13 +591,45 @@ func TestOneRemovalAtATimeAndARefusalIsSaidOnce(t *testing.T) {
 // piece of work, and a removal counts as slow only after a sample has had the chance to see it
 // gone. The VM test shortens the window, so these constants are compared here and nowhere else.
 func TestTheShrinkWindowOutlastsGrowthsWindows(t *testing.T) {
-	if memShrinkFor < 2*(memLowFor+memGrowCooldown) {
-		t.Errorf("the shrink window is %s, under twice growth's %s level window and %s cooldown", memShrinkFor, memLowFor, memGrowCooldown)
+	if memShrinkFor < 2*(memPressureFor+memGrowCooldown) {
+		t.Errorf("the shrink window is %s, under twice growth's %s pressure window and %s cooldown", memShrinkFor, memPressureFor, memGrowCooldown)
 	}
 	if memLeaveFor < resourcesEvery {
 		t.Errorf("a removal is called slow after %s, before the next sample at %s could find it gone", memLeaveFor, resourcesEvery)
 	}
 	if memShrinkForOverride != 0 || memShrinkWindow() != memShrinkFor {
 		t.Errorf("the window is %s with nothing set, want the constant %s", memShrinkWindow(), memShrinkFor)
+	}
+}
+
+// A host under its own floor is given back at once what the guest has room for: no window. The
+// room is still the whole of the safety, so a guest without it is asked for nothing, and neither
+// is one under pressure.
+func TestAShortHostIsGivenBackAtOnceWhatTheGuestHasRoomFor(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	// A 2 GB guest, two movable DIMMs: room for one to go needs 512 + 2 x 256 MB available.
+	roomy := &telemetry.NodeResources{MemAvailableKB: 1100 << 10, MemTotalKB: 2000 << 10}
+	tight := &telemetry.NodeResources{MemAvailableKB: 900 << 10, MemTotalKB: 2000 << 10}
+	pressed := &telemetry.NodeResources{MemAvailableKB: 1100 << 10, MemTotalKB: 2000 << 10, MemPSISome60: 8}
+
+	vm, s := &fakeMemVM{mem: dimms(1024, "mm")}, &memoryShrinker{}
+	s.shrink(context.Background(), t0, roomy, vm, 0, t.Logf)
+	if fmt.Sprint(vm.asked) != "[d1]" {
+		t.Errorf("asked %v on the first sample with room, want the newest DIMM", vm.asked)
+	}
+	// ...and with the window the same sample asks nothing.
+	vm, s = &fakeMemVM{mem: dimms(1024, "mm")}, &memoryShrinker{}
+	s.shrink(context.Background(), t0, roomy, vm, memShrinkWindow(), t.Logf)
+	if len(vm.asked) != 0 {
+		t.Errorf("asked %v on the first sample, inside the window", vm.asked)
+	}
+	for name, r := range map[string]*telemetry.NodeResources{"no room": tight, "pressure": pressed} {
+		vm, s = &fakeMemVM{mem: dimms(1024, "mm")}, &memoryShrinker{}
+		for i := range 3 {
+			s.shrink(context.Background(), t0.Add(time.Duration(i)*time.Minute), r, vm, 0, t.Logf)
+		}
+		if len(vm.asked) != 0 {
+			t.Errorf("%s: asked %v of a guest that cannot spare it, short host or not", name, vm.asked)
+		}
 	}
 }

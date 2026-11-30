@@ -21,7 +21,6 @@ import (
 	"briard.io/agent/mosquitto"
 	"briard.io/agent/platform"
 	"briard.io/agent/quadlet"
-	"briard.io/agent/reportcard"
 	"briard.io/agent/selfupdate"
 	"briard.io/shared/api"
 	"briard.io/shared/atomicfile"
@@ -649,11 +648,11 @@ func (cfg Config) memoryFor(ctx context.Context, g memoryOnliner, m manifest.Man
 		return ""
 	}
 	vm := platform.Adopt(cfg.guestSpec())
-	host := reportcard.MemTotalMB()
+	host := readHostMemory()
 	switch err := growGuestMemoryTo(ctx, need, host, vm.MemoryMB, addGuestMemory(vm, g)); {
-	case errors.Is(err, errMemoryCeiling):
-		return fmt.Sprintf("not enough memory on this machine: %s needs the VM to hold %d MB and this host can give it at most %d MB (keeping %d MB for itself)",
-			m.Name, need, guestMemoryCeilingMB(host), hostMemoryReserveMB)
+	case errors.Is(err, errNoHostMemory):
+		return fmt.Sprintf("not enough memory on this machine: %s needs the VM to hold %d MB, and of this machine's %d MB only %d MB are free, with %d MB kept for the machine itself",
+			m.Name, need, host.TotalMB, host.AvailableMB, hostMemoryFloorMB(host.TotalMB))
 	case err != nil:
 		logf("app install %s: cannot size the guest's memory (%v); installing unmeasured", m.Name, err)
 	}
