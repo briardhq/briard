@@ -215,9 +215,17 @@ pkgs.testers.runNixOSTest {
     assert m and 40 <= int(m.group(1)) <= 64, f"the app's reading over its peak is not the leak's 44 MB and its own: {m and m.group(0)}"
     print(m.group(0))
     print(re.search(rf"memory: restarting {svc}: .*", log).group(0))
+    # The household is told at the restart, not a reading later.
+    wait_log(f"alert open app-memory:{svc}: ", 20)
+    log = agent_log()
     alert = re.search(rf"alert open app-memory:{svc}: (.*)", log)
     assert alert and "so Briard restarted it" in alert.group(1), f"the household was not told of the restart: {alert and alert.group(0)}"
     print(alert.group(0))
+
+    # ...and all the while the machine was out, the notice that it has no memory to give stood: a
+    # guest still being refused is not back to normal for being small.
+    out_of = log[log.index("alert open memory: Briard: out of memory to give"):log.index(f"memory: restarted {svc}")]
+    assert "alert resolved memory" not in out_of, "the out-of-memory notice closed while the machine was still out"
 
     # The unit did start again, and what the leak held went with it.
     out = guest(f'echo S""TART=$(systemctl show -p ActiveEnterTimestampMonotonic --value {unit}); cg=$(systemctl show -p ControlGroup --value {unit}); [ -d /sys/fs/cgroup$cg/leak ] && echo L""EAK=there || echo L""EAK=gone', 5, r"START=\d+")
