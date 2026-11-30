@@ -2550,3 +2550,27 @@ func TestMemoryOnlineSetsTheZoneOfTheNextDIMM(t *testing.T) {
 		t.Error("memory.online must be advertised and must run beside an act")
 	}
 }
+
+// memory.read answers the guest's memory from one file and no process, so the host can ask at
+// every cycle; it is advertised, so a host reads an older guest once a minute instead; and it
+// runs beside an act, because a guest runs short while an install pulls too.
+func TestMemoryReadIsOneFileAndNoProcess(t *testing.T) {
+	x := &fakeExec{}
+	_ = x.WriteFile("/proc/meminfo", []byte("MemTotal:         919824 kB\nMemFree:           63000 kB\nMemAvailable:     335540 kB\nAnonPages:        115700 kB\n"))
+	got, err := dispatch(x)(context.Background(), verbMemoryRead, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := got.(memoryReading); !ok || r.TotalKB != 919824 || r.AvailableKB != 335540 {
+		t.Errorf("answered %+v, want the file's total and available", got)
+	}
+	if len(x.runs) != 0 {
+		t.Errorf("ran %v: the read is asked at every cycle and must start no process", x.runs)
+	}
+	if _, err := dispatch(&fakeExec{})(context.Background(), verbMemoryRead, nil); err == nil {
+		t.Error("a file that cannot be read is an error, not a guest with no memory")
+	}
+	if !slices.Contains(guestCapabilities, verbMemoryRead) || isAct(verbMemoryRead) {
+		t.Error("memory.read must be advertised and must run beside an act")
+	}
+}

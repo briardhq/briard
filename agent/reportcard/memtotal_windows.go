@@ -23,3 +23,15 @@ func MemTotalMB() int {
 	}
 	return int(m.TotalPhys >> 20)
 }
+
+// MemAvailableMB is what the machine could give a new use, in MB; 0 when it cannot be read. The
+// lesser of two readings, because the VM's memory is committed when it is given: free physical
+// memory (AvailPhys), and what is left to commit (AvailPageFile, the commit limit less what is
+// committed). The host agent grows its guest only while this stays above the host's floor.
+func MemAvailableMB() int {
+	m := memoryStatusEx{Length: uint32(unsafe.Sizeof(memoryStatusEx{}))}
+	if r, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&m))); r == 0 {
+		return 0
+	}
+	return int(min(m.AvailPhys, m.AvailPageFile) >> 20)
+}

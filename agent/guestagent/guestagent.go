@@ -349,6 +349,11 @@ const (
 	// it keeps nothing of its own, so the DIMM can be given back, or its own. The host decides,
 	// DIMM by DIMM, and says so before it plugs each one; the guest only sets the switch.
 	verbMemoryOnline = "memory.online"
+	// memory.read is the guest's memory as its kernel has it this moment, total and available:
+	// one file read and no process, so the host can ask at every cycle and grow a guest that
+	// runs short within seconds. sys.resources carries the same two figures once a minute, with
+	// everything else it measures.
+	verbMemoryRead = "memory.read"
 	// app.list names the apps the volume carries, which lets a converged node say what it runs:
 	// converge-at-promotion renders from the volume, so a survivor that never installed anything
 	// runs apps the host was never told about, and the host's node-local cache is written only by
@@ -548,7 +553,7 @@ var guestCapabilities = []string{
 	verbFilesTick, verbFilesTickResult,
 	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupResult, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
 	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBCheckResult, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
-	verbAppPulling, verbStorageFree, verbStorageGrow, verbMemoryOnline, verbDeadmanEpisode,
+	verbAppPulling, verbStorageFree, verbStorageGrow, verbMemoryOnline, verbMemoryRead, verbDeadmanEpisode,
 	verbOSSystem, verbOSState, guestfirmware.VerbOSPowerOff,
 	verbReactorPause, verbReactorResume, verbReactorEvict,
 	verbCertWrite, verbCertRead,
@@ -594,6 +599,8 @@ var besideActs = map[string]bool{
 	// the zone of the next DIMM: one write of a kernel switch, and the guest must be able to grow
 	// while an install pulls
 	verbMemoryOnline: true,
+	// ...and be seen to run short while one does
+	verbMemoryRead: true,
 }
 
 // isAct is ServeFrames' lane predicate: anything not declared to run beside acts is one.
@@ -1641,6 +1648,13 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 				return nil, fmt.Errorf("%s: %w", verbMemoryOnline, err)
 			}
 			return nil, nil
+		case verbMemoryRead:
+			b, err := x.ReadFile("/proc/meminfo")
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", verbMemoryRead, err)
+			}
+			total, avail, _ := parseMeminfo(b)
+			return memoryReading{TotalKB: total, AvailableKB: avail}, nil
 		case verbAppInstalled:
 			var req appInstalledRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -3261,6 +3275,12 @@ type storageGrowRequest struct {
 	Size int64 `json:"size"`
 }
 
+// memoryReading is memory.read's answer: MemTotal and MemAvailable, in KB.
+type memoryReading struct {
+	TotalKB     int64 `json:"total_kb"`
+	AvailableKB int64 `json:"available_kb"`
+}
+
 type memoryOnlineRequest struct {
 	Movable bool `json:"movable"`
 }
@@ -3370,6 +3390,17 @@ func (g *Client) SupportsStorageGrow() bool { return g.Supports(verbStorageGrow)
 func (g *Client) MemoryOnline(ctx context.Context, movable bool) error {
 	return g.c.Call(ctx, verbMemoryOnline, memoryOnlineRequest{Movable: movable}, nil)
 }
+
+// MemoryRead is the guest's memory this moment, total and available, in KB.
+func (g *Client) MemoryRead(ctx context.Context) (totalKB, availableKB int64, err error) {
+	var r memoryReading
+	err = g.c.Call(ctx, verbMemoryRead, nil, &r)
+	return r.TotalKB, r.AvailableKB, err
+}
+
+// SupportsMemoryRead reports whether the guest answers memory.read. One that does not is read once
+// a minute, with its resources.
+func (g *Client) SupportsMemoryRead() bool { return g.Supports(verbMemoryRead) }
 
 // SupportsMemoryOnline reports whether the guest takes the zone of its next DIMM from the host. One
 // that does not onlines every DIMM for its kernel.
