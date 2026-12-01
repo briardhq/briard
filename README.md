@@ -1,8 +1,8 @@
 # Briard
 
-**Self-hosting. Just the fun part.** Briard runs self-hosted apps, like Home Assistant and
-Mealie, on the Windows or Linux PC you already have. One button installs an app, one click
-undoes a change, and your data stays home.
+**Self-hosting. Just the fun part.** Briard runs self-hosted apps, like Home Assistant,
+Audiobookshelf and Navidrome, on the Windows or Linux PC you already have. One button installs
+an app, one click undoes a change, and your data stays home.
 
 What it does, and why: **[briard.io](https://briard.io)**.
 
