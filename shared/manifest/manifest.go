@@ -109,11 +109,14 @@ type Manifest struct {
 	// anything above it is found at runtime, by growth. Zero means the entry does not say (the
 	// app counts for nothing until it needs more, and has no limit).
 	MinMemoryMB int `json:"minMemoryMB,omitempty"`
-	// PeakMemoryMB is the app's heaviest ordinary work, in MB (a library scan, a full sync): the
-	// line between what the app is expected to hold and what it is not. Optional; an entry that
-	// does not say has PeakFactor times MinMemoryMB (PeakMB). It sizes the container's memory
-	// limit (agent/quadlet), and it is what the node compares the app against when it says the
-	// app holds more than expected. Never under MinMemoryMB.
+	// PeakMemoryMB is the app's heaviest ordinary work on a large install, in MB (a library
+	// scan, a full sync, with far more in the app than a new household has): the line between
+	// what the app is expected to hold and what it is not. A ceiling, so it errs high: set
+	// under an install's real size it has an app that is only large killed, reported or
+	// restarted, and set over it a leak is only noticed later. Optional; an entry that does not
+	// say has PeakFactor times MinMemoryMB (PeakMB). It sizes the container's memory limit
+	// (agent/quadlet), and it is what the node compares the app against when it says the app
+	// holds more than expected. Never under MinMemoryMB.
 	PeakMemoryMB int `json:"peakMemoryMB,omitempty"`
 	// MinBriard is the oldest briard release that can run this version, as a release id of the
 	// release channel (`v5.26112015.d76f0bc`); empty means any. A version that needs something
