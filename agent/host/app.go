@@ -651,8 +651,8 @@ func (cfg Config) memoryFor(ctx context.Context, g memoryOnliner, m manifest.Man
 	host := readHostMemory()
 	switch err := growGuestMemoryTo(ctx, need, host, vm.MemoryMB, addGuestMemory(vm, g, logf)); {
 	case errors.Is(err, errNoHostMemory):
-		return fmt.Sprintf("not enough memory on this machine: %s needs the VM to hold %d MB, and of this machine's %d MB only %d MB are free, with %d MB kept for the machine itself",
-			m.Name, need, host.TotalMB, host.AvailableMB, hostMemoryFloorMB(host.TotalMB))
+		return fmt.Sprintf("not enough memory on this machine: %s needs the VM to hold %d MB, and this machine's other programs have claimed all but %d MB, with %d MB kept for the machine itself",
+			m.Name, need, host.AvailableMB, hostMemoryFloorMB(host.TotalMB))
 	case err != nil:
 		logf("app install %s: cannot size the guest's memory (%v); installing unmeasured", m.Name, err)
 	}
