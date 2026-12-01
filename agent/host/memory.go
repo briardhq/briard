@@ -659,11 +659,11 @@ func memoryAlert(node string, sizeMB, expectedMB int, host hostMemory, short boo
 	}
 	if short {
 		return notify.Alert{Key: "memory", Kind: notify.Open, Severity: notify.Critical, Title: "Briard: out of memory to give",
-			Body: fmt.Sprintf("the VM on machine %s holds %d MB and needs more, and this machine has none to give it: %d MB of its %d MB are free, "+
+			Body: fmt.Sprintf("the VM on machine %s holds %d MB and needs more, and this machine has none to give it: its other programs have claimed all but %d MB, "+
 				"and %d MB are kept for the machine itself. Its apps will start failing or being restarted for lack of memory. "+
 				"Closing other programs on this machine gives the VM room; if this comes back with nothing else running, "+
 				"one of its apps needs more memory than this machine has.",
-				node, sizeMB, host.AvailableMB, host.TotalMB, hostMemoryFloorMB(host.TotalMB))}
+				node, sizeMB, host.AvailableMB, hostMemoryFloorMB(host.TotalMB))}
 	}
 	return notify.Alert{Key: "memory", Kind: notify.Open, Severity: notify.Warning, Title: "Briard: memory growing unusually",
 		Body: fmt.Sprintf("the VM on machine %s has grown to %d MB, %.1f times the %d MB its apps are expected to hold. "+
