@@ -146,14 +146,17 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .item-group > details > .item { cursor: default; }
 .item-group > details > .item::-webkit-details-marker { display: none; }
 .item-group > details > .history { margin: 0 .25rem .5rem; }
-/* POINTING AT A MOMENT -- hover, or a tap that focuses it -- cuts the line there: that row and
-   every row above it are greyed and struck out, their line dashed, which is exactly what its Undo
-   takes away. Only the row pointed at keeps its button, drawn as one; on a touch screen, where
-   nothing hovers, every row's button is drawn. */
-.history > li:is(.moment:hover, .moment:focus-within, :has(~ .moment:hover), :has(~ .moment:focus-within), :has(~ li .moment:hover), :has(~ li .moment:focus-within)) { background: var(--muted); --row: var(--muted); --ink: var(--muted-foreground); --strike: line-through; --line: var(--dashes); --fade: .6; }
-.history > li:is(:has(~ .moment:hover), :has(~ .moment:focus-within), :has(~ li .moment:hover), :has(~ li .moment:focus-within)) { --undo: hidden; }
-.history > li:is(.moment:hover, .moment:focus-within) { box-shadow: inset 0 -2px 0 var(--foreground); }
-.history > li:is(.moment:hover, .moment:focus-within) .undo > .btn { color: var(--foreground); background: var(--card); border-color: var(--border); }
+/* POINTING AT A MOMENT -- hover, or the keyboard's focus on it or its Undo -- cuts the line there:
+   that row and every row above it are greyed and struck out, their line dashed, which is exactly
+   what its Undo takes away. Only a row with an Undo cuts: a fold's line is a .moment for its
+   layout and is no moment (li.moment). A mouse click leaves no cut behind (:focus-visible, never
+   :focus-within), or a row clicked once would hide the Undo of every row above it from the pointer
+   that comes back for it. Only the row pointed at keeps its button, drawn as one; on a touch
+   screen, where nothing hovers, no button is hidden, since a finger cannot point before it taps. */
+.history > li:is(.moment:is(:hover, :focus-visible, :has(:focus-visible)), :has(~ .moment:hover), :has(~ .moment:focus-visible), :has(~ .moment :focus-visible), :has(~ li li.moment:hover), :has(~ li li.moment:focus-visible), :has(~ li li.moment :focus-visible)) { background: var(--muted); --row: var(--muted); --ink: var(--muted-foreground); --strike: line-through; --line: var(--dashes); --fade: .6; }
+@media (hover: hover) { .history > li:is(:has(~ .moment:hover), :has(~ .moment:focus-visible), :has(~ .moment :focus-visible), :has(~ li li.moment:hover), :has(~ li li.moment:focus-visible), :has(~ li li.moment :focus-visible)) { --undo: hidden; } }
+.history > li.moment:is(:hover, :focus-visible, :has(:focus-visible)) { box-shadow: inset 0 -2px 0 var(--foreground); }
+.history > li.moment:is(:hover, :focus-visible, :has(:focus-visible)) .undo > .btn { color: var(--foreground); background: var(--card); border-color: var(--border); }
 @media (hover: none) { .undo > .btn { color: var(--foreground); background: var(--card); border-color: var(--border); } }
 .bad::before { content: "● "; color: var(--destructive); }
 /* ON A PHONE the day is a line of its own over its first row, and the time takes its column. */
