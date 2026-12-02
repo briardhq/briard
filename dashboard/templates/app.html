@@ -41,7 +41,8 @@
     {{with .HA}}{{if .Reachable}}<form method="post" action="/open/home-assistant" target="_blank"><button type="submit" class="btn"{{if not .Running}} disabled{{end}}>Open Home Assistant</button></form>{{end}}{{end}}
     {{if and .Opens .Installed (not (and .Install .Install.Running))}}<a class="btn" href="/open/{{.Name}}" target="_blank" rel="noopener">Open {{.Title}}</a>{{end}}
     {{if and .Phone .Installed (not (and .Install .Install.Running))}}<form method="post" action="/phone/{{.Name}}" hx-post="/phone/{{.Name}}" hx-target="body" hx-swap="beforeend"><button type="submit" class="btn" data-variant="outline">{{template "icon-phone"}}On your phone</button></form>{{end}}
-    {{if not .Here}}<a class="btn" data-variant="ghost" href="/apps/{{.Name}}">Details</a>{{else if and .Installed (not (and .Install .Install.Running))}}<form method="post" action="/uninstall"><input type="hidden" name="app" value="{{.Name}}"><button type="submit" class="btn" data-variant="ghost">Uninstall</button></form>{{end}}
+    {{if not .Here}}<a class="btn" data-variant="ghost" href="/apps/{{.Name}}">Details</a>{{else if .Installed}}<a class="btn" data-variant="ghost" href="/history#{{.Name}}">History</a>{{end}}
+    {{if and .Here .Installed (not (and .Install .Install.Running))}}<form method="post" action="/uninstall"><input type="hidden" name="app" value="{{.Name}}"><button type="submit" class="btn" data-variant="ghost">Uninstall</button></form>{{end}}
   </footer></div>
 {{end}}
 
@@ -131,7 +132,8 @@
 {{end}}
 {{define "wish-dialog"}}<dialog class="dialog" aria-labelledby="wish-title"><div><header><h2 id="wish-title">{{.Title}}</h2></header><section><p>Your wish was sent to the Briard team. Briard will notify you when this app becomes available.</p></section><footer><form method="dialog"><button type="submit" class="btn" autofocus>Done</button></form></footer></div></dialog>{{end}}
 
-{{/* THE APP PAGE: the card as the home shows it, what the app is, and its history. */}}
+{{/* THE APP PAGE: the card as the home shows it, what the app is, and what it keeps. Its history is
+     on the History page, a button away. */}}
 {{define "app-page"}}{{template "head" (shell "apps" false)}}
 <header class="page-head"><h1>{{.App.Title}}</h1><p>{{or .App.Description .App.Functionality}}</p></header>
 <div class="tiles">
@@ -143,7 +145,6 @@
     {{with .App.Homepage}}<div class="item"><section><h3>Project</h3><p><a href="{{.}}" target="_blank" rel="noopener">{{.}}</a></p></section></div>{{end}}
   </div></section></div>
   {{with .Storage}}{{template "storage-card" .}}{{else}}<div class="card" id="storage" hx-get="/f/storage?app={{.App.Name}}" hx-trigger="load" hx-swap="outerHTML"><header><h2>Storage</h2></header><section><p class="note">Reading what it keeps on this machine…</p><noscript><p><a href="/apps/{{.App.Name}}?storage">Show it</a></p></noscript></section></div>{{end}}
-  {{template "history-card" .History}}
 </div>
 {{template "foot" (shell "apps" false)}}{{end}}
 

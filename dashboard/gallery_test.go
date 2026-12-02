@@ -178,6 +178,106 @@ func galleryRing(broken bool) string {
 	return string(raw)
 }
 
+// galleryMoment is one event of a gallery history: how long before the gallery's clock it
+// happened, what it was, and the version the app ran until then.
+type galleryMoment struct {
+	ago     time.Duration
+	kind    quadlet.ReasonKind
+	what    string
+	version string
+}
+
+// galleryHistory is an app's ring from its moments, with the start after the newest of them on
+// the version the app runs now; with broken set the app did not start cleanly after that moment
+// and is unhealthy now.
+func galleryHistory(app, running string, broken bool, moments ...galleryMoment) string {
+	manifestOf := func(v string) string {
+		return `{"name":"` + app + `","version":"` + v + `","size":622000000,"installedSize":2490000000,"containers":[{"name":"app",` +
+			`"image":"ghcr.io/x/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",` +
+			`"mounts":[{"tier":"data","dir":"app","path":"/config"}],"primary":true,"port":8123,"healthPath":"/"}]}`
+	}
+	health := apps1.Healthy
+	if broken {
+		health = apps1.Unhealthy
+	}
+	newest := galleryClock.Add(-moments[0].ago)
+	entries := []quadlet.SnapshotEntry{{Member: quadlet.SnapshotMember(app, quadlet.TriggerStart, newest.Add(time.Minute)),
+		Meta: quadlet.SnapshotMeta{App: app, Trigger: quadlet.TriggerStart, TakenAt: newest.Add(time.Minute), Consistency: quadlet.Quiesced, Manifest: manifestOf(running), Health: health}}}
+	for i, m := range moments {
+		at := galleryClock.Add(-m.ago)
+		trigger := quadlet.TriggerClock
+		if m.kind == quadlet.ReasonAppUpdate {
+			trigger = quadlet.TriggerAppUpdateBefore
+		}
+		reasons := []quadlet.Reason{{Kind: m.kind, What: m.what}}
+		if broken && i == 0 {
+			reasons = append(reasons, quadlet.Reason{Kind: quadlet.ReasonUnhealthy})
+		}
+		entries = append(entries, quadlet.SnapshotEntry{Member: quadlet.SnapshotMember(app, trigger, at.Add(-time.Minute)),
+			Meta: quadlet.SnapshotMeta{App: app, Trigger: trigger, TakenAt: at.Add(-time.Minute), Consistency: quadlet.Quiesced, Manifest: manifestOf(m.version),
+				Event: &quadlet.Event{At: at, Reasons: reasons}}})
+	}
+	raw, _ := json.Marshal(entries)
+	return string(raw)
+}
+
+// The gallery's histories, by the gallery's clock (a Wednesday, 09:30). Home Assistant's is the
+// busy one: changes, an update, an update that was undone, quiet days between. Mosquitto's is an
+// update among quiet days. The other two only ran normally.
+const (
+	hour = time.Hour
+	day  = 24 * time.Hour
+)
+
+func galleryBusy(broken bool) string {
+	moments := []galleryMoment{
+		{7*hour + 15*time.Minute, quadlet.ReasonQuiet, "", "2026.10.4"},
+		{12*hour + 15*time.Minute, quadlet.ReasonChanged, "Changed automations", "2026.10.4"},
+		{day + 20*time.Minute, quadlet.ReasonAppUpdate, "Updated to 2026.10.4", "2026.10.3"},
+		{day + 14*hour + 50*time.Minute, quadlet.ReasonChanged, "Added the Frigate integration", "2026.10.3"},
+		{day + 22*hour + 15*time.Minute, quadlet.ReasonChanged, "Added the Shelly integration, changed scripts", "2026.10.3"},
+		{3*day + 30*time.Minute, quadlet.ReasonQuiet, "", "2026.10.3"},
+		{4*day + 30*time.Minute, quadlet.ReasonQuiet, "", "2026.10.3"},
+		{4*day + 11*hour + 25*time.Minute, quadlet.ReasonAppUndo, "The update did not work and was undone", "2026.10.3"},
+		{4*day + 12*hour, quadlet.ReasonChanged, "Removed the Hue integration", "2026.10.3"},
+	}
+	if broken {
+		// The morning's change is the newest thing that happened, and the app did not start after it.
+		moments = append([]galleryMoment{{80 * time.Minute, quadlet.ReasonChanged, "Changed configuration", "2026.10.4"}}, moments[1:]...)
+	}
+	return galleryHistory("home-assistant", "2026.10.4", broken, moments...)
+}
+
+func galleryRings(broken bool) map[string]string {
+	quiet := func(app, version string, days int) string {
+		var moments []galleryMoment
+		for d := range days {
+			moments = append(moments, galleryMoment{time.Duration(d)*day + 4*hour + 30*time.Minute, quadlet.ReasonQuiet, "", version})
+		}
+		return galleryHistory(app, version, false, moments...)
+	}
+	return map[string]string{
+		"home-assistant": galleryBusy(broken),
+		"mosquitto": galleryHistory("mosquitto", "2.1.4", false,
+			galleryMoment{4*hour + 30*time.Minute, quadlet.ReasonQuiet, "", "2.1.4"},
+			galleryMoment{day + 4*hour + 30*time.Minute, quadlet.ReasonQuiet, "", "2.1.4"},
+			galleryMoment{2*day + 4*hour + 30*time.Minute, quadlet.ReasonQuiet, "", "2.1.4"},
+			galleryMoment{3*day + 4*hour + 30*time.Minute, quadlet.ReasonAppUpdate, "Updated to 2.1.4", "2.1.2"},
+			galleryMoment{4*day + 4*hour + 30*time.Minute, quadlet.ReasonQuiet, "", "2.1.2"}),
+		"paperless-ngx": quiet("paperless-ngx", "2.20.3", 5),
+		"vaultwarden":   quiet("vaultwarden", "1.35.2", 1),
+	}
+}
+
+// galleryHome is the everyday home with three more apps beside Home Assistant, and the port
+// answering each app's history.
+func galleryHome(t *testing.T, r *rig, port *fakePort, broken bool) {
+	t.Helper()
+	everyday(t, r)
+	installApps(t, r, "mosquitto", "paperless-ngx", "vaultwarden")
+	answerRings(port, galleryRings(broken))
+}
+
 // answerHistory lets the port answer every app-members with the given ring.
 func answerHistory(port *fakePort, ring string) {
 	go func() {
@@ -685,16 +785,47 @@ var galleryStates = []galleryState{
 			r.app.now = func() time.Time { return galleryClock.Add(time.Minute + joinTTL + time.Second) }
 			return "/join", j.join
 		}},
-	{"app", "Home Assistant's page: the card, what it is, and its history -- a quiet day, an update, each undoable.",
+	{"history", "The History page: an app with changes, an update and an undo, its quiet days folded; an app with one update; and the apps that only ran normally, in one card.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			galleryHome(t, r, port, false)
+			return "/history", c
+		}},
+	{"history-broken", "An app did not start cleanly after a change: the banner offers the way back, and the change carries the red mark.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			galleryHome(t, r, port, true)
+			return "/history", c
+		}},
+	{"history-one-app", "The History page of a home with one app and little to say yet: an update after a quiet day.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			answerHistory(port, galleryRing(false))
+			return "/history", c
+		}},
+	{"history-empty", "No history yet: the app is listed with the ones nothing happened to.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			answerHistory(port, "[]")
+			return "/history", c
+		}},
+	{"history-unreadable", "The histories could not be read (no admin port): said once for the page.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			port.mu.Lock()
+			port.noPort = true
+			port.mu.Unlock()
+			return "/history", c
+		}},
+	{"history-undoing", "An undo in flight: the app's card says so and follows it.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			galleryHome(t, r, port, false)
+			r.app.mu.Lock()
+			r.app.restores["home-assistant"] = &restoreOp{Started: galleryClock, What: "Updated to 2026.10.4"}
+			r.app.mu.Unlock()
+			return "/history", c
+		}},
+	{"app", "Home Assistant's page: the card, with the way to its History, what it is, and what it keeps.",
 		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
 			answerHistory(port, galleryRing(false))
 			return "/apps/home-assistant", c
 		}},
-	{"app-broken", "The app did not start cleanly after the update: the banner offers the way back.",
-		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
-			answerHistory(port, galleryRing(true))
-			return "/apps/home-assistant", c
-		}},
+
 	{"app-storage", "The Storage card measured, as a browser without a script gets it (?storage; with one the card loads itself): the data on disk beside its size before compression, the history and its count, the room -- with a files area, to show its rows.",
 		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
 			answerUsage(port, galleryRing(false)).set(dashboard.AppUsage{
@@ -708,29 +839,7 @@ var galleryStates = []galleryState{
 				Data: &dashboard.TierUsage{Total: 1.84e9, Cap: 41.2e9, Members: 38}})
 			return "/apps/home-assistant?storage", c
 		}},
-	{"app-empty", "No history yet.",
-		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
-			answerHistory(port, "[]")
-			return "/apps/home-assistant", c
-		}},
-	{"app-unreadable", "The history could not be read (no admin port).",
-		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
-			port.mu.Lock()
-			port.noPort = true
-			port.mu.Unlock()
-			return "/apps/home-assistant", c
-		}},
-	{"app-undoing", "An undo in flight.",
-		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
-			ring := galleryRing(false)
-			// The listing's directives are answered; the restore's is left waiting.
-			port.answer <- api.DirectiveOutcome{State: api.OutcomeDone, Detail: ring}
-			point := quadlet.SnapshotMember("home-assistant", quadlet.TriggerAppUpdateBefore, time.Date(2026, 10, 27, 3, 0, 0, 0, time.UTC))
-			postForm(t, r, "/undo", c, url.Values{"point": {point}, "what": {"Updated to 2026.8.0"}, "confirm": {"yes"}}).Body.Close()
-			<-port.waiting
-			port.answer <- api.DirectiveOutcome{State: api.OutcomeDone, Detail: ring}
-			return "/apps/home-assistant", c
-		}},
+
 	{"confirm", "The step between pressing Undo and the undo itself.",
 		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
 			answerHistory(port, galleryRing(false))

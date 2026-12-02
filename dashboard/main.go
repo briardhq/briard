@@ -101,6 +101,7 @@ type shellView struct {
 var sections = map[string]struct{ tmpl, title string }{
 	"/":         {"home", ""},
 	"/apps":     {"apps", "Apps"},
+	"/history":  {"history", "History"},
 	"/backup":   {"backup", "Backup"},
 	"/secure":   {"address", "Secure access"},
 	"/devices":  {"devices", "Trusted devices"},
@@ -933,6 +934,8 @@ type view struct {
 	Alerts *alertsView
 	// Backup is the nightly backup (backup.go): where it goes, last night, the key.
 	Backup *backupView
+	// History is every installed app's history (history.go), read for its own page alone.
+	History *historyPageView
 	// Steps is what a fresh home still owes: the "finish setting up" list, gone when done.
 	Steps stepsView
 	// Secure is the household's own https address, offered on a page that came in by a
@@ -1138,6 +1141,12 @@ func (a *app) render(w http.ResponseWriter, r *http.Request, self device, name s
 	}
 	if name == "apps" {
 		a.readKept(v.Installable())
+	}
+	if name == "history" {
+		hctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		hp := a.historyPage(hctx, v.Apps)
+		v.History = &hp
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := page.ExecuteTemplate(w, name, v); err != nil {

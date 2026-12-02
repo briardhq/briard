@@ -1,11 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +16,7 @@ import (
 	apps1 "briard.io/agent/apps"
 	"briard.io/agent/quadlet"
 	"briard.io/shared/api"
+	"briard.io/shared/routes"
 )
 
 // ring is what the host answers `app-members` with: quiet time on an older version
@@ -78,6 +82,33 @@ func answerMembers(port *fakePort) {
 	}()
 }
 
+// answerRings lets the fake port answer each app-members with that app's ring, and with an empty
+// one for an app it holds none for.
+func answerRings(port *fakePort, rings map[string]string) {
+	go func() {
+		for range port.waiting {
+			port.mu.Lock()
+			d := port.asked[len(port.asked)-1]
+			port.mu.Unlock()
+			port.answer <- api.DirectiveOutcome{State: api.OutcomeDone, Detail: cmp.Or(rings[d.Payload], "[]")}
+		}
+	}()
+}
+
+// installApps routes more apps on the rig, beside the Home Assistant it starts with.
+func installApps(t *testing.T, r *rig, names ...string) {
+	t.Helper()
+	raw, _ := os.ReadFile(filepath.Join(r.dir, "routes.json"))
+	var tbl routes.Table
+	must(t, json.Unmarshal(raw, &tbl))
+	for i, name := range names {
+		tbl.Apps = append(tbl.Apps, routes.App{Name: name, Hosts: routes.HostNames("brave-elf", name),
+			Address: fmt.Sprintf("10.88.0.%d", 20+i), Routes: []routes.Route{{Listen: routes.ListenName, To: "http://:8080"}}})
+	}
+	raw, _ = json.Marshal(tbl)
+	must(t, os.WriteFile(filepath.Join(r.dir, "routes.json"), raw, 0o644))
+}
+
 // The history: the page lists the events the host's ring holds, and says the two
 // things a list of times cannot -- which points the app has to recover from, and which ones move
 // its version as well as its data. A sample that anchors nothing is not a row.
@@ -88,28 +119,39 @@ func TestHistoryListsWhatTheHostReports(t *testing.T) {
 	r.app.port = port
 	answerMembers(port)
 
-	resp := r.do("GET", "/apps/home-assistant", c, nil)
+	resp, body := get(t, r, "/history", c)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("history = %d, want 200", resp.StatusCode)
 	}
-	req, _ := http.NewRequest("GET", r.srv.URL+"/apps/home-assistant", nil)
-	req.AddCookie(c)
-	got, err := http.DefaultClient.Do(req)
-	must(t, err)
-	body := bodyOf(t, got)
-
 	for _, want := range []string{
-		"Updated to 2026.8.0", // the events the host recorded, not re-derived here
+		`id="home-assistant"`,
+		"<p>Version 2026.8.0</p>", // what the app runs, off the newest member's manifest
+		"Updated to 2026.8.0",     // the events the host recorded, not re-derived here
 		"Ran normally",
 		"also goes back to 2026.7.1", // undoing the update moves the version too
-		"Undo these changes",
-		"<h3>Version</h3><p>2026.8.0</p>", // the About card, off the newest member's manifest
-		"Its image takes 2.49 GB",
-		"Open Home Assistant", // the app's card, on its page too
+		`data-size="sm">Undo</button>`,
+		`data-kind="update"`,
+		`data-kind="quiet"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not say %q:\n%s", want, body)
 		}
+	}
+
+	// The app's own page says what it runs and what it holds, and leads here for the rest.
+	_, about := get(t, r, "/apps/home-assistant", c)
+	for _, want := range []string{
+		"<h3>Version</h3><p>2026.8.0</p>", // the About card, off the newest member's manifest
+		"Its image takes 2.49 GB",
+		"Open Home Assistant", // the app's card, on its page too
+		`href="/history#home-assistant">History</a>`,
+	} {
+		if !strings.Contains(about, want) {
+			t.Errorf("the app's page does not say %q:\n%s", want, about)
+		}
+	}
+	if strings.Contains(about, "Updated to 2026.8.0") {
+		t.Errorf("the app's page lists its history as well:\n%s", about)
 	}
 	// Newest first on a page, which is the one place this differs from the CLI's listing.
 	if strings.Index(body, "Updated to") > strings.Index(body, "Ran normally") {
@@ -135,8 +177,8 @@ func TestHistoryListsWhatTheHostReports(t *testing.T) {
 	if home := r.page(c); !strings.Contains(home, `href="/apps/home-assistant">Details</a>`) {
 		t.Errorf("the home's card does not lead to the app's page: %s", home)
 	}
-	if strings.Contains(body, `href="/apps/home-assistant"`) {
-		t.Errorf("the app's page links to itself: %s", body)
+	if strings.Contains(about, `href="/apps/home-assistant"`) {
+		t.Errorf("the app's page links to itself: %s", about)
 	}
 	if resp := r.do("GET", "/apps/immich", c, nil); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("an app not offered has a page: %d", resp.StatusCode)
@@ -146,6 +188,21 @@ func TestHistoryListsWhatTheHostReports(t *testing.T) {
 // TestHistoryConfirmsBeforeUndoing: a restore discards everything since the point,
 // including -- on a mis-click -- the afternoon the household actually wanted. The first press
 // must ask nothing of the host.
+// Every row under an update goes back to the version before it. The page says so on the update,
+// the newest of them, and not again on each row below.
+func TestHistoryNamesAVersionOnItsNewestRow(t *testing.T) {
+	r := newRig(t)
+	c := r.trust()
+	port := newFakePort()
+	r.app.port = port
+	answerHistory(port, galleryBusy(false))
+
+	_, body := get(t, r, "/history", c)
+	if n := strings.Count(body, "also goes back to"); n != 1 || !strings.Contains(body, "also goes back to 2026.10.3") {
+		t.Errorf("the page names a version to go back to %d times, want 2026.10.3 once:\n%s", n, body)
+	}
+}
+
 func TestHistoryConfirmsBeforeUndoing(t *testing.T) {
 	r := newRig(t)
 	c := r.trust()
@@ -230,8 +287,10 @@ func TestHistoryNeedsATrustedBrowser(t *testing.T) {
 	r := newRig(t)
 	port := newFakePort()
 	r.app.port = port
-	if resp := r.do("GET", "/apps/home-assistant", nil, nil); resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("history with no session = %d, want 401", resp.StatusCode)
+	for _, path := range []string{"/history", "/apps/home-assistant"} {
+		if resp := r.do("GET", path, nil, nil); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s with no session = %d, want 401", path, resp.StatusCode)
+		}
 	}
 	resp := postForm(t, r, "/undo", nil, url.Values{"point": {"x"}})
 	resp.Body.Close()
@@ -295,12 +354,8 @@ func TestHistoryMarksAnAppThatDidNotStart(t *testing.T) {
 				port.answer <- api.DirectiveOutcome{State: api.OutcomeDone, Detail: members(c.health)}
 			}
 		}()
-		req, _ := http.NewRequest("GET", r.srv.URL+"/apps/home-assistant", nil)
-		req.AddCookie(cookie)
-		got, err := http.DefaultClient.Do(req)
-		must(t, err)
-		body := bodyOf(t, got)
-		if !strings.Contains(body, `class="what">Updated to 2026.9.0</span>`) || !strings.Contains(body, `class="bad">home-assistant failed to start cleanly after this change.</span>`) {
+		_, body := get(t, r, "/history", cookie)
+		if !strings.Contains(body, `data-kind="update" data-failed>`) || !strings.Contains(body, `class="what">Updated to 2026.9.0</span>`) || !strings.Contains(body, `class="bad">home-assistant failed to start cleanly after this change.</span>`) {
 			t.Errorf("%s: the row that did not start carries no mark:\n%s", c.health, body)
 		}
 		if got := strings.Contains(body, "is not working"); got != c.banner {
@@ -339,13 +394,9 @@ func TestHistoryShowsTheHouseholdsHours(t *testing.T) {
 	port := newFakePort()
 	r.app.port = port
 	answerMembers(port)
-	req, _ := http.NewRequest("GET", r.srv.URL+"/apps/home-assistant", nil)
-	req.AddCookie(c)
-	got, err := http.DefaultClient.Do(req)
-	must(t, err)
-	body := bodyOf(t, got)
-	update := time.Date(2026, 9, 21, 3, 0, 0, 0, time.Local) // ring()'s update
-	if want := update.In(loc).Format("Mon 2 Jan, 15:04"); !strings.Contains(body, want) {
+	_, body := get(t, r, "/history", c)
+	update := time.Date(2026, 9, 21, 3, 0, 0, 0, time.Local).In(loc) // ring()'s update
+	if want := `<span class="day">` + update.Format("Mon 2 Jan") + `</span><span class="time">` + update.Format("15:04") + `</span>`; !strings.Contains(body, want) {
 		t.Errorf("the update's row does not read %q in Tokyo:\n%s", want, body)
 	}
 
@@ -356,24 +407,112 @@ func TestHistoryShowsTheHouseholdsHours(t *testing.T) {
 	}
 }
 
-// A row says today and yesterday by name, by the household's own midnight, and older by its date.
-func TestWhenWordsNameTodayAndYesterday(t *testing.T) {
+// A row's day is today and yesterday by name, by the household's own midnight, and older by its
+// date.
+func TestDayWordsNameTodayAndYesterday(t *testing.T) {
 	loc := time.FixedZone("here", 2*3600)
 	now := time.Date(2026, 11, 6, 9, 30, 0, 0, loc)
 	for _, tc := range []struct {
 		at   time.Time
 		want string
 	}{
-		{time.Date(2026, 11, 6, 0, 0, 0, 0, loc), "Today at 00:00"},
-		{time.Date(2026, 11, 6, 9, 15, 0, 0, loc), "Today at 09:15"},
-		{time.Date(2026, 11, 5, 23, 59, 0, 0, loc), "Yesterday at 23:59"},
-		{time.Date(2026, 11, 5, 0, 0, 0, 0, loc), "Yesterday at 00:00"},
-		{time.Date(2026, 11, 4, 23, 59, 0, 0, loc), "Wed 4 Nov, 23:59"},
+		{time.Date(2026, 11, 6, 0, 0, 0, 0, loc), "Today"},
+		{time.Date(2026, 11, 6, 9, 15, 0, 0, loc), "Today"},
+		{time.Date(2026, 11, 5, 23, 59, 0, 0, loc), "Yesterday"},
+		{time.Date(2026, 11, 5, 0, 0, 0, 0, loc), "Yesterday"},
+		{time.Date(2026, 11, 4, 23, 59, 0, 0, loc), "Wed 4 Nov"},
 		// Stored in UTC, said in the household's zone: 22:30 UTC on the 5th is the 6th here.
-		{time.Date(2026, 11, 5, 22, 30, 0, 0, time.UTC), "Today at 00:30"},
+		{time.Date(2026, 11, 5, 22, 30, 0, 0, time.UTC), "Today"},
 	} {
-		if got := whenWords(tc.at, now, loc); got != tc.want {
-			t.Errorf("whenWords(%v) = %q, want %q", tc.at, got, tc.want)
+		if got := dayWords(tc.at, now, loc); got != tc.want {
+			t.Errorf("dayWords(%v) = %q, want %q", tc.at, got, tc.want)
 		}
+	}
+}
+
+// TestTimelineFoldsQuietRuns: two or more quiet rows in a row are one line that says its days
+// and unfolds; one alone stays a row. A day is said once per list, so the row under a fold and
+// the first row inside one say theirs again. The newest row is never folded: while quiet it is
+// the app as it runs now.
+func TestTimelineFoldsQuietRuns(t *testing.T) {
+	loc := time.FixedZone("here", 2*3600)
+	at := func(day, hour int) time.Time { return time.Date(2026, 11, day, hour, 0, 0, 0, loc) }
+	row := func(kind string, at time.Time, shown bool) rowView {
+		r := rowView{Kind: kind, at: at, day: at.Format("Mon 2 Jan"), Point: at.Format(time.RFC3339)}
+		if shown {
+			r.Day = r.day
+		}
+		return r
+	}
+	rows := []rowView{
+		row(kindNow, at(30, 8), true),
+		row(kindChange, at(29, 21), true),
+		row(kindQuiet, at(29, 9), false),
+		row(kindQuiet, at(28, 9), true),
+		row(kindQuiet, at(27, 9), true),
+		row(kindUpdate, at(27, 3), false),
+		row(kindQuiet, at(26, 9), true),
+		row(kindUndo, at(26, 3), false),
+	}
+	got := timeline(rows)
+	var shape []string
+	for _, m := range got {
+		if m.Run != nil {
+			shape = append(shape, m.Moments()+" "+m.Span+" from "+m.Run[0].Day)
+			continue
+		}
+		shape = append(shape, m.Kind+" "+m.Day)
+	}
+	want := []string{"now Mon 30 Nov", "change Sun 29 Nov", "3 moments Fri 27 – Sun 29 Nov from Sun 29 Nov",
+		"update Fri 27 Nov", "quiet Thu 26 Nov", "undo "}
+	if strings.Join(shape, " | ") != strings.Join(want, " | ") {
+		t.Errorf("timeline = %q\nwant       %q", shape, want)
+	}
+	if rows[2].Day != "" || rows[5].Day != "" {
+		t.Errorf("folding wrote the days back into the rows it was given: %+v", rows)
+	}
+	for from, want := range map[time.Time]string{at(29, 9): "Sun 29 Nov", at(27, 9): "Fri 27 – Sun 29 Nov",
+		time.Date(2026, 10, 30, 9, 0, 0, 0, loc): "Fri 30 Oct – Sun 29 Nov"} {
+		if got := span(from, at(29, 9)); got != want {
+			t.Errorf("span(%v) = %q, want %q", from, got, want)
+		}
+	}
+}
+
+// TestHistoryPageSortsTheApps: an app with an update or a change has a card of its own; the apps
+// that only ran normally, or have nothing yet, share the last one, each folded; and when no ring
+// can be read the page says so once.
+func TestHistoryPageSortsTheApps(t *testing.T) {
+	r := newRig(t)
+	c := r.trust()
+	port := newFakePort()
+	r.app.port = port
+	installApps(t, r, "navidrome", "freshrss")
+	at := time.Date(2026, 9, 21, 9, 0, 0, 0, time.Local)
+	quiet, _ := json.Marshal([]quadlet.SnapshotEntry{{Member: quadlet.SnapshotMember("navidrome", quadlet.TriggerClock, at),
+		Meta: quadlet.SnapshotMeta{App: "navidrome", Trigger: quadlet.TriggerClock, TakenAt: at,
+			Event: &quadlet.Event{At: at, Reasons: []quadlet.Reason{{Kind: quadlet.ReasonQuiet}}}}}})
+	answerRings(port, map[string]string{"home-assistant": ring(), "navidrome": string(quiet)})
+
+	_, body := get(t, r, "/history", c)
+	cards, folded, ok := strings.Cut(body, "<h2>Nothing changed</h2>")
+	if !ok {
+		t.Fatalf("the page has no card for the apps that only ran normally:\n%s", body)
+	}
+	if !strings.Contains(cards, `<div class="card wide" id="home-assistant">`) || strings.Contains(cards, `id="navidrome"`) || strings.Contains(cards, `id="freshrss"`) {
+		t.Errorf("the cards are not the apps something happened to:\n%s", cards)
+	}
+	for _, want := range []string{`<details id="navidrome">`, "1 moment<svg", `data-kind="now"`, "Running normally", `<details id="freshrss">`, "Nothing yet"} {
+		if !strings.Contains(folded, want) {
+			t.Errorf("the folded apps do not say %q:\n%s", want, folded)
+		}
+	}
+
+	port.mu.Lock()
+	port.noPort = true
+	port.mu.Unlock()
+	_, body = get(t, r, "/history", c)
+	if n := strings.Count(body, "Could not read"); n != 1 || !strings.Contains(body, "Could not read the apps' History") {
+		t.Errorf("a host that cannot be asked is said %d times, want once for the page:\n%s", n, body)
 	}
 }

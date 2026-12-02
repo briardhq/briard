@@ -583,7 +583,7 @@ func TestARestoreFromTheBackupConfirmsThenRuns(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !strings.Contains(cardBody, "is back as it was") || !strings.Contains(cardBody, `href="/apps/home-assistant"`) {
+	if !strings.Contains(cardBody, "is back as it was") || !strings.Contains(cardBody, `href="/history#home-assistant"`) {
 		t.Fatalf("the card never said the restore ended:\n%s", cardBody)
 	}
 	if again := r.get(t, "/f/backups", c); strings.Contains(again, "is back as it was") || !strings.Contains(again, "bbbb2222") {

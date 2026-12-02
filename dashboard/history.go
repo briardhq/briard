@@ -8,21 +8,28 @@ package main
 // the same two directives typed, and neither front end decides anything the other does not: the
 // rows are quadlet.History's.
 //
-// Undo lands before the event, and everything above it goes too. Hovering a row (or tapping it on
-// a touch screen) greys it and every row above it — exactly what "Undo these changes" discards —
-// so the page shows the consequence before the button is pressed. This is deliberately the
-// opposite of Photoshop's history panel, whose states are the moment after an action: ours have
-// gaps, "after A" can be hours older than "before B", and a household wants the most recent moment
-// that excludes the change.
+// The History is a section of its own: every installed app's timeline on one page, newest first,
+// a line down the page with a mark per moment. An app with an update or a change in its History
+// has a card; the apps that only ran normally share one, each folded. Inside a card a run of quiet
+// moments folds into one line, so what happened is what the eye lands on.
+//
+// Undo lands before the event, and everything above it goes too. Pointing at a row (hovering, or
+// tapping it on a touch screen) cuts the line there: that row and every row above it are struck
+// out — exactly what its Undo discards — so the page shows the consequence before the button is
+// pressed. This is deliberately the opposite of Photoshop's history panel, whose states are the
+// moment after an action: ours have gaps, "after A" can be hours older than "before B", and a
+// household wants the most recent moment that excludes the change.
 
 import (
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,7 +53,8 @@ type restoreOp struct {
 	Backup bool
 }
 
-// appPageView is an app's page: its card, with the one button, its storage and its history.
+// appPageView is an app's page: its card, with the one button, and its storage. History is read
+// for what its newest member says about the app as it runs now (the About card's lines).
 // Storage is the card rendered in the page (/apps/<app>?storage, the link a browser without a
 // script follows); nil otherwise, and the card loads itself.
 type appPageView struct {
@@ -55,14 +63,25 @@ type appPageView struct {
 	Storage *storageView
 }
 
-// historyView is the history card, with what the newest member says about the app as it runs now.
+// historyPageView is the History page: a card per app that has something to say, then the apps
+// whose History holds nothing but quiet moments, folded into one card. Error stands for the whole
+// page when no app's History could be read, which is one failure and not one per app.
+type historyPageView struct {
+	Cards, Quiet []historyView
+	Error        string
+}
+
+// historyView is one app's history, with what the newest member says about the app as it runs now.
 type historyView struct {
 	App   string
 	Title string // the app as a person names it
+	Icon  template.URL
 	// Version is what the app runs now; OnDisk what its image holds on this machine (the
 	// manifest's installed size). Both "" when the ring is empty or says nothing.
 	Version, OnDisk string
 	Rows            []rowView // newest first here, unlike the CLI: a page is read from the top
+	// Timeline is Rows as the card draws them: a run of quiet rows is one line that unfolds.
+	Timeline []momentView
 	// Banner is the row whose undo returns an unhealthy app to its last healthy state, or nil while
 	// the app is healthy.
 	Banner  *rowView
@@ -71,12 +90,48 @@ type historyView struct {
 	Error   string
 }
 
+// Moments counts the rows, for the line an app folded away is listed by.
+func (h historyView) Moments() string { return moments(len(h.Rows)) }
+
+// momentView is one line of a timeline: a row, or two or more quiet rows in a row folded into
+// one line (Run, newest first) that says which days they span.
+type momentView struct {
+	rowView
+	Run  []rowView
+	Span string
+}
+
+func (m momentView) Moments() string { return moments(len(m.Run)) }
+
+func moments(n int) string {
+	switch n {
+	case 0:
+		return "Nothing yet"
+	case 1:
+		return "1 moment"
+	}
+	return fmt.Sprintf("%d moments", n)
+}
+
+// The marks on the line, by what the row is.
+const (
+	kindUpdate = "update" // an arrow up
+	kindUndo   = "undo"   // an arrow turning back
+	kindChange = "change" // a dot
+	kindQuiet  = "quiet"  // a ring
+	kindNow    = "now"    // the newest row while the app runs normally: a ring in the page's green
+)
+
 // rowView is one event as a household reads it.
 type rowView struct {
 	Point string // the member that undoing this row puts back
-	When  string // the event's time, which is what the row shows
-	What  string
-	Note  string // the point's consistency phrase, empty for an ordinary clean point
+	// Day is the event's day, on the first row of each day in its list and "" on the others; Time
+	// its time of day. Kind is its mark on the line.
+	Day, Time, Kind string
+	day             string    // the day whether or not this row shows it
+	at              time.Time // the event's time
+	What            string
+	Note            string // the point's consistency phrase, empty for an ordinary clean point
 	// Back is the exact moment undoing this row goes back to — the confirm step says it, since it
 	// differs from When for a detected change.
 	Back    string
@@ -84,6 +139,9 @@ type rowView struct {
 	// MovesCode says the point runs a different version of the app than the one running now,
 	// which is the difference between undoing an edit and the designed {code identity + data} rollback.
 	MovesCode bool
+	// NamesVersion is set on the newest row that goes back to its version, which is the one row
+	// the page says it on: every row under it goes back there too, and the confirmation says so.
+	NamesVersion bool
 	// Caption is the red-marked line under a row whose app did not start cleanly after it.
 	Caption string
 	// Offer says this row is the banner's undo (quadlet.Unhealthy).
@@ -107,7 +165,34 @@ type confirmView struct {
 	From, To                      string
 }
 
-// showApp is one app's page: its card as the home shows it, and its history.
+// historyPage is the History page's view over the installed apps, in the order the Apps page
+// lists them. The rings are asked for one after another: the port answers one question at a time.
+func (a *app) historyPage(ctx context.Context, apps []*appView) historyPageView {
+	var p historyPageView
+	unread := 0
+	for _, av := range apps {
+		if !av.Installed {
+			continue
+		}
+		h := a.history(ctx, av.Name)
+		eventful := slices.ContainsFunc(h.Rows, func(r rowView) bool { return r.Kind != kindQuiet && r.Kind != kindNow })
+		switch {
+		case h.Error != "":
+			unread++
+			fallthrough
+		case eventful, h.Banner != nil, h.Op != nil && (h.Op.Running || h.Op.Failed):
+			p.Cards = append(p.Cards, h)
+		default:
+			p.Quiet = append(p.Quiet, h)
+		}
+	}
+	if unread > 0 && unread == len(p.Cards) && len(p.Quiet) == 0 {
+		p.Error, p.Cards = p.Cards[0].Error, nil
+	}
+	return p
+}
+
+// showApp is one app's page: its card as the home shows it, what it is and what it keeps.
 func (a *app) showApp(w http.ResponseWriter, r *http.Request, self device, app string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -126,11 +211,14 @@ func (a *app) showApp(w http.ResponseWriter, r *http.Request, self device, app s
 // history is the card's view: the rows, the banner, and the undo in flight if there is one.
 func (a *app) history(ctx context.Context, app string) historyView {
 	v := historyView{App: app, Title: a.appTitle(app)}
+	if l := a.listed(app); l != nil {
+		v.Icon = icon(l.Icon)
+	}
 	rows, running, err := a.rows(ctx, app)
 	if err != nil {
 		v.Error = err.Error()
 	} else {
-		v.Rows = rows
+		v.Rows, v.Timeline = rows, timeline(rows)
 		if running != nil {
 			v.Version = running.Version
 			if running.InstalledSize > 0 {
@@ -147,8 +235,10 @@ func (a *app) history(ctx context.Context, app string) historyView {
 	if op, ok := a.restores[app]; ok {
 		v.Op = &restoreOpView{Running: !op.Done, Failed: op.Failed, What: op.What, Detail: op.Detail,
 			Since: op.Started.In(zone()).Format("15:04")}
-		if op.Done && !op.Failed {
-			delete(a.restores, app) // the list below already shows the undo as its newest row
+		// The list below already shows an undo that ended well as its newest row. A restore from
+		// the backup is the Backup page's to say.
+		if op.Done && !op.Failed && !op.Backup {
+			delete(a.restores, app)
 		}
 	}
 	a.mu.Unlock()
@@ -178,12 +268,15 @@ func (a *app) rows(ctx context.Context, app string) ([]rowView, *manifest.Manife
 	offer, unhealthy := quadlet.Unhealthy(members)
 	var out []rowView
 	loc := zone()
-	for _, h := range quadlet.History(members, loc) {
+	for i, h := range quadlet.History(members, loc) {
 		v := versionOf(h.Point.Meta.Manifest)
 		back, _ := quadlet.SnapshotMemberTime(h.Point.Member)
-		out = append(out, rowView{
+		row := rowView{
 			Point:     h.Point.Member,
-			When:      whenWords(h.At, a.now(), loc),
+			Time:      h.At.In(loc).Format("15:04"),
+			Kind:      kindOf(h.Reasons),
+			day:       dayWords(h.At, a.now(), loc),
+			at:        h.At.In(loc),
 			What:      h.What,
 			Note:      h.Point.Meta.Consistency.Note(),
 			Back:      back.In(loc).Format("Mon 2 Jan 2006, 15:04:05"),
@@ -191,24 +284,92 @@ func (a *app) rows(ctx context.Context, app string) ([]rowView, *manifest.Manife
 			MovesCode: v != "" && running != "" && v != running,
 			Caption:   h.Caption,
 			Offer:     unhealthy && h.Point.Member == offer.Member,
-		})
+		}
+		if i == 0 && row.Kind == kindQuiet {
+			row.Kind = kindNow
+		}
+		row.NamesVersion = row.MovesCode && (i == 0 || out[i-1].Version != v)
+		if i == 0 || row.day != out[i-1].day {
+			row.Day = row.day
+		}
+		out = append(out, row)
 	}
 	return out, newest, nil
 }
 
-// whenWords is a row's moment as a person says it: today and yesterday by name, anything older by
-// its date.
-func whenWords(at, now time.Time, loc *time.Location) string {
+// kindOf is a row's mark: what its event was, the one that changed the most when it was several.
+// An event that says nothing of itself (an app that did not start cleanly, alone) is a change.
+func kindOf(reasons []quadlet.Reason) string {
+	rank := []string{kindChange, kindQuiet, kindChange, kindUndo, kindUpdate}
+	most := 0
+	for _, r := range reasons {
+		n := 2
+		switch r.Kind {
+		case quadlet.ReasonUnhealthy:
+			n = 0
+		case quadlet.ReasonQuiet:
+			n = 1
+		case quadlet.ReasonAppUndo, quadlet.ReasonHassRestore, quadlet.ReasonDBRestore:
+			n = 3
+		case quadlet.ReasonAppUpdate:
+			n = 4
+		}
+		most = max(most, n)
+	}
+	return rank[most]
+}
+
+// timeline folds the rows for a card: two or more quiet rows in a row become one line that
+// unfolds. The row under a fold names its day again, and so does the first row inside one, since
+// neither has a row above it in its list to share the day with.
+func timeline(rows []rowView) []momentView {
+	var out []momentView
+	for i := 0; i < len(rows); {
+		j := i
+		for j < len(rows) && rows[j].Kind == kindQuiet {
+			j++
+		}
+		if j-i < 2 {
+			m := momentView{rowView: rows[i]}
+			if len(out) > 0 && out[len(out)-1].Run != nil {
+				m.Day = m.day
+			}
+			out = append(out, m)
+			i++
+			continue
+		}
+		run := slices.Clone(rows[i:j])
+		run[0].Day = run[0].day
+		out = append(out, momentView{Run: run, Span: span(run[len(run)-1].at, run[0].at)})
+		i = j
+	}
+	return out
+}
+
+// span is the days a fold covers, the month said once when both ends are in it.
+func span(from, to time.Time) string {
+	switch {
+	case from.YearDay() == to.YearDay() && from.Year() == to.Year():
+		return to.Format("Mon 2 Jan")
+	case from.Month() == to.Month() && from.Year() == to.Year():
+		return from.Format("Mon 2") + " – " + to.Format("Mon 2 Jan")
+	}
+	return from.Format("Mon 2 Jan") + " – " + to.Format("Mon 2 Jan")
+}
+
+// dayWords is a row's day as a person says it: today and yesterday by name, anything older by its
+// date.
+func dayWords(at, now time.Time, loc *time.Location) string {
 	at, now = at.In(loc), now.In(loc)
 	y, m, d := now.Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, loc)
 	switch {
 	case !at.Before(today) && at.Before(today.AddDate(0, 0, 1)):
-		return "Today at " + at.Format("15:04")
+		return "Today"
 	case !at.Before(today.AddDate(0, 0, -1)) && at.Before(today):
-		return "Yesterday at " + at.Format("15:04")
+		return "Yesterday"
 	}
-	return at.Format("Mon 2 Jan, 15:04")
+	return at.Format("Mon 2 Jan")
 }
 
 // runningManifest is what the app is on now, read off the newest member: a derivation rather than
@@ -258,7 +419,7 @@ func (a *app) requestUndo(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	if op, running := a.restores[app]; running && !op.Done {
 		a.mu.Unlock()
-		http.Redirect(w, r, "/apps/"+app, http.StatusSeeOther)
+		http.Redirect(w, r, "/history#"+app, http.StatusSeeOther)
 		return
 	}
 	a.restores[app] = &restoreOp{Started: a.now(), What: r.FormValue("what")}
@@ -284,7 +445,7 @@ func (a *app) requestUndo(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("dashboard: undo %s to %s: outcome=%+v err=%v", app, point, o, err)
 	}()
-	http.Redirect(w, r, "/apps/"+app, http.StatusSeeOther)
+	http.Redirect(w, r, "/history#"+app, http.StatusSeeOther)
 }
 
 // confirmUndo renders the step between. It re-reads the history rather than trusting the form,
