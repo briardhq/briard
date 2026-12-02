@@ -1,4 +1,4 @@
-{{/* THE SHELL: the head, the sidebar with its six sections, the top bar that opens it on a
+{{/* THE SHELL: the head, the sidebar with its seven sections, the top bar that opens it on a
      phone, and the page's main. A page opens with "head" and closes with "foot", both given the
      shell view (main.go, shellOf): which section is current, the title, whether the page polls. A
      page with no section -- the refusal, the join page -- gets no sidebar: the browser is not trusted.
@@ -14,6 +14,7 @@
     <div role="group"><ul>
       <li><a href="/"{{if eq .Section "home"}} aria-current="page"{{end}}>{{template "icon-home"}}<span>Home</span></a></li>
       <li><a href="/apps"{{if eq .Section "apps"}} aria-current="page"{{end}}>{{template "icon-apps"}}<span>Apps</span></a></li>
+      <li><a href="/history"{{if eq .Section "history"}} aria-current="page"{{end}}>{{template "icon-history"}}<span>History</span></a></li>
       <li><a href="/backup"{{if eq .Section "backup"}} aria-current="page"{{end}}>{{template "icon-backup"}}<span>Backup</span></a></li>
       <li><a href="/secure"{{if eq .Section "address"}} aria-current="page"{{end}}>{{template "icon-address"}}<span>Secure access</span></a></li>
       <li><a href="/devices"{{if eq .Section "devices"}} aria-current="page"{{end}}>{{template "icon-devices"}}<span>Trusted devices</span></a></li>
@@ -31,7 +32,8 @@
 {{define "foot"}}</main>{{if .Section}}</div><script>{{drawer}}</script><script>{{dialog}}</script><script>{{copy}}</script>{{end}}</body></html>{{end}}
 
 {{/* The sidebar's icons (Lucide, MIT), one per section, the top bar's menu, the alert's, the phone of
-     "On your phone", and the padlock the secure address is shown with. */}}
+     "On your phone", the padlock the secure address is shown with, and the History's: an update's
+     and an undo's mark on the line, and the arrow of a line that unfolds. */}}
 {{define "icon-menu"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16"/><path d="M4 18h16"/><path d="M4 6h16"/></svg>{{end}}
 {{define "icon-lock"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>{{end}}
 {{define "icon-home"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>{{end}}
@@ -42,3 +44,7 @@
 {{define "icon-activity"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>{{end}}
 {{define "icon-alert"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>{{end}}
 {{define "icon-phone"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>{{end}}
+{{define "icon-history"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>{{end}}
+{{define "icon-update"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>{{end}}
+{{define "icon-undo"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>{{end}}
+{{define "icon-more"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>{{end}}

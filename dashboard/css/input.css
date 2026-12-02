@@ -101,16 +101,69 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .card > header > h2 > input { @apply inline-block align-middle -mt-1 mr-2; }
 .code { @apply font-mono text-4xl font-bold tracking-widest my-4 select-all; }
 
-/* THE HISTORY: pointing at a row -- hover, or a tap that focuses it -- greys it and every row
-   above it, which is exactly what its undo takes away, and shows that row's one button. */
-.history { @apply list-none p-0 m-0; }
-/* A row is columns, so every description starts where the others do whatever its date says: the
-   moment, the change with anything said about it under it, and the row's one button. */
-.history > li { @apply grid grid-cols-[7.5rem_1fr_auto] items-center gap-x-3 gap-y-0 px-2 py-2 rounded-md outline-none; }
-.history > li > :is(.what, .bad, .note) { @apply col-start-2; }
-.history .undo { @apply col-start-3 row-start-1 row-span-3 invisible; }
-.history > li:is(:hover, :focus-within, :has(~ li:hover), :has(~ li:focus-within)) { @apply bg-muted; }
-.history > li:is(:hover, :focus-within, :has(~ li:hover), :has(~ li:focus-within)) .what { @apply text-muted-foreground; }
-.history > li:is(:hover, :focus-within) .undo { @apply visible; }
-@media (hover: none) { .history .undo { @apply visible; } }
+/* THE HISTORY: an app's moments down a line, newest first. A moment is a row of columns -- its day
+   (on the day's first row), its time, its mark on the line, what happened with anything said about
+   it under it, and its Undo -- so every description starts where the others do. */
+.history { list-style: none; margin: 0 -.5rem; padding: 0; --rail: color-mix(in oklab, var(--foreground) 20%, var(--card)); --dashes: repeating-linear-gradient(var(--rail) 0 4px, transparent 4px 8px); }
+.history .history { margin: 0; }
+.moment { display: grid; grid-template-columns: 6.5rem 3rem 1.75rem minmax(0, 1fr) auto; padding: 0 .5rem; outline: none; list-style: none; cursor: default; }
+.moment::-webkit-details-marker { display: none; }
+.day { grid-column: 1; padding: .625rem 0; font-weight: 500; color: var(--ink, var(--foreground)); }
+.time { grid-column: 2; padding: .625rem .375rem .625rem 0; text-align: right; font-size: .75rem; line-height: 1.25rem; font-variant-numeric: tabular-nums; color: var(--ink, var(--muted-foreground)); }
+.moment > div { grid-column: 4; min-width: 0; padding: .625rem .75rem .625rem .375rem; }
+.moment > div > * { display: block; }
+.what { color: var(--ink, var(--foreground)); text-decoration: var(--strike, none); }
+.moment .note { color: var(--ink, var(--muted-foreground)); }
+.undo { grid-column: 5; align-self: center; visibility: var(--undo, visible); }
+.undo > .btn { color: var(--muted-foreground); }
+/* THE LINE AND ITS MARKS. The node is the row's cell on the line: the line runs through it from
+   top to bottom, and the mark sits on it level with the row's first line of words (--at). A dot is
+   a change, a ring a quiet moment, the green ring the app as it runs now, and an update and an
+   undo carry their arrows; the mark of a change the app did not start cleanly after is red. */
+.node { grid-column: 3; align-self: stretch; position: relative; min-height: 2.5rem; --mark: color-mix(in oklab, var(--foreground) 65%, var(--card)); }
+.node::before { content: ""; position: absolute; left: calc(50% - 1px); top: 0; bottom: 0; width: 2px; background: var(--line, var(--rail)); }
+.node::after, .node > svg { position: absolute; left: 50%; top: var(--at, 1.25rem); translate: -50% -50%; box-sizing: border-box; border-radius: 9999px; background: var(--row, var(--card)); opacity: var(--fade, 1); }
+.node::after { content: ""; width: .625rem; height: .625rem; background: var(--mark); box-shadow: 0 0 0 3px var(--row, var(--card)); }
+.node[data-kind=quiet]::after { background: var(--row, var(--card)); border: 2px solid color-mix(in oklab, var(--foreground) 40%, var(--card)); }
+.node[data-kind=now] { --mark: var(--primary); }
+.node[data-kind=now]::after { width: .875rem; height: .875rem; background: var(--row, var(--card)); border: 3px solid var(--mark); }
+.node[data-failed] { --mark: var(--destructive); }
+.node > svg { width: 1.375rem; height: 1.375rem; padding: .25rem; border: 1px solid color-mix(in oklab, var(--mark) 55%, var(--card)); color: var(--mark); }
+.node:has(> svg)::after { content: none; }
+/* The line starts at the newest moment's mark and ends at the oldest's, a fold's while it is
+   closed and its last row's once it is open. */
+.history:not(.history .history) > li:first-child > .node::before { top: var(--at, 1.25rem); }
+.history:not(.history .history) > li:last-child > .node::before, .history:not(.history .history) > li:last-child > details:not([open]) .node::before, .history:not(.history .history) > li:last-child > details[open] li:last-child > .node::before { bottom: auto; height: var(--at, 1.25rem); }
+.history:not(.history .history) > li:only-child > .node::before { content: none; }
+/* A FOLD: quiet moments in a row as one line, saying the days they span and how many they are;
+   it unfolds into its rows. The same count, with its arrow, ends the line of an app folded whole. */
+.history summary > div > * { display: inline; }
+.history summary .what { color: var(--ink, var(--muted-foreground)); }
+.history summary .note { margin-left: .375rem; }
+.more { @apply text-xs text-muted-foreground whitespace-nowrap; grid-column: 5; align-self: center; display: inline-flex; align-items: center; gap: .25rem; padding-right: .625rem; }
+.more > svg { width: .875rem; height: .875rem; transition: rotate .15s; }
+.history details[open] > .moment .more > svg, .item-group > details[open] > .item .more > svg { rotate: 90deg; }
+.item-group > details > .item { cursor: default; }
+.item-group > details > .item::-webkit-details-marker { display: none; }
+.item-group > details > .history { margin: 0 .25rem .5rem; }
+/* POINTING AT A MOMENT -- hover, or a tap that focuses it -- cuts the line there: that row and
+   every row above it are greyed and struck out, their line dashed, which is exactly what its Undo
+   takes away. Only the row pointed at keeps its button, drawn as one; on a touch screen, where
+   nothing hovers, every row's button is drawn. */
+.history > li:is(.moment:hover, .moment:focus-within, :has(~ .moment:hover), :has(~ .moment:focus-within), :has(~ li .moment:hover), :has(~ li .moment:focus-within)) { background: var(--muted); --row: var(--muted); --ink: var(--muted-foreground); --strike: line-through; --line: var(--dashes); --fade: .6; }
+.history > li:is(:has(~ .moment:hover), :has(~ .moment:focus-within), :has(~ li .moment:hover), :has(~ li .moment:focus-within)) { --undo: hidden; }
+.history > li:is(.moment:hover, .moment:focus-within) { box-shadow: inset 0 -2px 0 var(--foreground); }
+.history > li:is(.moment:hover, .moment:focus-within) .undo > .btn { color: var(--foreground); background: var(--card); border-color: var(--border); }
+@media (hover: none) { .undo > .btn { color: var(--foreground); background: var(--card); border-color: var(--border); } }
 .bad::before { content: "● "; color: var(--destructive); }
+/* ON A PHONE the day is a line of its own over its first row, and the time takes its column. */
+@media (width < 40rem) {
+  .moment { grid-template-columns: 2.75rem 1.5rem minmax(0, 1fr) auto; }
+  .moment:has(> .day) { --at: 3.125rem; }
+  .day { grid-column: 3 / -1; grid-row: 1; padding: .625rem 0 0 .375rem; font-size: .75rem; font-weight: 600; }
+  .time { grid-column: 1; grid-row: 2; }
+  .node { grid-column: 2; grid-row: 1 / span 2; }
+  .moment > div { grid-column: 3; grid-row: 2; }
+  .undo, .more { grid-column: 4; grid-row: 2; }
+  .history summary .note { display: block; margin-left: 0; }
+}

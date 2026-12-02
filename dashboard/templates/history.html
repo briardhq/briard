@@ -1,8 +1,24 @@
-{{/* THE HISTORY CARD, on an app's page: every update and the changes Briard notices, newest
-     first, each undoable; the undo in flight; polls while one is. */}}
+{{/* THE HISTORY PAGE: a card per app with an update or a change in its History, then one card for
+     the apps that only ran normally, each folded. */}}
+{{define "history"}}{{template "head" (shell "history" false)}}
+<header class="page-head"><h1>History</h1><p>Every update and the changes Briard notices in your apps, any of which you can undo.</p></header>
+{{with .History}}<div class="tiles">
+  {{if .Error}}<div class="card wide"><section><p>Could not read the apps' History: {{.Error}}</p></section></div>
+  {{else if not (or .Cards .Quiet)}}<div class="card wide"><section><p class="note">No app is installed yet. <a href="/apps">Apps</a> has what this machine can run.</p></section></div>{{end}}
+  {{range .Cards}}{{template "history-card" .}}{{end}}
+  {{if .Quiet}}<div class="card wide"><header><h2>Nothing changed</h2><p>These apps ran normally: no update and no change in their History.</p></header><section><div class="item-group">
+    {{range $i, $h := .Quiet}}{{if $i}}<hr>{{end}}<details id="{{.App}}"><summary class="item"><section><h3>{{template "app-title" .}}</h3>{{with .Version}}<p>Version {{.}}</p>{{end}}</section><aside class="more">{{.Moments}}{{if .Rows}}{{template "icon-more"}}{{end}}</aside></summary>
+      {{if .Rows}}<ol class="history">{{range .Rows}}{{template "history-row" .}}{{end}}</ol>{{end}}</details>{{end}}
+  </div></section></div>{{end}}
+</div>{{end}}
+{{template "foot" (shell "history" false)}}{{end}}
+
+{{/* AN APP'S CARD on the History page: its timeline, newest first, a run of quiet moments folded
+     into one line; the offer to go back to its last healthy state while it is not working; the
+     undo in flight. It polls while one is. */}}
 {{define "history-card"}}
-<div class="card wide"{{if .Refresh}} hx-get="/f/history?app={{.App}}" hx-trigger="every 5s" hx-swap="outerHTML"{{end}}>
-  <header><h2>History</h2><p>Every update and the changes Briard notices, any of which you can undo.</p></header>
+<div class="card wide" id="{{.App}}"{{if .Refresh}} hx-get="/f/history?app={{.App}}" hx-trigger="every 5s" hx-swap="outerHTML"{{end}}>
+  <header><h2>{{template "app-title" .}}</h2>{{with .Version}}<p>Version {{.}}</p>{{end}}</header>
   <section>
     {{if .Op}}
       {{if .Op.Running}}<p>Undoing {{.Op.What}}… the app stops for it and starts again afterwards. This page refreshes itself.</p>
@@ -15,22 +31,28 @@
     {{else}}
     {{with .Banner}}<div class="alert" data-variant="attention">{{template "icon-alert"}}<h2>{{$.Title}} is not working</h2><section><p>Undoing takes it back to {{.Back}}, its last healthy state, and loses everything since.</p>
       <form method="post" action="/undo"><input type="hidden" name="point" value="{{.Point}}"><input type="hidden" name="what" value="{{or .What .Caption}}"><button type="submit" class="btn" data-variant="destructive">Undo these changes</button></form></section></div>{{end}}
-    <p class="note">Newest first. Point at a change to see what undoing it takes away: that change and everything above it.</p>
     <ol class="history">
-      {{range .Rows}}<li tabindex="0">
-        <span class="when">{{.When}}</span>
-        <span class="what">{{.What}}</span>
-        {{if .Caption}}<span class="bad">{{.Caption}}</span>{{end}}
-        {{if .MovesCode}}<span class="note">also goes back to {{.Version}}</span>{{end}}
-        <form method="post" action="/undo" class="undo"><input type="hidden" name="point" value="{{.Point}}"><input type="hidden" name="what" value="{{or .What .Caption}}"><button type="submit" class="btn" data-variant="outline" data-size="sm">Undo these changes</button></form>
-      </li>{{end}}
+      {{range .Timeline}}{{if .Run}}<li><details><summary class="moment"><span class="node" data-kind="quiet"></span><div><span class="what">Ran normally</span> <span class="note">{{.Span}}</span></div><span class="more">{{.Moments}}{{template "icon-more"}}</span></summary>
+        <ol class="history">{{range .Run}}{{template "history-row" .}}{{end}}</ol></details></li>
+      {{else}}{{template "history-row" .}}{{end}}{{end}}
     </ol>
     {{end}}
   </section>
 </div>
 {{end}}
 
-{{define "confirm"}}{{template "head" (shell "apps" false)}}
+{{/* A MOMENT: its day when it is the day's first, its time, its mark on the line, what happened,
+     and its Undo. */}}
+{{define "history-row"}}<li class="moment" tabindex="0">
+  {{with .Day}}<span class="day">{{.}}</span>{{end}}<span class="time">{{.Time}}</span>
+  <span class="node" data-kind="{{.Kind}}"{{if .Caption}} data-failed{{end}}>{{if eq .Kind "update"}}{{template "icon-update"}}{{else if eq .Kind "undo"}}{{template "icon-undo"}}{{end}}</span>
+  <div>{{with .What}}<span class="what">{{.}}</span>{{end}}
+    {{if .Caption}}<span class="bad">{{.Caption}}</span>{{end}}
+    {{if .NamesVersion}}<span class="note">also goes back to {{.Version}}</span>{{end}}</div>
+  <form method="post" action="/undo" class="undo"><input type="hidden" name="point" value="{{.Point}}"><input type="hidden" name="what" value="{{or .What .Caption}}"><button type="submit" class="btn" data-variant="ghost" data-size="sm">Undo</button></form>
+</li>{{end}}
+
+{{define "confirm"}}{{template "head" (shell "history" false)}}
 <header class="page-head"><h1>Undo these changes?</h1><p>{{.What}}, and everything after it.</p></header>
 <div class="card">
   <section>
@@ -40,7 +62,7 @@
   </section>
   <footer>
     <form method="post" action="/undo"><input type="hidden" name="point" value="{{.Point}}"><input type="hidden" name="what" value="{{.What}}"><input type="hidden" name="confirm" value="yes"><button type="submit" class="btn" data-variant="destructive">Undo these changes</button></form>
-    <a class="btn" data-variant="ghost" href="/apps/{{.App}}">Cancel</a>
+    <a class="btn" data-variant="ghost" href="/history#{{.App}}">Cancel</a>
   </footer>
 </div>
-{{template "foot" (shell "apps" false)}}{{end}}
+{{template "foot" (shell "history" false)}}{{end}}
