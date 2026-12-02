@@ -2088,8 +2088,9 @@ func TestUpgradeMemberCarriesTheUpdateEvent(t *testing.T) {
 	if len(evs) != 1 || evs[0] == nil {
 		t.Fatalf("want one member carrying the update: %v", f.sidecars)
 	}
-	if !evs[0].Has(quadlet.ReasonAppUpdate) || evs[0].Reasons[0].What != "Updated to "+testManifest().Version {
-		t.Errorf("event = %+v, want the update to %s", evs[0], testManifest().Version)
+	// Both versions, the prior's (2026.6.0) and the update's: the title is the move between them.
+	if !evs[0].Has(quadlet.ReasonAppUpdate) || evs[0].Reasons[0].What != "Updated from 2026.6.0 to "+testManifest().Version {
+		t.Errorf("event = %+v, want the update from 2026.6.0 to %s", evs[0], testManifest().Version)
 	}
 	if !strings.Contains(strings.Join(f.steps, ","), "snapshot:"+quadlet.SnapshotMember("home-assistant", quadlet.TriggerAppUpdateBefore, fixedNow)) {
 		t.Errorf("no app-update-before sample was taken: %v", f.steps)
@@ -2111,8 +2112,8 @@ func TestARevertRecordsItselfAsAnUndo(t *testing.T) {
 	if len(evs) != 2 {
 		t.Fatalf("wrote %d sidecars, want the update and its undo: %v", len(evs), f.sidecars)
 	}
-	if !evs[1].Has(quadlet.ReasonAppUndo) {
-		t.Errorf("the revert's point carries %+v, want an undo", evs[1])
+	if !evs[1].Has(quadlet.ReasonAppUndo) || evs[1].Reasons[0].What != "The update to "+testManifest().Version+" did not work and was undone" {
+		t.Errorf("the revert's point carries %+v, want an undo naming the version that did not work", evs[1])
 	}
 	joined := strings.Join(f.steps, ",")
 	undo := strings.Index(joined, "snapshot:"+quadlet.SnapshotMember("home-assistant", quadlet.TriggerAppUndoBefore, fixedNow))

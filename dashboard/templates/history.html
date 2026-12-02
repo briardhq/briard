@@ -47,8 +47,7 @@
   {{with .Day}}<span class="day">{{.}}</span>{{end}}<span class="time">{{.Time}}</span>
   <span class="node" data-kind="{{.Kind}}"{{if .Caption}} data-failed{{end}}>{{if eq .Kind "update"}}{{template "icon-update"}}{{else if eq .Kind "undo"}}{{template "icon-undo"}}{{end}}</span>
   <div>{{with .What}}<span class="what">{{.}}</span>{{end}}
-    {{if .Caption}}<span class="bad">{{.Caption}}</span>{{end}}
-    {{if .NamesVersion}}<span class="note">also goes back to {{.Version}}</span>{{end}}</div>
+    {{if .Caption}}<span class="bad">{{.Caption}}</span>{{end}}</div>
   <form method="post" action="/undo" class="undo"><input type="hidden" name="point" value="{{.Point}}"><input type="hidden" name="what" value="{{or .What .Caption}}"><button type="submit" class="btn" data-variant="ghost" data-size="sm">Undo</button></form>
 </li>{{end}}
 
@@ -56,7 +55,7 @@
 <header class="page-head"><h1>Undo these changes?</h1><p>{{.What}}, and everything after it.</p></header>
 <div class="card">
   <section>
-    <p>{{.Title}} goes back to how it was at {{.Back}}.{{if .MovesCode}} This also moves the app {{if .From}}from {{.From}} {{end}}back to {{.To}}.{{end}}</p>
+    <p>{{.Title}} goes back to how it was at {{.Back}}.{{if .MovesCode}} Its version moves too, from {{.From}} to {{.To}}.{{else if .From}} Its version stays {{.From}}.{{end}}</p>
     {{if .Note}}<p class="note">That moment was {{.Note}} — {{.Title}} recovers it on the way back up.</p>{{end}}
     <p class="note">What it has now is kept in its History, so you can go back to it. The app stops for it and starts again afterwards.</p>
   </section>

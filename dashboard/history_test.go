@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func ring() string {
 			Member: quadlet.SnapshotMember("home-assistant", quadlet.TriggerAppUpdateBefore, update),
 			Meta: quadlet.SnapshotMeta{App: "home-assistant", Trigger: quadlet.TriggerAppUpdateBefore,
 				TakenAt: update, Consistency: quadlet.Quiesced, Manifest: manifestOf("2026.7.1"),
-				Event: &quadlet.Event{At: update, Reasons: []quadlet.Reason{{Kind: quadlet.ReasonAppUpdate, What: "Updated to 2026.8.0"}}}},
+				Event: &quadlet.Event{At: update, Reasons: []quadlet.Reason{{Kind: quadlet.ReasonAppUpdate, What: "Updated from 2026.7.1 to 2026.8.0"}}}},
 		},
 		{
 			Member: quadlet.SnapshotMember("home-assistant", quadlet.TriggerStart, update.Add(5*time.Minute)),
@@ -109,9 +110,8 @@ func installApps(t *testing.T, r *rig, names ...string) {
 	must(t, os.WriteFile(filepath.Join(r.dir, "routes.json"), raw, 0o644))
 }
 
-// The history: the page lists the events the host's ring holds, and says the two
-// things a list of times cannot -- which points the app has to recover from, and which ones move
-// its version as well as its data. A sample that anchors nothing is not a row.
+// The history: the page lists the events the host's ring holds, newest first, each with its Undo.
+// A sample that anchors nothing is not a row.
 func TestHistoryListsWhatTheHostReports(t *testing.T) {
 	r := newRig(t)
 	c := r.trust()
@@ -125,10 +125,9 @@ func TestHistoryListsWhatTheHostReports(t *testing.T) {
 	}
 	for _, want := range []string{
 		`id="home-assistant"`,
-		"<p>Version 2026.8.0</p>", // what the app runs, off the newest member's manifest
-		"Updated to 2026.8.0",     // the events the host recorded, not re-derived here
+		"<p>Version 2026.8.0</p>",           // what the app runs, off the newest member's manifest
+		"Updated from 2026.7.1 to 2026.8.0", // the events the host recorded, not re-derived here
 		"Ran normally",
-		"also goes back to 2026.7.1", // undoing the update moves the version too
 		`data-size="sm">Undo</button>`,
 		`data-kind="update"`,
 		`data-kind="quiet"`,
@@ -150,11 +149,11 @@ func TestHistoryListsWhatTheHostReports(t *testing.T) {
 			t.Errorf("the app's page does not say %q:\n%s", want, about)
 		}
 	}
-	if strings.Contains(about, "Updated to 2026.8.0") {
+	if strings.Contains(about, "Updated from 2026.7.1 to 2026.8.0") {
 		t.Errorf("the app's page lists its history as well:\n%s", about)
 	}
 	// Newest first on a page, which is the one place this differs from the CLI's listing.
-	if strings.Index(body, "Updated to") > strings.Index(body, "Ran normally") {
+	if strings.Index(body, "Updated from") > strings.Index(body, "Ran normally") {
 		t.Errorf("the rows are oldest-first on a page that is read from the top:\n%s", body)
 	}
 	// A row carries no note on how its point was taken: that is the confirm step's to say.
@@ -185,12 +184,10 @@ func TestHistoryListsWhatTheHostReports(t *testing.T) {
 	}
 }
 
-// TestHistoryConfirmsBeforeUndoing: a restore discards everything since the point,
-// including -- on a mis-click -- the afternoon the household actually wanted. The first press
-// must ask nothing of the host.
-// Every row under an update goes back to the version before it. The page says so on the update,
-// the newest of them, and not again on each row below.
-func TestHistoryNamesAVersionOnItsNewestRow(t *testing.T) {
+// The timeline names a version only where an event's own title does. What an undo does to the
+// version is the confirmation's to say, every time: that it moves, from what to what, or that it
+// stays.
+func TestTheConfirmationSaysTheVersion(t *testing.T) {
 	r := newRig(t)
 	c := r.trust()
 	port := newFakePort()
@@ -198,11 +195,34 @@ func TestHistoryNamesAVersionOnItsNewestRow(t *testing.T) {
 	answerHistory(port, galleryBusy(false))
 
 	_, body := get(t, r, "/history", c)
-	if n := strings.Count(body, "also goes back to"); n != 1 || !strings.Contains(body, "also goes back to 2026.10.3") {
-		t.Errorf("the page names a version to go back to %d times, want 2026.10.3 once:\n%s", n, body)
+	if strings.Contains(body, "goes back to") {
+		t.Errorf("the timeline says a version an undo goes back to:\n%s", body)
+	}
+	pointOf := func(what string) string {
+		for _, row := range strings.Split(body, `<li class="moment"`)[1:] {
+			if strings.Contains(row, what) {
+				if m := regexp.MustCompile(`name="point" value="([^"]+)"`).FindStringSubmatch(row); m != nil {
+					return m[1]
+				}
+			}
+		}
+		t.Fatalf("no row says %q:\n%s", what, body)
+		return ""
+	}
+	for what, want := range map[string]string{
+		"Updated from 2026.10.3 to 2026.10.4": "Its version moves too, from 2026.10.4 to 2026.10.3.",
+		"Changed automations":                 "Its version stays 2026.10.4.",
+	} {
+		confirm := bodyOf(t, postForm(t, r, "/undo", c, url.Values{"point": {pointOf(what)}}))
+		if !strings.Contains(confirm, want) {
+			t.Errorf("undoing %q: the confirmation does not say %q:\n%s", what, want, confirm)
+		}
 	}
 }
 
+// TestHistoryConfirmsBeforeUndoing: a restore discards everything since the point,
+// including -- on a mis-click -- the afternoon the household actually wanted. The first press
+// must ask nothing of the host.
 func TestHistoryConfirmsBeforeUndoing(t *testing.T) {
 	r := newRig(t)
 	c := r.trust()
@@ -217,7 +237,7 @@ func TestHistoryConfirmsBeforeUndoing(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("first press = %d, want the confirmation page", resp.StatusCode)
 	}
-	if !strings.Contains(body, "Updated to 2026.8.0") || !strings.Contains(body, "is kept in its History") ||
+	if !strings.Contains(body, "Updated from 2026.7.1 to 2026.8.0") || !strings.Contains(body, "is kept in its History") ||
 		!strings.Contains(body, time.Date(2026, 9, 21, 3, 0, 0, 0, time.Local).Format("Mon 2 Jan 2006, 15:04:05")) {
 		t.Errorf("the confirmation does not name the change, the exact moment it goes back to, and what it costs:\n%s", body)
 	}
