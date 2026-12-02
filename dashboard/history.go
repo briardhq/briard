@@ -139,9 +139,6 @@ type rowView struct {
 	// MovesCode says the point runs a different version of the app than the one running now,
 	// which is the difference between undoing an edit and the designed {code identity + data} rollback.
 	MovesCode bool
-	// NamesVersion is set on the newest row that goes back to its version, which is the one row
-	// the page says it on: every row under it goes back there too, and the confirmation says so.
-	NamesVersion bool
 	// Caption is the red-marked line under a row whose app did not start cleanly after it.
 	Caption string
 	// Offer says this row is the banner's undo (quadlet.Unhealthy).
@@ -288,7 +285,6 @@ func (a *app) rows(ctx context.Context, app string) ([]rowView, *manifest.Manife
 		if i == 0 && row.Kind == kindQuiet {
 			row.Kind = kindNow
 		}
-		row.NamesVersion = row.MovesCode && (i == 0 || out[i-1].Version != v)
 		if i == 0 || row.day != out[i-1].day {
 			row.Day = row.day
 		}
@@ -472,7 +468,9 @@ func (a *app) confirmUndo(w http.ResponseWriter, r *http.Request, app, point str
 	}
 	v := confirmView{App: app, Title: a.appTitle(app), Point: point, What: cmp.Or(chosen.What, chosen.Caption), Back: chosen.Back,
 		Note: chosen.Note, MovesCode: chosen.MovesCode, To: chosen.Version}
-	if chosen.MovesCode && running != nil {
+	// The version is said whether or not it moves: what an undo does is the confirmation's to say,
+	// and the timeline names a version only where its event's title does.
+	if running != nil {
 		v.From = running.Version
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

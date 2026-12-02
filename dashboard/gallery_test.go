@@ -147,13 +147,13 @@ func startUpdate(t *testing.T, r *rig, c *http.Cookie, port *fakePort) {
 	}
 }
 
-// galleryRing is the history the host reports: a quiet day on 2026.7.1, the update to 2026.8.0
+// galleryRing is the history the host reports: a quiet day on 2026.7.1, the update from it to 2026.8.0
 // taken quiesced, and the start after it; with broken set, that update did not start cleanly
 // and the app is unhealthy now.
 func galleryRing(broken bool) string {
 	older := time.Date(2026, 10, 20, 3, 0, 0, 0, time.UTC)
 	update := time.Date(2026, 10, 27, 3, 0, 0, 0, time.UTC)
-	reasons := []quadlet.Reason{{Kind: quadlet.ReasonAppUpdate, What: "Updated to 2026.8.0"}}
+	reasons := []quadlet.Reason{{Kind: quadlet.ReasonAppUpdate, What: "Updated from 2026.7.1 to 2026.8.0"}}
 	health := apps1.Healthy
 	if broken {
 		reasons = append(reasons, quadlet.Reason{Kind: quadlet.ReasonUnhealthy})
@@ -233,12 +233,12 @@ func galleryBusy(broken bool) string {
 	moments := []galleryMoment{
 		{7*hour + 15*time.Minute, quadlet.ReasonQuiet, "", "2026.10.4"},
 		{12*hour + 15*time.Minute, quadlet.ReasonChanged, "Changed automations", "2026.10.4"},
-		{day + 20*time.Minute, quadlet.ReasonAppUpdate, "Updated to 2026.10.4", "2026.10.3"},
+		{day + 20*time.Minute, quadlet.ReasonAppUpdate, "Updated from 2026.10.3 to 2026.10.4", "2026.10.3"},
 		{day + 14*hour + 50*time.Minute, quadlet.ReasonChanged, "Added the Frigate integration", "2026.10.3"},
 		{day + 22*hour + 15*time.Minute, quadlet.ReasonChanged, "Added the Shelly integration, changed scripts", "2026.10.3"},
 		{3*day + 30*time.Minute, quadlet.ReasonQuiet, "", "2026.10.3"},
 		{4*day + 30*time.Minute, quadlet.ReasonQuiet, "", "2026.10.3"},
-		{4*day + 11*hour + 25*time.Minute, quadlet.ReasonAppUndo, "The update did not work and was undone", "2026.10.3"},
+		{4*day + 11*hour + 25*time.Minute, quadlet.ReasonAppUndo, "The update to 2026.10.4 did not work and was undone", "2026.10.4"},
 		{4*day + 12*hour, quadlet.ReasonChanged, "Removed the Hue integration", "2026.10.3"},
 	}
 	if broken {
@@ -262,7 +262,7 @@ func galleryRings(broken bool) map[string]string {
 			galleryMoment{4*hour + 30*time.Minute, quadlet.ReasonQuiet, "", "2.1.4"},
 			galleryMoment{day + 4*hour + 30*time.Minute, quadlet.ReasonQuiet, "", "2.1.4"},
 			galleryMoment{2*day + 4*hour + 30*time.Minute, quadlet.ReasonQuiet, "", "2.1.4"},
-			galleryMoment{3*day + 4*hour + 30*time.Minute, quadlet.ReasonAppUpdate, "Updated to 2.1.4", "2.1.2"},
+			galleryMoment{3*day + 4*hour + 30*time.Minute, quadlet.ReasonAppUpdate, "Updated from 2.1.2 to 2.1.4", "2.1.2"},
 			galleryMoment{4*day + 4*hour + 30*time.Minute, quadlet.ReasonQuiet, "", "2.1.2"}),
 		"paperless-ngx": quiet("paperless-ngx", "2.20.3", 5),
 		"vaultwarden":   quiet("vaultwarden", "1.35.2", 1),
@@ -816,7 +816,7 @@ var galleryStates = []galleryState{
 		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
 			galleryHome(t, r, port, false)
 			r.app.mu.Lock()
-			r.app.restores["home-assistant"] = &restoreOp{Started: galleryClock, What: "Updated to 2026.10.4"}
+			r.app.restores["home-assistant"] = &restoreOp{Started: galleryClock, What: "Updated from 2026.10.3 to 2026.10.4"}
 			r.app.mu.Unlock()
 			return "/history", c
 		}},
@@ -844,7 +844,7 @@ var galleryStates = []galleryState{
 		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
 			answerHistory(port, galleryRing(false))
 			point := quadlet.SnapshotMember("home-assistant", quadlet.TriggerAppUpdateBefore, time.Date(2026, 10, 27, 3, 0, 0, 0, time.UTC))
-			return "/undo?" + url.Values{"point": {point}, "what": {"Updated to 2026.8.0"}}.Encode(), c
+			return "/undo?" + url.Values{"point": {point}, "what": {"Updated from 2026.7.1 to 2026.8.0"}}.Encode(), c
 		}},
 }
 

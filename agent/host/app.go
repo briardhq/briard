@@ -503,6 +503,12 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 		// wrote the data" bookkeeping is needed.
 		at := cfg.takenAt()
 		snap = quadlet.SnapshotMember(m.Name, quadlet.TriggerAppUpdateBefore, at)
+		// The title names both versions, since an update is the move between them; a prior that
+		// does not say its version leaves the one the update is to.
+		what := "Updated to " + m.Version
+		if pm, _, err := manifest.Parse([]byte(priorRaw)); err == nil && pm.Version != "" && pm.Version != m.Version {
+			what = "Updated from " + pm.Version + " to " + m.Version
+		}
 		meta := quadlet.SnapshotMeta{
 			App:     m.Name,
 			Trigger: quadlet.TriggerAppUpdateBefore,
@@ -513,7 +519,7 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 			Manifest:    priorRaw,
 			// The update's event, on the point that undoes it. Written before the act
 			// because the point is; a revert below records its own undo rather than rewriting this.
-			Event: &quadlet.Event{At: at, Reasons: []quadlet.Reason{{Kind: quadlet.ReasonAppUpdate, What: "Updated to " + m.Version}}},
+			Event: &quadlet.Event{At: at, Reasons: []quadlet.Reason{{Kind: quadlet.ReasonAppUpdate, What: what}}},
 		}
 		sidecar, err := json.Marshal(meta)
 		if err != nil {
@@ -1044,11 +1050,16 @@ func (cfg Config) undo(ctx context.Context, g appInstaller, p guestagent.Pending
 		}
 		// The undo records itself as an event on a point of the failed version's data, pinned to the
 		// staged manifest it ran under, so the history shows the update then its undoing, and the
-		// update can still be redone. Best-effort: the rollback matters more than its entry.
+		// update can still be redone. Best-effort: the rollback matters more than its entry. Its
+		// title names the version that did not work, the one undoing this row would put back.
 		at := cfg.takenAt()
+		what := "The update did not work and was undone"
+		if sm, _, err := manifest.Parse([]byte(p.Staged)); err == nil && sm.Version != "" {
+			what = "The update to " + sm.Version + " did not work and was undone"
+		}
 		if err := cfg.takeMemberOf(ctx, g, p.Name, p.Staged, quadlet.SnapshotMember(p.Name, quadlet.TriggerAppUndoBefore, at),
 			quadlet.TriggerAppUndoBefore, quadlet.Quiesced,
-			&quadlet.Event{At: at, Reasons: []quadlet.Reason{{Kind: quadlet.ReasonAppUndo, What: "The update did not work and was undone"}}},
+			&quadlet.Event{At: at, Reasons: []quadlet.Reason{{Kind: quadlet.ReasonAppUndo, What: what}}},
 			at); err != nil {
 			logf("undo %s: could not record the undo point (%v); undoing anyway", p.Name, err)
 		}
