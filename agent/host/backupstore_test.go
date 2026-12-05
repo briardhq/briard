@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"briard.io/agent/platform"
@@ -307,17 +308,22 @@ func TestTheStoreAnswersNothingWhileTheBackupIsOff(t *testing.T) {
 // guest's run does `cat config`, then `init`) while the old keeps its snapshots untouched; a
 // folder the household moved the repository into is simply continued.
 func TestRealResticMovesByStartingFreshOrContinuing(t *testing.T) {
-	s, srv, _ := storeRig(t)
+	// The folder moves under a server that is already answering, so what names it is read
+	// and written atomically: the server's goroutines and the test share it.
+	var folder atomic.Pointer[string]
+	old := t.TempDir()
+	folder.Store(&old)
+	srv := httptest.NewServer(&backupStore{folder: func() string { return *folder.Load() }, client: "127.0.0.1", own: platform.ChownLike})
+	t.Cleanup(srv.Close)
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "a"), []byte("data"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	old := s.dir
 	restic(t, srv.URL, "init")
 	restic(t, srv.URL, "backup", "--host", "briard", src)
 
 	fresh := t.TempDir()
-	s.folder = func() string { return fresh }
+	folder.Store(&fresh)
 	cmd := exec.Command("restic", "--repo", "rest:"+srv.URL+"/", "--no-cache", "cat", "config")
 	cmd.Env = append(os.Environ(), "RESTIC_PASSWORD=correct horse")
 	if err := cmd.Run(); err == nil {
@@ -342,7 +348,7 @@ func TestRealResticMovesByStartingFreshOrContinuing(t *testing.T) {
 	if err := os.CopyFS(carried, os.DirFS(old)); err != nil {
 		t.Fatalf("move the repository: %v", err)
 	}
-	s.folder = func() string { return carried }
+	folder.Store(&carried)
 	restic(t, srv.URL, "cat", "config")
 	restic(t, srv.URL, "backup", "--host", "briard", src)
 	if count(carried) != 2 {
@@ -365,8 +371,10 @@ func TestTheCandidateRootIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := s.dir
-	candidate := ""
-	c := &backupStore{folder: func() string { return "" }, candidate: func() string { return candidate }, client: "127.0.0.1", own: platform.ChownLike}
+	var candidate atomic.Pointer[string] // set while the server answers, so read and written atomically
+	none := ""
+	candidate.Store(&none)
+	c := &backupStore{folder: func() string { return "" }, candidate: func() string { return *candidate.Load() }, client: "127.0.0.1", own: platform.ChownLike}
 	csrv := httptest.NewServer(c)
 	t.Cleanup(csrv.Close)
 	status := func(method, path string) int {
@@ -381,7 +389,7 @@ func TestTheCandidateRootIsReadOnly(t *testing.T) {
 	if got := status("GET", "/candidate/config"); got != http.StatusNotFound {
 		t.Errorf("no candidate set: GET config = %d, want 404", got)
 	}
-	candidate = repo
+	candidate.Store(&repo)
 	if out := restic(t, csrv.URL+"/candidate", "--no-lock", "snapshots", "--json"); !strings.Contains(out, jsonString(t, src)) {
 		t.Errorf("the candidate's snapshots do not read: %s", out)
 	}
