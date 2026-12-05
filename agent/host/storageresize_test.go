@@ -32,13 +32,16 @@ type resizeRig struct {
 	logs    []string
 }
 
-// fakeVolumeGrower is the guest's end: it reports the layers a grown disk gives, or what a test says.
+// fakeVolumeGrower is the guest's end: it reports the layers a grown disk gives, or what a test
+// says. Its shrinking half is in storageshrink_test.go.
 type fakeVolumeGrower struct {
 	guestReader
 	unsupported bool
 	err         error
 	grown       *guestagent.VolumeGrown // nil: a volume that took the disk
 	calls       []int64
+
+	fakeShrink
 }
 
 func (g *fakeVolumeGrower) SupportsVolumeGrow() bool { return !g.unsupported }
@@ -52,6 +55,7 @@ func (g *fakeVolumeGrower) VolumeGrow(_ context.Context, size int64) (guestagent
 		return *g.grown, nil
 	}
 	data := size - 64<<20
+	g.setFilesystem(data)
 	return guestagent.VolumeGrown{Disk: size, Data: data, Filesystem: data}, nil
 }
 
@@ -62,6 +66,7 @@ func newResizeRig(t *testing.T) *resizeRig {
 	t.Helper()
 	dir := t.TempDir()
 	rig := &resizeRig{disk: filepath.Join(dir, "data.img"), guest: &fakeVolumeGrower{}}
+	rig.guest.disk = rig.disk
 	if err := os.WriteFile(rig.disk, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +92,10 @@ func (rig *resizeRig) attach(t *testing.T, stateDir string) {
 		rig.mu.Lock()
 		rig.shown = append(rig.shown, size)
 		rig.mu.Unlock()
+		// Told a size under its file's, QEMU cuts the file.
+		if fi, err := os.Stat(rig.disk); err == nil && fi.Size() > size {
+			return os.Truncate(rig.disk, size)
+		}
 		return nil
 	}
 	cut := rz.cut
@@ -191,7 +200,6 @@ func TestStorageResizeRefusals(t *testing.T) {
 		setup  func(rig *resizeRig)
 		want   string
 	}{
-		{"a shrink", "-1G", nil, "cannot be shrunk yet"},
 		{"no sign", "16G", nil, "no sign"},
 		{"not whole GiB", "+1.5G", nil, "whole number of GiB"},
 		{"megabytes", "+500M", nil, "whole number of GiB"},
@@ -533,10 +541,13 @@ func TestStorageResizeFinishesWhenTheGuestDidNotTakeTheDisk(t *testing.T) {
 // A record that cannot be used is said and resumes nothing; one that can is the resize in flight.
 func TestNewResizerReadsTheRecord(t *testing.T) {
 	for name, raw := range map[string]string{
-		"not JSON":        "{",
-		"another kind":    `{"kind":"shrink","from":4,"to":2}`,
-		"sizes backwards": `{"kind":"grow","from":8,"to":4}`,
-		"no sizes":        `{"kind":"grow"}`,
+		"not JSON":          "{",
+		"another kind":      `{"kind":"move","from":4,"to":2}`,
+		"a shrink upward":   `{"kind":"shrink","from":2,"to":4}`,
+		"a state unknown":   `{"kind":"shrink","from":4,"to":2,"state":"halfway"}`,
+		"a grow in a state": `{"kind":"grow","from":2,"to":4,"state":"committed"}`,
+		"sizes backwards":   `{"kind":"grow","from":8,"to":4}`,
+		"no sizes":          `{"kind":"grow"}`,
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, resizeRecordName), []byte(raw), 0o600); err != nil {

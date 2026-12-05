@@ -543,10 +543,12 @@ const (
 	//                        it no longer needs attention. Nothing resolves and nothing is
 	//                        delivered; the history keeps it. Local-only: the dashboard's Dismiss.
 	DirectiveStorageResize = "storage-resize" // Payload = a JSON StorageResize. Grow this node's data
-	//                        volume by an amount, while the apps run: the disk's file on this
-	//                        machine, then every layer above it in the guest. Without Confirm
+	//                        volume by an amount, or shrink it, while the apps run. A grow is
+	//                        the disk's file on this machine, then every layer above it in the
+	//                        guest; a shrink is those layers from the filesystem down, then the
+	//                        file, and needs twice what goes free in the volume. Without Confirm
 	//                        nothing changes, and Outcome.Detail says what it would do and what
-	//                        room this machine has for it. It survives a restart of the agent,
+	//                        room there is for it. It survives a restart of the agent,
 	//                        the guest or the machine: the node records what it began and
 	//                        finishes it. Refused on a node whose volume is replicated, since
 	//                        that volume's size is every member's. `briard storage resize`.
@@ -554,10 +556,11 @@ const (
 	//                        socket: the room it takes is this machine's, and nothing inside
 	//                        the guest may ask for it.
 	DirectiveStorageResizeCancel = "storage-resize-cancel" // Payload empty. End the resize in
-	//                        flight and put the disk back as it was. Honoured only while the
-	//                        disk's file is being grown; once the guest has been shown the new
-	//                        size the resize finishes, and the outcome says so. `briard storage
-	//                        resize cancel`. Local-only, like the resize it ends.
+	//                        flight and leave the volume as it was. Honoured only while its slow
+	//                        part runs: a grow's file being reserved, a shrink's filesystem
+	//                        moving what is stored past its new end. Past that the resize
+	//                        finishes, and the outcome says so. `briard storage resize cancel`.
+	//                        Local-only, like the resize it ends.
 )
 
 // AlertDismiss is a DirectiveAlertDismiss's payload: the record, by its key and the time it was
@@ -586,7 +589,8 @@ type BackupFolder struct {
 }
 
 // StorageResize is a DirectiveStorageResize's payload: an amount with its sign, in whole GiB as
-// the data volume's size is written ("+16G"), and whether to do it or only say what it would do.
+// the data volume's size is written ("+16G" to grow, "-4G" to shrink), and whether to do it or
+// only say what it would do.
 type StorageResize struct {
 	Amount  string `json:"amount"`
 	Confirm bool   `json:"confirm,omitempty"`

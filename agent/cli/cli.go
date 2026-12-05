@@ -162,17 +162,22 @@ var commands = []command{
 		run: runConfig, probe: []string{"-h"},
 	},
 	{
-		name: "storage", args: "resize +<n>G -yes | resize cancel", group: groupRepair,
-		synopsis: "give your apps' data more of this machine's disk",
+		name: "storage", args: "resize +<n>G -yes | resize -<n>G -yes | resize cancel", group: groupRepair,
+		synopsis: "give your apps' data more of this machine's disk, or take some back",
 		detail: "resize +<n>G -- grow the data volume, the one disk every app keeps its data on, by that\n" +
 			"many GiB, while the apps run. The room comes off this machine's own disk and is taken at\n" +
 			"once, so there must be that much free beside the 2 GB the machine keeps for itself.\n" +
 			"Without -yes it only says what it would do. Where the disk has to be written to be\n" +
 			"reserved (Windows) a large grow takes minutes, and nothing else that changes the machine\n" +
 			"runs beside it; it carries on by itself after a restart.\n\n" +
-			"resize cancel -- end a grow while its disk is still being reserved: the disk goes back to\n" +
-			"the size it had. Once the apps' volume has begun to take the new size it is seconds from\n" +
-			"done and is not cancelled.\n\n" +
+			"resize -<n>G -- shrink the data volume by that many GiB, while the apps run, and give the\n" +
+			"room back to this machine. What is stored in the part that goes is moved first, which\n" +
+			"takes as long as there is to move, and nothing else that changes the machine runs beside\n" +
+			"it. Twice what goes must be free in the volume, and it is not shrunk under 1 GiB. Without\n" +
+			"-yes it only says what it would do; it carries on by itself after a restart.\n\n" +
+			"resize cancel -- end a grow while its disk is still being reserved, or a shrink while what\n" +
+			"is stored is still being moved: the volume stays the size it had. Past that a resize is\n" +
+			"seconds from done and is not cancelled.\n\n" +
 			"A machine paired with another refuses: their volume is one size on both.",
 		run: runStorage, probe: []string{"resize", "-h"},
 	},
@@ -712,14 +717,15 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 }
 
 // runStorage is `briard storage`: what is done to the disks briard keeps on this machine. One
-// operation, resize, on the data volume.
+// operation, resize, on the data volume, in either direction.
 //
 // The amount is taken out of the arguments before the flags are read: it carries its sign, and a
 // flag parser reads a leading minus as a flag's name. No flag begins with a digit, so the two
 // cannot be confused, and -yes may stand before the amount or after it.
 func runStorage(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	const usage = "usage: briard storage resize +<n>G -yes     (grow the data volume by n GiB)\n" +
-		"       briard storage resize cancel         (end a grow whose disk is still being reserved)\n"
+		"       briard storage resize -<n>G -yes     (shrink it by n GiB)\n" +
+		"       briard storage resize cancel         (end a resize that can still be taken back)\n"
 	if len(args) == 0 || args[0] != "resize" {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -736,7 +742,7 @@ func runStorage(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	fs := flag.NewFlagSet("briard storage resize", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	sock := fs.String("sock", sockDefault(), "the agent's admin socket")
-	yes := fs.Bool("yes", false, "confirm: resize the data volume, taking the room from this machine's disk")
+	yes := fs.Bool("yes", false, "confirm: resize the data volume")
 	if err := fs.Parse(flags); err != nil {
 		return 2
 	}
@@ -762,7 +768,9 @@ func runStorage(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "briard: %v\n", err)
 		return 1
 	}
-	if *yes {
+	if *yes && operands[0][0] == '-' {
+		fmt.Fprint(stdout, "shrinking the data volume (`briard storage resize cancel` ends it while what is stored is being moved)\n")
+	} else if *yes {
 		fmt.Fprint(stdout, "resizing the data volume (`briard storage resize cancel` ends it while its disk is being reserved)\n")
 	}
 	o, err := submit(ctx, *sock, api.Directive{Kind: api.DirectiveStorageResize, Payload: string(payload)})
