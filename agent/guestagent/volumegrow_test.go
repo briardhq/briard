@@ -27,8 +27,10 @@ type volumeFake struct {
 	moveTo    *extents // a move LVM holds unfinished
 	mounted   bool
 	fsSize    int64
-	failAfter string // a command, as "name sub": it takes effect once and then fails, as one cut short by a restart
-	failAt    string // ...or fails before it takes effect
+	fsUsed    int64    // what the filesystem holds; it cannot be shrunk under it
+	lost      []string // every cut that took bytes a layer above was using: what a shrink must never do
+	failAfter string   // a command, as "name sub": it takes effect once and then fails, as one cut short by a restart
+	failAt    string   // ...or fails before it takes effect
 }
 
 const (
@@ -122,6 +124,29 @@ func (v *volumeFake) volumeDo(name string, args []string) ([]byte, error) {
 		return nil, nil
 	case name == "cryptsetup" && len(args) > 0 && args[0] == "resize":
 		v.crypt = v.disk - luksDataBytes
+		for i, a := range args {
+			if a == "--size" {
+				// In sectors, and cryptsetup asks nothing of what sits on the mapping.
+				n, _ := strconv.ParseInt(args[i+1], 10, 64)
+				v.crypt = n * 512
+				if v.crypt < volumeLVMHead+v.total*v.extent {
+					v.lost = append(v.lost, "the mapping was cut under the PV")
+				}
+			}
+		}
+		return nil, nil
+	case name == "pvs":
+		return []byte(fmt.Sprintf("  WARNING: nothing to see here\n  %d\n", volumeLVMHead)), nil
+	case name == "pvresize" && len(args) > 2 && args[1] == "--setphysicalvolumesize":
+		// pvresize -y --setphysicalvolumesize <n>b pv: LVM refuses while an extent past the new end is in use.
+		n, _ := strconv.ParseInt(strings.TrimSuffix(args[2], "b"), 10, 64)
+		total := (n - volumeLVMHead) / v.extent
+		for _, o := range append([]extents{v.meta}, v.data...) {
+			if o.last >= total {
+				return []byte("cannot resize to " + strconv.FormatInt(total, 10) + " extents as later ones are allocated"), refused
+			}
+		}
+		v.total = total
 		return nil, nil
 	case name == "pvresize":
 		size := v.disk
@@ -129,6 +154,22 @@ func (v *volumeFake) volumeDo(name string, args []string) ([]byte, error) {
 			size = v.crypt
 		}
 		v.total = (size - volumeLVMHead) / v.extent
+		return nil, nil
+	case name == "lvreduce":
+		// lvreduce --fs ignore -f -l N vg/lv: without the first two LVM refuses an LV under a
+		// mounted filesystem, and with them it checks nothing.
+		if len(args) != 6 || args[0] != "--fs" || args[1] != "ignore" {
+			return []byte("File system reduce is required"), refused
+		}
+		n, _ := strconv.ParseInt(args[4], 10, 64)
+		if strings.HasSuffix(args[5], "/metadata") {
+			v.meta.last = v.meta.first + n - 1
+			return nil, nil
+		}
+		if v.mounted && n*v.extent < v.fsSize {
+			v.lost = append(v.lost, "the data LV was cut under the filesystem")
+		}
+		v.data = []extents{{v.data[0].first, v.data[0].first + n - 1}}
 		return nil, nil
 	case name == "vgs":
 		return []byte(fmt.Sprintf("  WARNING: nothing to see here\n  %d %d\n", v.extent, v.total)), nil
@@ -201,9 +242,19 @@ func (v *volumeFake) volumeDo(name string, args []string) ([]byte, error) {
 		return []byte("/dev/mapper/briardvol-data\n"), nil
 	case name == "btrfs" && len(args) > 1 && args[1] == "show":
 		return []byte(fmt.Sprintf("Label: none  uuid: 0\n\tTotal devices 1 FS bytes used 4096\n\tdevid    1 size %d used 4096 path /dev/mapper/briardvol-data\n", v.fsSize)), nil
+	case name == "btrfs" && len(args) > 2 && args[1] == "resize" && args[2] != "max":
+		n, _ := strconv.ParseInt(args[2], 10, 64)
+		if n < v.fsUsed {
+			return []byte("ERROR: unable to resize: No space left on device"), errors.New("exit status 1")
+		}
+		v.fsSize = n
+		return nil, nil
 	case name == "btrfs" && len(args) > 1 && args[1] == "resize":
 		v.fsSize = v.data[0].len() * v.extent
 		return nil, nil
+	case name == "btrfs" && len(args) > 1 && args[1] == "usage":
+		free := v.fsSize - v.fsUsed
+		return []byte(fmt.Sprintf("Overall:\n    Device size:\t\t%d\n    Used:\t\t\t%d\n    Free (estimated):\t\t%d\t(min: %d)\n", v.fsSize, v.fsUsed, free+free/8, free)), nil
 	}
 	return v.storageRun(name, args)
 }
