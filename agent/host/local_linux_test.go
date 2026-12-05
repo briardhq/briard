@@ -18,7 +18,7 @@ func TestServeLocalIsRootOnly(t *testing.T) {
 	sock := filepath.Join(testsock.Dir(t), "admin.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go serveLocal(ctx, sock, "", make(chan localRequest), quiet)
+	go serveLocal(ctx, sock, "", make(chan localRequest), nil, quiet)
 
 	var st os.FileInfo
 	var err error

@@ -56,7 +56,7 @@ func TestServeLocalRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reqs := make(chan localRequest)
-	go serveLocal(ctx, sock, "", reqs, quiet)
+	go serveLocal(ctx, sock, "", reqs, nil, quiet)
 
 	// Stand in for the observe loop: apply one request, echo back a recognisable outcome.
 	var got api.Directive
@@ -93,7 +93,7 @@ func TestServeLocalRejectsBeforeTheLoop(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			reqs := make(chan localRequest, 1)
-			go serveLocal(ctx, sock, "", reqs, quiet)
+			go serveLocal(ctx, sock, "", reqs, nil, quiet)
 
 			// A stand-in observe loop that always answers, so a regression that lets a bad
 			// request through fails the assertion below instead of stalling the suite, which CI
@@ -142,7 +142,7 @@ func TestServeLocalReplacesAStaleSocket(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reqs := make(chan localRequest)
-	go serveLocal(ctx, sock, "", reqs, quiet)
+	go serveLocal(ctx, sock, "", reqs, nil, quiet)
 	go func() {
 		rq := <-reqs
 		rq.resp <- api.DirectiveOutcome{State: api.OutcomeDone}
@@ -156,7 +156,7 @@ func TestServeLocalReplacesAStaleSocket(t *testing.T) {
 func TestServeLocalDisabled(t *testing.T) {
 	dir := testsock.Dir(t)
 	done := make(chan struct{})
-	go func() { serveLocal(context.Background(), "", "", nil, quiet); close(done) }()
+	go func() { serveLocal(context.Background(), "", "", nil, nil, quiet); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
@@ -300,7 +300,7 @@ func TestServeLocalLogsActsNotPolls(t *testing.T) {
 		}
 	}
 	reqs := make(chan localRequest)
-	go serveLocal(ctx, sock, "", reqs, logf)
+	go serveLocal(ctx, sock, "", reqs, nil, logf)
 	go func() {
 		for rq := range reqs {
 			rq.resp <- api.DirectiveOutcome{ID: rq.d.ID, State: api.OutcomeDone}

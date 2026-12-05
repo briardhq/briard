@@ -29,7 +29,7 @@ func TestAdminPortRelaysOnlyInGuestDirectives(t *testing.T) {
 	defer cancel()
 	reqs := make(chan localRequest)
 	var logs []string
-	go serveAdminPort(ctx, sock, reqs, func(f string, a ...any) { logs = append(logs, strings.TrimSpace(f)) })
+	go serveAdminPort(ctx, sock, reqs, nil, func(f string, a ...any) { logs = append(logs, strings.TrimSpace(f)) })
 	// The observe loop, as far as this test is concerned: answer every install with Done.
 	go func() {
 		for rq := range reqs {
@@ -97,7 +97,7 @@ func TestAdminPortRelaysOnlyInGuestDirectives(t *testing.T) {
 func TestAdminPortDisabledWhenUnset(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
-		serveAdminPort(context.Background(), "", make(chan localRequest), func(string, ...any) {})
+		serveAdminPort(context.Background(), "", make(chan localRequest), nil, func(string, ...any) {})
 		close(done)
 	}()
 	select {
@@ -119,7 +119,7 @@ func TestAdminPortAnswersAReadBesideAnInstall(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reqs := make(chan localRequest)
-	go serveAdminPort(ctx, sock, reqs, func(string, ...any) {})
+	go serveAdminPort(ctx, sock, reqs, nil, func(string, ...any) {})
 	release := make(chan struct{})
 	go func() {
 		for rq := range reqs {
@@ -159,5 +159,48 @@ func TestAdminPortAnswersAReadBesideAnInstall(t *testing.T) {
 	close(release)
 	if id := next(); id != "inst" {
 		t.Fatalf("second answer = %q; want the install's outcome", id)
+	}
+}
+
+// An install asked from the dashboard and still running when an ordinary stop begins: the stop
+// finishes it, and its outcome goes back on the wire, which outlives the stop with the guest.
+func TestAdminPortAnswersAnInstallAnOrdinaryStopFinished(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "admin.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reqs := make(chan localRequest)
+	asks := newAskers()
+	go serveAdminPort(ctx, sock, reqs, asks, func(string, ...any) {})
+	go func() {
+		rq := <-reqs
+		cancel()
+		time.Sleep(1200 * time.Millisecond) // past the second a door gives a shutdown
+		rq.resp <- api.DirectiveOutcome{ID: rq.d.ID, State: api.OutcomeDone, Detail: "installed"}
+		asks.end(5 * time.Second)
+	}()
+	guest, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guest.Close()
+	if _, err := guest.Write([]byte(`{"id":"i1","kind":"` + api.DirectiveAppInstall + `","payload":"mealie"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = guest.SetReadDeadline(time.Now().Add(5 * time.Second))
+	raw, err := bufio.NewReader(guest).ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("no outcome: %v", err)
+	}
+	var o api.DirectiveOutcome
+	if err := json.Unmarshal(raw, &o); err != nil {
+		t.Fatal(err)
+	}
+	if o.ID != "i1" || o.State != api.OutcomeDone || o.Detail != "installed" {
+		t.Fatalf("outcome = %+v, want the install's own", o)
 	}
 }

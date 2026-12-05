@@ -567,6 +567,10 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	// a clean exit is the one the service managers leave down.
 	ctx, cfg.down = context.WithCancelCause(ctx)
 	node := ctx
+	// The doors' askers (local.go), ended last of all: after the guest's powerdown on a shutdown,
+	// which a door's answer must not hold up.
+	asks := newAskers()
+	defer asks.end(doorFlush)
 	defer cfg.down(nil)
 	defer func() {
 		if shuttingDown(node) {
@@ -611,7 +615,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	// since the operator at the box needs the door open exactly when the node is degraded. The
 	// wait loops answer on this channel while they wait; the observe loop takes it over after.
 	local := make(chan localRequest)
-	go serveLocal(ctx, cfg.AdminSock, cfg.InstallUser, local, logf)
+	go serveLocal(ctx, cfg.AdminSock, cfg.InstallUser, local, asks, logf)
 	// The install's unfinished half (finish.go), before anything this node is: an install that
 	// laid no guest image leaves the self-update and the image to this start, and the update is
 	// keyed to nothing of this node's, so everything a first start does past it is the current
@@ -884,7 +888,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	go cfg.watchUpdates(ctx, n, logf)
 	// The guest's admin port feeds the same channel: a directive the household pressed a button
 	// for in the dashboard arrives here exactly as one the operator typed.
-	go serveAdminPort(ctx, cfg.AdminPortSock, local, logf)
+	go serveAdminPort(ctx, cfg.AdminPortSock, local, asks, logf)
 
 	// Observe with reconnect. The guest agent serves one connection then exits (systemd restarts
 	// it), and the Conn closes the channel when the guest leaves several calls unanswered at their

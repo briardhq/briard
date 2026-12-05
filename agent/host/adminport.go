@@ -76,7 +76,7 @@ func guestMayAsk(d api.Directive) bool {
 // reconnecting whenever the wire drops (qemu restarted with the guest, or the socket was not
 // there yet). Every failure is logged and survived: a node whose dashboard cannot ask for an
 // install still serves, and the CLI is the same request typed.
-func serveAdminPort(ctx context.Context, sock string, reqs chan<- localRequest, logf func(string, ...any)) {
+func serveAdminPort(ctx context.Context, sock string, reqs chan<- localRequest, asks *askers, logf func(string, ...any)) {
 	if sock == "" {
 		return // no port: a launch without a dashboard
 	}
@@ -86,7 +86,7 @@ func serveAdminPort(ctx context.Context, sock string, reqs chan<- localRequest, 
 			return // ctx ended
 		}
 		logf("admin port: serving the guest's dashboard at %s", sock)
-		err = serveAdminPortConn(ctx, conn, reqs, logf)
+		err = serveAdminPortConn(ctx, conn, reqs, asks, logf)
 		_ = conn.Close()
 		if ctx.Err() != nil {
 			return
@@ -107,7 +107,7 @@ func serveAdminPort(ctx context.Context, sock string, reqs chan<- localRequest, 
 // does not parse gets a failed outcome with no ID, which the dashboard (waiting for the ID it
 // sent) ignores, so a stale half-line from a dashboard that died mid-write cannot be mistaken for
 // the answer to a request. Returns when the wire ends.
-func serveAdminPortConn(ctx context.Context, conn net.Conn, reqs chan<- localRequest, logf func(string, ...any)) error {
+func serveAdminPortConn(ctx context.Context, conn net.Conn, reqs chan<- localRequest, asks *askers, logf func(string, ...any)) error {
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
@@ -126,7 +126,9 @@ func serveAdminPortConn(ctx context.Context, conn net.Conn, reqs chan<- localReq
 			continue
 		}
 		logf("admin port: directive kind=%s submitted by the guest's dashboard", d.Kind)
+		asks.asked()
 		go func() {
+			defer asks.answered()
 			resp := make(chan api.DirectiveOutcome, 1)
 			select {
 			case reqs <- localRequest{d: d, resp: resp}:
@@ -134,12 +136,7 @@ func serveAdminPortConn(ctx context.Context, conn net.Conn, reqs chan<- localReq
 				writeOutcome(conn, api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "agent is shutting down"})
 				return
 			}
-			select {
-			case o := <-resp:
-				writeOutcome(conn, o)
-			case <-ctx.Done():
-				writeOutcome(conn, api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "agent shut down before the directive was applied"})
-			}
+			writeOutcome(conn, asks.outcome(ctx, d, resp))
 		}()
 	}
 	if err := sc.Err(); err != nil && !errors.Is(err, net.ErrClosed) {

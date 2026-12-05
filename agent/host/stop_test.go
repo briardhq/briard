@@ -131,7 +131,7 @@ func TestTheDoorAnswersAStopThatEndedItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reqs := make(chan localRequest)
-	go serveLocal(ctx, sock, "", reqs, quiet)
+	go serveLocal(ctx, sock, "", reqs, nil, quiet)
 	go func() {
 		rq := <-reqs
 		cancel()
@@ -167,4 +167,108 @@ func TestSubmitNamesNoAgentAndNoOutcome(t *testing.T) {
 	if _, err := Submit(context.Background(), sock, api.Directive{Kind: api.DirectiveStop}); !errors.Is(err, ErrNoOutcome) {
 		t.Errorf("a hang-up: %v, want ErrNoOutcome", err)
 	}
+}
+
+// doorRig is the admin socket with a Run's askers behind it and a test standing in for the loop:
+// took is each request the loop has taken.
+func doorRig(t *testing.T, ctx context.Context) (sock string, asks *askers, took chan localRequest) {
+	t.Helper()
+	sock = filepath.Join(testsock.Dir(t), "admin.sock")
+	asks = newAskers()
+	reqs := make(chan localRequest)
+	took = make(chan localRequest, 1)
+	go serveLocal(ctx, sock, "", reqs, asks, quiet)
+	go func() { took <- <-reqs }()
+	return sock, asks, took
+}
+
+// An ordinary stop finishes the act in flight, however long after the stop began, and the loop
+// answers its asker as it ends: the door hands that answer over, not a sentence of its own, and
+// Run's way out waits until it is written.
+func TestTheDoorWaitsOutAnOrdinaryStopForTheActsAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sock, asks, took := doorRig(t, ctx)
+	ended := make(chan struct{})
+	go func() {
+		rq := <-took
+		cancel()
+		time.Sleep(1500 * time.Millisecond) // past the second a door gives a shutdown
+		rq.resp <- api.DirectiveOutcome{ID: rq.d.ID, State: api.OutcomeDone, Detail: "the data volume grew"}
+		asks.end(5 * time.Second)
+		close(ended)
+	}()
+	o := dialAdmin(t, sock, api.Directive{ID: "r1", Kind: api.DirectiveStorageResize})
+	if o.State != api.OutcomeDone || o.Detail != "the data volume grew" {
+		t.Fatalf("outcome = %+v, want the act's own answer", o)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run's way out is still waiting on a door that has answered")
+	}
+}
+
+// A request the loop took and never answered: the door says so once the loop has ended, by the
+// request's name, and not before.
+func TestTheDoorNamesARequestALoopEndedWithoutAnswering(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sock, asks, took := doorRig(t, ctx)
+	answered := make(chan api.DirectiveOutcome, 1)
+	go func() { answered <- dialAdmin(t, sock, api.Directive{ID: "u1", Kind: api.DirectiveAppUsage}) }()
+	<-took
+	cancel()
+	select {
+	case o := <-answered:
+		t.Fatalf("the door answered %+v while the loop was still running", o)
+	case <-time.After(1200 * time.Millisecond):
+	}
+	asks.end(5 * time.Second)
+	select {
+	case o := <-answered:
+		if want := "briard stopped before the " + api.DirectiveAppUsage + " was answered"; o.State != api.OutcomeFailed || o.Detail != want {
+			t.Fatalf("outcome = %+v, want %q", o, want)
+		}
+	case <-time.After(5 * time.Second): // written before end returned; the client reads it in its own time
+		t.Fatal("the door never answered once the loop had ended")
+	}
+}
+
+// A shutdown aborts the act and the loop ends beside it: the door names the act that was cut.
+func TestTheDoorNamesTheActAShutdownCut(t *testing.T) {
+	ctx, down := context.WithCancelCause(context.Background())
+	defer down(nil)
+	sock, _, took := doorRig(t, ctx)
+	go func() {
+		<-took
+		down(ErrShutdown)
+	}()
+	o := dialAdmin(t, sock, api.Directive{ID: "r1", Kind: api.DirectiveStorageResize})
+	if want := "briard was shut down while the " + api.DirectiveStorageResize + " was running"; o.State != api.OutcomeFailed || o.Detail != want {
+		t.Fatalf("outcome = %+v, want %q", o, want)
+	}
+}
+
+// Run's way out waits for nothing when no door holds a request, and no longer than its bound for
+// one that never writes.
+func TestAskersEndWaitsOnlyForWhatIsHeld(t *testing.T) {
+	idle := newAskers()
+	idle.asked()
+	idle.answered()
+	start := time.Now()
+	idle.end(5 * time.Second)
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("an idle door held Run's way out for %v", d)
+	}
+	held := newAskers()
+	held.asked()
+	start = time.Now()
+	held.end(100 * time.Millisecond)
+	if d := time.Since(start); d < 100*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("a door that never wrote held Run's way out for %v, want its bound", d)
+	}
+	held.answered() // late, after the end: nothing to wake, nothing to break
+	held.asked()
+	held.answered()
 }
