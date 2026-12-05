@@ -11,13 +11,16 @@ import (
 	"time"
 
 	"briard.io/agent/guestagent"
+	"briard.io/agent/guestfirmware"
 	"briard.io/agent/platform"
 	"briard.io/agent/reportcard"
 	"briard.io/shared/api"
 	"briard.io/shared/atomicfile"
 )
 
-// `briard storage resize`: the data volume grown while the apps run.
+// `briard storage resize`: the data volume grown, or shrunk, while the apps run.
+//
+// A grow first; the shrink is its mirror, further down (runShrink).
 //
 // Three phases, and only the first takes time. The fill extends the disk's thick file, which the
 // guest does not see: instant where the host can reserve without writing, the zeros written where
@@ -59,10 +62,33 @@ var errResizeCancelled = errors.New("cancelled")
 // resizeRecord is a resize this node began and has not finished: the data disk's size before it
 // and the size it goes to, in bytes.
 type resizeRecord struct {
-	Kind string `json:"kind"` // "grow"
+	Kind string `json:"kind"` // "grow" or "shrink"
 	From int64  `json:"from"`
 	To   int64  `json:"to"`
+	// State is where a shrink stands, written before the step it names: "" while the filesystem
+	// moves what is stored past its new end, shrinkCommitted from the first cut under it, and
+	// shrinkCancelled once a cancel was accepted or the filesystem refused, from which the only
+	// way on is back. A grow has no states to record: its file's length says them.
+	State string `json:"state,omitempty"`
 }
+
+const (
+	shrinkCommitted = "committed"
+	shrinkCancelled = "cancelled"
+)
+
+// what names the resize in a sentence.
+func (rec resizeRecord) what() string {
+	if rec.Kind == "shrink" {
+		return "shrink"
+	}
+	return "grow"
+}
+
+var (
+	errNoResize        = errors.New("no resize is in flight")
+	errResizeCommitted = errors.New("the resize is past the point it can be cancelled")
+)
 
 // resizer holds the resize in flight. One per agent, made by Run and shared by every copy of the
 // Config, since the act, the loop's cancel and a bring-up's cut-back all meet here.
@@ -118,15 +144,22 @@ func newResizer(stateDir string, logf func(string, ...any)) *resizer {
 	if err == nil {
 		err = json.Unmarshal(raw, &rec)
 	}
-	if err == nil && (rec.Kind != "grow" || rec.From <= 0 || rec.To <= rec.From) {
-		err = fmt.Errorf("it says %q from %d to %d", rec.Kind, rec.From, rec.To)
+	grow := rec.Kind == "grow" && rec.From > 0 && rec.To > rec.From && rec.State == ""
+	shrink := rec.Kind == "shrink" && rec.To > 0 && rec.From > rec.To &&
+		(rec.State == "" || rec.State == shrinkCommitted || rec.State == shrinkCancelled)
+	if err == nil && !grow && !shrink {
+		err = fmt.Errorf("it says %q from %d to %d, %q", rec.Kind, rec.From, rec.To, rec.State)
 	}
 	if err != nil {
 		logf("resize: the record at %s cannot be used (%v); no resize is resumed from it", r.path, err)
 		return r
 	}
-	r.rec = &rec
-	logf("resize: a grow of the data volume from %s to %s was begun and not finished; it resumes once the VM serves", gb(rec.From), gb(rec.To))
+	r.rec, r.committed = &rec, rec.State == shrinkCommitted
+	if rec.State == shrinkCancelled {
+		logf("resize: a shrink of the data volume from %s to %s was cancelled and its filesystem not yet read at its full size; that is done once the VM serves", gb(rec.From), gb(rec.To))
+		return r
+	}
+	logf("resize: a %s of the data volume from %s to %s was begun and not finished; it resumes once the VM serves", rec.what(), gb(rec.From), gb(rec.To))
 	return r
 }
 
@@ -156,13 +189,18 @@ func (r *resizer) pending() (resizeRecord, bool) {
 	return *r.rec, true
 }
 
-// begin records a resize before anything is changed.
-func (r *resizer) begin(rec resizeRecord) error {
+// write puts rec in the record's file, whole.
+func (r *resizer) write(rec resizeRecord) error {
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
-	if err := atomicfile.Write(r.path, raw, 0o600, 0o700); err != nil {
+	return atomicfile.Write(r.path, raw, 0o600, 0o700)
+}
+
+// begin records a resize before anything is changed.
+func (r *resizer) begin(rec resizeRecord) error {
+	if err := r.write(rec); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -222,6 +260,51 @@ func (r *resizer) commit() bool {
 	return true
 }
 
+// commitShrink is a shrink's point of no return, recorded before the first cut and taken under
+// the lock a cancel takes: false when a cancel got there first, and from true on a cancel is
+// refused, across a restart too. An error is a record that could not be written, and no cut.
+func (r *resizer) commitShrink() (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rec == nil || r.cancelled || r.rec.State == shrinkCancelled {
+		return false, nil
+	}
+	if r.rec.State != shrinkCommitted {
+		rec := *r.rec
+		rec.State = shrinkCommitted
+		if err := r.write(rec); err != nil {
+			return false, err
+		}
+		r.rec = &rec
+	}
+	r.committed = true
+	return true, nil
+}
+
+// cancelShrink records that a shrink goes back and not on, which a restart then reads, and hands
+// back what ends the filesystem's step in flight, if one is. It refuses a shrink that has begun
+// to cut. A shrink that waits is made due at once, since going back is all that is left of it.
+func (r *resizer) cancelShrink() (stop context.CancelCauseFunc, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.rec == nil:
+		return nil, errNoResize
+	case r.committed || r.rec.State == shrinkCommitted:
+		return nil, errResizeCommitted
+	}
+	if r.rec.State != shrinkCancelled {
+		rec := *r.rec
+		rec.State = shrinkCancelled
+		if err := r.write(rec); err != nil {
+			return nil, err
+		}
+		r.rec = &rec
+	}
+	r.cancelled, r.next = true, time.Time{}
+	return r.stop, nil
+}
+
 // idle marks the act over without ending the resize: it stopped short and resumes later.
 func (r *resizer) idle() {
 	r.mu.Lock()
@@ -245,6 +328,17 @@ type volumeGrower interface {
 	SupportsVolumeGrow() bool
 }
 
+// volumeShrinker is what a shrink needs of it: the steps down, and the grow that puts a
+// filesystem back when a shrink is cancelled.
+type volumeShrinker interface {
+	volumeGrower
+	VolumeShrink(ctx context.Context, size int64, step string) (guestagent.VolumeShrunk, error)
+	SupportsVolumeShrink() bool
+}
+
+// shrinkFloor is the smallest data volume a shrink leaves.
+const shrinkFloor = 1 << 30
+
 // resizeBudget bounds a grow of n bytes: the fill at the pace of a slow spinning disk
 // (provisionBudget's ~10 MB/s), and the guest's steps with room to spare.
 func resizeBudget(n int64) time.Duration {
@@ -252,19 +346,20 @@ func resizeBudget(n int64) time.Duration {
 }
 
 // parseResizeAmount reads the amount `briard storage resize` takes: a sign and a whole number of
-// GiB. The sign is the direction, said by whoever asks, so a mistyped number cannot turn one
-// into the other.
+// GiB, negative for a shrink. The sign is the direction, said by whoever asks, so a mistyped
+// number cannot turn one into the other.
 func parseResizeAmount(s string) (int64, error) {
 	if s == "" {
-		return 0, errors.New("say how much to add, with its sign: +16G")
+		return 0, errors.New("say how much to add or take, with its sign: +16G, -4G")
 	}
 	switch s[0] {
 	case '+':
 		return parseSize(s[1:])
 	case '-':
-		return 0, errors.New("the data volume can be grown; it cannot be shrunk yet")
+		n, err := parseSize(s[1:])
+		return -n, err
 	}
-	return 0, fmt.Errorf("%q has no sign: say how much to add, as +16G", s)
+	return 0, fmt.Errorf("%q has no sign: say how much to add as +16G, or to take as -4G", s)
 }
 
 // applyStorageResize is the resize directive: an act, so nothing that restarts the guest or
@@ -291,7 +386,10 @@ func (cfg Config) applyStorageResize(ctx context.Context, d api.Directive, r gue
 		return failed("this machine's data is replicated with another's, and their volume is not resized on one machine")
 	}
 	if rec, ok := rz.pending(); ok {
-		return failed("a grow of the data volume from %s to %s is already in flight and finishes by itself; `briard storage resize cancel` ends it", gb(rec.From), gb(rec.To))
+		return failed("a %s of the data volume from %s to %s is already in flight and finishes by itself; `briard storage resize cancel` ends it", rec.what(), gb(rec.From), gb(rec.To))
+	}
+	if amount < 0 {
+		return cfg.applyStorageShrink(ctx, d, s, -amount, r, logf)
 	}
 	g, ok := r.(volumeGrower)
 	if !ok || !g.SupportsVolumeGrow() {
@@ -462,6 +560,9 @@ func (cfg Config) applyStorageResizeCancel(d api.Directive, logf func(string, ..
 	if !ok {
 		return none()
 	}
+	if rec.Kind == "shrink" {
+		return cfg.cancelStorageShrink(d, rec, logf)
+	}
 	// A fill in flight is told to stop, without waiting for the chunk it is writing.
 	rz.mu.Lock()
 	committed, stop := rz.committed, rz.stop
@@ -531,6 +632,9 @@ func (cfg Config) resumeResize(ctx context.Context, r guestReader, logf func(str
 	if !ok {
 		return false
 	}
+	if rec.Kind == "shrink" {
+		return cfg.resumeShrink(ctx, rec, r, logf)
+	}
 	g, ok := r.(volumeGrower)
 	if !ok || !g.SupportsVolumeGrow() {
 		rz.idle()
@@ -566,7 +670,9 @@ func (cfg Config) resumeResize(ctx context.Context, r guestReader, logf func(str
 func (cfg Config) cutBackHalfGrownDisk(logf func(string, ...any)) (launched func()) {
 	rz := cfg.resize
 	rec, ok := rz.pending()
-	if !ok || cfg.DataDisk == "" {
+	// A shrink's file is cut by QEMU in one step, once every layer above it has been taken under
+	// the cut: it is never part-way, and never this function's to cut.
+	if !ok || rec.Kind != "grow" || cfg.DataDisk == "" {
 		return func() {}
 	}
 	rz.file.Lock()
@@ -583,4 +689,219 @@ func (cfg Config) cutBackHalfGrownDisk(logf func(string, ...any)) (launched func
 		}
 	}
 	return rz.file.Unlock
+}
+
+// The shrink. `briard storage resize -<n>G`: the grow's phases in the other order, and the slow
+// one is the guest's.
+//
+// The filesystem goes first, moving what is stored past its new end to room before it, which
+// takes as long as there is to move. Then, in seconds, the guest cuts each layer under it down
+// to what a disk of the new size holds (guestagent, volume.shrink), and last QEMU is told the
+// new size and cuts the file, which is where this machine gets its room back.
+//
+// The first cut is the point of no return, and it is recorded before it is made. Before it a
+// cancel ends the filesystem's move (the guest kills it, which leaves the filesystem its size)
+// and nothing is changed; a cancel accepted is recorded too, so a restart goes back and not on.
+// Going back is one grow of the filesystem into the volume it never left, which is nothing to
+// do in every case but a move that had just finished. After the first cut the shrink finishes.
+//
+// Every cut is the guest's but the last, and the last is made only on the guest's own read of
+// how much of the disk its layers occupy.
+
+// applyStorageShrink is the resize directive for an amount to take: amount is positive here.
+func (cfg Config) applyStorageShrink(ctx context.Context, d api.Directive, s api.StorageResize, amount int64, r guestReader, logf func(string, ...any)) api.DirectiveOutcome {
+	failed := func(format string, a ...any) api.DirectiveOutcome {
+		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: fmt.Sprintf(format, a...)}
+	}
+	rz := cfg.resize
+	g, ok := r.(volumeShrinker)
+	if !ok || !g.SupportsVolumeShrink() || !g.SupportsVolumeGrow() {
+		return failed("the VM this machine runs cannot shrink its volume; `briard update -vm` brings one that can")
+	}
+	from, err := rz.fileLen(cfg.DataDisk)
+	if err != nil {
+		return failed("reading the data volume's size: %v", err)
+	}
+	rec := resizeRecord{Kind: "shrink", From: from, To: from - amount}
+	if rec.To < shrinkFloor {
+		return failed("the data volume is %s, and it is not shrunk under %s", gb(from), gb(shrinkFloor))
+	}
+	plan, err := g.VolumeShrink(ctx, rec.To, guestagent.VolumeShrinkPlan)
+	if err != nil {
+		return failed("the VM could not say what its volume holds: %v", err)
+	}
+	if plan.Disk != from {
+		return failed("the VM sees a data disk of %d bytes and its file is %d: not shrinking a volume whose size cannot be told", plan.Disk, from)
+	}
+	// Twice what goes must be free, so as much again is still free once it has gone: a volume is
+	// not shrunk into being full. The filesystem refuses by itself what does not fit at all.
+	goes := plan.Filesystem - plan.Target
+	if plan.Free < 2*goes {
+		return failed("not enough free space in the data volume: shrinking it from %s to %s takes %s of it, which needs %s free, and it has %s free",
+			gb(rec.From), gb(rec.To), gb(goes), gb(2*goes), gb(plan.Free))
+	}
+	if !s.Confirm {
+		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone,
+			Detail: fmt.Sprintf("this would shrink the data volume from %s to %s while your apps run, giving %s back to this computer (the volume has %s free). "+
+				"What is stored in the part that goes is moved first, which can take a while, and until it ends nothing else is installed or updated. Nothing was changed",
+				gb(rec.From), gb(rec.To), gb(amount), gb(plan.Free))}
+	}
+	if err := rz.begin(rec); err != nil {
+		return failed("recording the resize: %v", err)
+	}
+	logf("resize: shrinking the data volume from %s to %s", gb(rec.From), gb(rec.To))
+	detail, err := cfg.runShrink(ctx, g, rec, logf)
+	if err != nil {
+		logf("resize: %v", err)
+		return failed("%v", err)
+	}
+	logf("resize: %s", detail)
+	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone, Detail: detail}
+}
+
+// runShrink carries a recorded shrink to its end from wherever it stands. An error that leaves
+// the record in place is a shrink that resumes, on or back as the record says; one that removed
+// it left the volume as it was.
+func (cfg Config) runShrink(ctx context.Context, g volumeShrinker, rec resizeRecord, logf func(string, ...any)) (string, error) {
+	rz := cfg.resize
+	rctx, done := cfg.beat.budget(ctx, resizeBudget(rec.From-rec.To))
+	defer done()
+	if rec.State == shrinkCancelled {
+		return "", cfg.undoShrink(rctx, g, rec, "cancelled")
+	}
+	if rec.State != shrinkCommitted {
+		fctx := rz.filling(rctx)
+		_, err := g.VolumeShrink(fctx, rec.To, guestagent.VolumeShrinkFilesystem)
+		switch {
+		case err == nil:
+		case errors.Is(context.Cause(fctx), errResizeCancelled):
+			return "", cfg.undoShrink(rctx, g, rec, "cancelled")
+		case fctx.Err() != nil || errors.Is(err, guestfirmware.ErrChannelDown):
+			// The agent is stopping, the budget ran out or the VM went away: what was moved stays
+			// moved, the record stays, and the shrink resumes with less to do.
+			rz.idle()
+			return "", fmt.Errorf("the shrink of the data volume to %s was interrupted (%v) and resumes by itself", gb(rec.To), err)
+		default:
+			// The guest's own refusal: the filesystem does not go down to this size. Nothing under
+			// it was cut, so the shrink goes back.
+			return "", cfg.undoShrink(rctx, g, rec, err.Error())
+		}
+		ok, err := rz.commitShrink()
+		if err != nil {
+			rz.idle()
+			return "", fmt.Errorf("the shrink of the data volume to %s could not be recorded past its filesystem (%v); it resumes by itself", gb(rec.To), err)
+		}
+		if !ok {
+			return "", cfg.undoShrink(rctx, g, rec, "cancelled")
+		}
+	}
+
+	stops := func(format string, a ...any) (string, error) {
+		rz.idle()
+		return "", fmt.Errorf("the data volume's filesystem is shrunk for a disk of %s and %s; the shrink resumes by itself", gb(rec.To), fmt.Sprintf(format, a...))
+	}
+	cutTo, err := g.VolumeShrink(rctx, rec.To, guestagent.VolumeShrinkBacking)
+	if err != nil {
+		return stops("the VM did not cut every layer under it (%v)", err)
+	}
+	// The disk is cut on the guest's read of how much of it the layers occupy, and on nothing
+	// less: an answer that names no size, or one past the cut, cuts nothing.
+	if cutTo.Needs <= 0 || cutTo.Needs > rec.To {
+		return stops("the VM reports that its layers occupy %d bytes of the disk, which is not within the %d it is cut to", cutTo.Needs, rec.To)
+	}
+	show := rz.show
+	if show == nil {
+		show = platform.Adopt(cfg.guestSpec()).ResizeDataDisk
+	}
+	if err := show(rctx, rec.To); err != nil {
+		return stops("the disk could not be cut (%v)", err)
+	}
+	if cur, err := rz.fileLen(cfg.DataDisk); err != nil || cur != rec.To {
+		return stops("the disk's file is %d bytes after the cut (%v)", cur, err)
+	}
+	seen, err := g.VolumeShrink(rctx, rec.To, guestagent.VolumeShrinkCut)
+	if err != nil {
+		return stops("the VM did not confirm the disk it now sees (%v)", err)
+	}
+	if seen.Disk != rec.To || seen.Filesystem <= 0 || seen.Filesystem > seen.Data || seen.Data-seen.Filesystem >= 1<<20 {
+		return stops("the VM reports a disk of %d bytes, a volume of %d and a filesystem of %d", seen.Disk, seen.Data, seen.Filesystem)
+	}
+	rz.end()
+	return fmt.Sprintf("the data volume shrank from %s to %s; your apps have %s to keep their data in, and this computer has %s back",
+		gb(rec.From), gb(rec.To), gb(seen.Filesystem), gb(rec.From-rec.To)), nil
+}
+
+// undoShrink takes a shrink back: only ever before the first cut, so all there can be to undo is
+// a filesystem smaller than the volume it is on, and growing it into that volume is the guest's
+// grow at the size the disk still has. Recorded first, so a restart goes back too.
+func (cfg Config) undoShrink(ctx context.Context, g volumeShrinker, rec resizeRecord, why string) error {
+	rz := cfg.resize
+	stays := func(err error) error {
+		rz.idle()
+		return fmt.Errorf("the data volume was not shrunk (%s), and its filesystem could not be read at its full size again (%v); that is tried again by itself", why, err)
+	}
+	if _, err := rz.cancelShrink(); err != nil {
+		return stays(err)
+	}
+	back, err := g.VolumeGrow(ctx, rec.From)
+	if err != nil {
+		return stays(err)
+	}
+	if back.Disk != rec.From || back.Filesystem <= 0 || back.Data-back.Filesystem >= 1<<20 {
+		return stays(fmt.Errorf("the VM reports a disk of %d bytes, a volume of %d and a filesystem of %d", back.Disk, back.Data, back.Filesystem))
+	}
+	rz.end()
+	return fmt.Errorf("the data volume was not shrunk (%s); it is %s, as it was", why, gb(rec.From))
+}
+
+// cancelStorageShrink is the cancel directive for a shrink, on the loop. It records the cancel
+// and ends the filesystem's move if one is in flight; the act, running or resumed, takes the
+// shrink back and answers whoever asked for it.
+func (cfg Config) cancelStorageShrink(d api.Directive, rec resizeRecord, logf func(string, ...any)) api.DirectiveOutcome {
+	failed := func(format string, a ...any) api.DirectiveOutcome {
+		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: fmt.Sprintf(format, a...)}
+	}
+	stop, err := cfg.resize.cancelShrink()
+	switch {
+	case errors.Is(err, errNoResize):
+		return failed("no resize of the data volume is in flight")
+	case errors.Is(err, errResizeCommitted):
+		return failed("the shrink of the data volume to %s is past the point it can be cancelled: what was stored past its new end is moved, and the rest is seconds", gb(rec.To))
+	case err != nil:
+		return failed("the shrink of the data volume could not be cancelled: recording it: %v", err)
+	}
+	logf("resize: cancel asked on the admin socket")
+	if stop != nil {
+		stop(errResizeCancelled)
+	}
+	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone,
+		Detail: fmt.Sprintf("the shrink of the data volume is cancelled; the volume stays %s", gb(rec.From))}
+}
+
+// resumeShrink is resumeResize for a shrink the caller has claimed.
+func (cfg Config) resumeShrink(ctx context.Context, rec resizeRecord, r guestReader, logf func(string, ...any)) bool {
+	rz := cfg.resize
+	g, ok := r.(volumeShrinker)
+	if !ok || !g.SupportsVolumeShrink() || !g.SupportsVolumeGrow() {
+		rz.idle()
+		logf("resize: the shrink of the data volume to %s waits: the VM this machine runs cannot shrink its volume", gb(rec.To))
+		return false
+	}
+	started := cfg.acts.runInternal(api.DirectiveStorageResize, func() {
+		if rec.State == shrinkCancelled {
+			logf("resize: taking back the cancelled shrink of the data volume from %s to %s", gb(rec.From), gb(rec.To))
+		} else {
+			logf("resize: resuming the shrink of the data volume from %s to %s", gb(rec.From), gb(rec.To))
+		}
+		detail, err := cfg.runShrink(ctx, g, rec, logf)
+		if err != nil {
+			logf("resize: %v", err)
+			return
+		}
+		logf("resize: %s", detail)
+	})
+	if !started {
+		rz.idle() // the slot was taken between the question and the claim: it waits again
+	}
+	return started
 }
