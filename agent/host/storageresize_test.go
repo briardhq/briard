@@ -70,6 +70,7 @@ func newResizeRig(t *testing.T) *resizeRig {
 	if err := os.WriteFile(rig.disk, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	sparse(t, rig.disk)
 	if err := os.Truncate(rig.disk, 4*testGiB); err != nil {
 		t.Fatal(err)
 	}
