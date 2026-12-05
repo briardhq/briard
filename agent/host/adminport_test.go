@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"briard.io/internal/testsock"
 	"briard.io/shared/api"
 )
 
@@ -19,7 +20,7 @@ import (
 // without reaching the loop; a half-line from a dead writer is answered with an ID-less failure
 // and does not poison the next request.
 func TestAdminPortRelaysOnlyInGuestDirectives(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "admin.sock")
+	sock := filepath.Join(testsock.Dir(t), "admin.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +111,7 @@ func TestAdminPortDisabledWhenUnset(t *testing.T) {
 // An install the loop is still working on does not hold the wire: the app page's History, asked
 // after it, is answered first, and the install's outcome follows on the same wire when it ends.
 func TestAdminPortAnswersAReadBesideAnInstall(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "admin.sock")
+	sock := filepath.Join(testsock.Dir(t), "admin.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +166,7 @@ func TestAdminPortAnswersAReadBesideAnInstall(t *testing.T) {
 // An install asked from the dashboard and still running when an ordinary stop begins: the stop
 // finishes it, and its outcome goes back on the wire, which outlives the stop with the guest.
 func TestAdminPortAnswersAnInstallAnOrdinaryStopFinished(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "admin.sock")
+	sock := filepath.Join(testsock.Dir(t), "admin.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
