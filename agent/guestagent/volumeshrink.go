@@ -58,7 +58,8 @@ type VolumeShrunk struct {
 	Filesystem int64 `json:"filesystem"` // the mounted filesystem
 	// Target is the filesystem's size on a disk of the size asked for.
 	Target int64 `json:"target"`
-	// Free is what the filesystem can still take, by its own lower estimate. Read by the plan.
+	// Free is the room the filesystem has: its size less everything on it, as btrfs states the
+	// two (volumeUsage, the reading the rest of the node takes of this volume). Read by the plan.
 	Free int64 `json:"free"`
 	// Needs is how much of the disk, from its start, the layers above it occupy: the size the
 	// disk can be cut to. Set by the backing step and the cut step, 0 from the others.
@@ -126,9 +127,11 @@ func shrinkVolume(ctx context.Context, x Executor, req volumeShrinkRequest) (Vol
 
 	switch req.Step {
 	case shrinkPlan:
-		if r.Free, err = btrfsFreeMin(ctx, x); err != nil {
+		use, err := volumeUsage(ctx, x)
+		if err != nil {
 			return fail("%v", err)
 		}
+		r.Free = use.size - use.used
 	case shrinkFilesystem:
 		if err := shrinkFilesystemTo(ctx, x, to.fs()); err != nil {
 			return fail("%v", err)
@@ -219,26 +222,6 @@ func pvFirstExtent(ctx context.Context, x Executor, pv string) (int64, error) {
 		return 0, fmt.Errorf("pvs %s: cannot read where its extents start from %q", pv, strings.TrimSpace(string(out)))
 	}
 	return n, nil
-}
-
-// btrfsFreeMin is the filesystem's own lower estimate of what it can still take, in bytes: the
-// `min` beside "Free (estimated)" in `btrfs filesystem usage`.
-func btrfsFreeMin(ctx context.Context, x Executor) (int64, error) {
-	out, err := x.Run(ctx, "btrfs", "filesystem", "usage", "-b", dataMountRoot)
-	if err != nil {
-		return 0, fmt.Errorf("btrfs filesystem usage %s: %w: %s", dataMountRoot, err, strings.TrimSpace(string(out)))
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.Contains(line, "Free (estimated):") {
-			continue
-		}
-		if _, m, ok := strings.Cut(line, "(min:"); ok {
-			if n, err := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m), ")")), 10, 64); err == nil {
-				return n, nil
-			}
-		}
-	}
-	return 0, fmt.Errorf("btrfs filesystem usage %s: no free estimate in %q", dataMountRoot, strings.TrimSpace(string(out)))
 }
 
 // shrinkFilesystemTo takes the mounted filesystem down to size bytes, and does nothing to one

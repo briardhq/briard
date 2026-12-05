@@ -292,7 +292,7 @@ func TestEveryCommandIsDocumented(t *testing.T) {
 		"open":      groupEveryday,
 		"backup":    groupRepair, // restore from the nightly backup -- the one verb of a data repair
 		"config":    groupRepair,
-		"storage":   groupRepair, // the data volume grown, while the apps run
+		"storage":   groupRepair, // the data volume grown or shrunk, while the apps run
 		"rescue":    groupRepair,
 		"update":    groupRepair,
 		"stop":      groupRepair, // the node down for a while, and back
