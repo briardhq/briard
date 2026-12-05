@@ -411,6 +411,9 @@ type Config struct {
 	// acts runs the directives that leave the loop (acts.go). Machinery like beat; nil-safe, and
 	// nil means everything runs on the loop (tests). Set by Run.
 	acts *actLane
+	// resize is the data volume's resize in flight, and what cancels it (storageresize.go).
+	// Machinery like acts; nil-safe. Set by Run.
+	resize *resizer
 	// healthy is the last tick's st.Healthy, which the status directive answers from (local.go).
 	// Machinery like beat; nil-safe. Set by Run, written by the observe loop only.
 	healthy *atomic.Bool
@@ -720,6 +723,9 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 		}
 		return err
 	}
+	// A resize of the data volume a restart interrupted (storageresize.go): read before the first
+	// bring-up, which asks it whether the disk it is about to launch over is part-way grown.
+	cfg.resize = newResizer(cfg.stateDir(), logf)
 	// The flock's lease, on a substrate where the host holds it (lease.go): before bring-up, which
 	// asks it for the address to push.
 	cfg.lease = cfg.newVIPLeaser()
@@ -1100,7 +1106,12 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 		g = platform.Adopt(qspec)
 	} else {
 		var err error
-		if g, err = platform.Launch(bringup, qspec); err != nil {
+		// A data disk a grow left part-way is cut back first, so the guest opens the size it had or
+		// the size it goes to, none between (storageresize.go). A fill in flight waits for the launch.
+		launched := cfg.cutBackHalfGrownDisk(logf)
+		g, err = platform.Launch(bringup, qspec)
+		launched()
+		if err != nil {
 			return nil, nil, fmt.Errorf("host: launch guest: %w", err)
 		}
 		// A fresh launch is the one moment no qemu of ours runs from any tree but the one just
@@ -1575,6 +1586,12 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			i, ok := r.(appInstaller)
 			undoDue = ok && !cfg.undoPending(ctx, i, logf)
 		}
+		// A resize of the data volume that a restart interrupted, or that stopped short, carries on
+		// once this node serves (resumeResize): its last step needs the volume mounted.
+		if known && cl.Serving() && cfg.resize.due(time.Now()) {
+			cfg.beat.Beat()
+			cfg.resumeResize(ctx, r, logf)
+		}
 		// The clock sample, once an interval per app, on the node that holds the
 		// volume. Cheap on every other cycle: a time comparison and nothing else.
 		cfg.beat.Beat()
@@ -1930,6 +1947,9 @@ var localOnlyKinds = map[string]bool{
 	api.DirectiveStatus:        true, // ...and asks how it is, as doctor does
 	api.DirectiveDrive:         true, // ...and asks where its files are as a drive, and what opens them
 	api.DirectiveAlertDismiss:  true, // ...and says it has seen an alert
+	// ...and resizes its own data volume, on its own disk, and ends that
+	api.DirectiveStorageResize:       true,
+	api.DirectiveStorageResizeCancel: true,
 }
 
 // dispatch routes one directive to the subsystem that can act on it, and is the single place
@@ -1958,6 +1978,12 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, o origin, r gue
 	}
 	if d.Kind == api.DirectiveDoctor {
 		return cfg.applyDoctor(ctx, d, r, cs)
+	}
+	if d.Kind == api.DirectiveStorageResize {
+		return cfg.applyStorageResize(ctx, d, r, logf)
+	}
+	if d.Kind == api.DirectiveStorageResizeCancel {
+		return cfg.applyStorageResizeCancel(d, logf)
 	}
 	if d.Kind == api.DirectiveStop {
 		return cfg.applyStop(d, logf)

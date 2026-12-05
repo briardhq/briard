@@ -292,6 +292,7 @@ func TestEveryCommandIsDocumented(t *testing.T) {
 		"open":      groupEveryday,
 		"backup":    groupRepair, // restore from the nightly backup -- the one verb of a data repair
 		"config":    groupRepair,
+		"storage":   groupRepair, // the data volume grown, while the apps run
 		"rescue":    groupRepair,
 		"update":    groupRepair,
 		"stop":      groupRepair, // the node down for a while, and back
@@ -649,5 +650,88 @@ func TestAppHistoryMarksAnAppThatDidNotStart(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "  ! home-assistant failed to start cleanly after this change.\n") || !strings.Contains(out.String(), "is not working; its last healthy state is "+point) {
 		t.Errorf("the listing does not mark the app that did not start:\n%s", out.String())
+	}
+}
+
+// `briard storage resize` hands the node the amount as typed, sign and all, and says whether it
+// was confirmed. The amount is not a flag: -yes may stand on either side of it, and an amount
+// with a minus reaches the node rather than the flag parser, so the node is what answers it.
+func TestStorageResizeSubmitsTheAmountAndTheConfirmation(t *testing.T) {
+	for _, c := range []struct {
+		args    []string
+		amount  string
+		confirm bool
+		exit    int
+	}{
+		{[]string{"storage", "resize", "+16G", "-yes"}, "+16G", true, 0},
+		{[]string{"storage", "resize", "-yes", "+16G"}, "+16G", true, 0},
+		{[]string{"storage", "resize", "-4G", "-yes"}, "-4G", true, 0},
+		// Unconfirmed, the node is still asked: it answers with what it would do, from the sizes
+		// only it can read, and the exit says nothing was done.
+		{[]string{"storage", "resize", "+16G"}, "+16G", false, 2},
+	} {
+		sock, seen := fakeAgent(t, api.DirectiveOutcome{State: api.OutcomeDone, Detail: "what the node said"})
+		var out, errOut bytes.Buffer
+		code := Main(context.Background(), append(c.args, "-sock", sock), &out, &errOut)
+		if code != c.exit {
+			t.Errorf("%v: exit = %d (stderr %q), want %d", c.args, code, errOut.String(), c.exit)
+		}
+		ds := seen()
+		if len(ds) != 1 || ds[0].Kind != api.DirectiveStorageResize {
+			t.Fatalf("%v: agent saw %+v, want one storage-resize", c.args, ds)
+		}
+		var s api.StorageResize
+		if err := json.Unmarshal([]byte(ds[0].Payload), &s); err != nil || s.Amount != c.amount || s.Confirm != c.confirm {
+			t.Errorf("%v: payload %q (%v), want amount %q confirm %v", c.args, ds[0].Payload, err, c.amount, c.confirm)
+		}
+		if !strings.Contains(out.String()+errOut.String(), "what the node said") {
+			t.Errorf("%v: the node's answer was not printed:\n%s%s", c.args, out.String(), errOut.String())
+		}
+		if !c.confirm && !strings.Contains(errOut.String(), "-yes") {
+			t.Errorf("%v: an unconfirmed resize did not say how to confirm it:\n%s", c.args, errOut.String())
+		}
+	}
+}
+
+// The cancel is its own directive, with nothing to confirm and nothing to name.
+func TestStorageResizeCancelSubmitsTheCancel(t *testing.T) {
+	sock, seen := fakeAgent(t, api.DirectiveOutcome{State: api.OutcomeDone, Detail: "cancelled"})
+	var out, errOut bytes.Buffer
+	if code := Main(context.Background(), []string{"storage", "resize", "cancel", "-sock", sock}, &out, &errOut); code != 0 {
+		t.Fatalf("exit = %d (stderr %q), want 0", code, errOut.String())
+	}
+	ds := seen()
+	if len(ds) != 1 || ds[0].Kind != api.DirectiveStorageResizeCancel || ds[0].Payload != "" {
+		t.Fatalf("agent saw %+v, want exactly one storage-resize-cancel with no payload", ds)
+	}
+}
+
+// What is not a resize reaches no node, and a node's refusal is the exit and the words.
+func TestStorageResizeUsageAndRefusal(t *testing.T) {
+	for _, args := range [][]string{
+		{"storage"},
+		{"storage", "resize"},
+		{"storage", "grow", "+1G"},
+		{"storage", "resize", "16G", "-yes"},           // no sign: not an amount
+		{"storage", "resize", "+1G", "+2G", "-yes"},    // two amounts
+		{"storage", "resize", "+1G", "cancel"},         // an amount and a cancel
+		{"storage", "resize", "+1G", "-yes", "-force"}, // a flag there is not
+	} {
+		sock, seen := fakeAgent(t, api.DirectiveOutcome{State: api.OutcomeDone})
+		var out, errOut bytes.Buffer
+		if code := Main(context.Background(), append(args, "-sock", sock), &out, &errOut); code != 2 {
+			t.Errorf("%v: exit = %d, want 2", args, code)
+		}
+		if ds := seen(); len(ds) != 0 {
+			t.Errorf("%v: agent saw %+v", args, ds)
+		}
+	}
+	sock, _ := fakeAgent(t, api.DirectiveOutcome{State: api.OutcomeFailed, Detail: "not enough free space"})
+	var out, errOut bytes.Buffer
+	if code := Main(context.Background(), []string{"storage", "resize", "+1G", "-yes", "-sock", sock}, &out, &errOut); code != 1 {
+		t.Errorf("a refused resize: exit = %d, want 1", code)
+	}
+	if !strings.Contains(errOut.String(), "not enough free space") {
+		t.Errorf("the node's reason was not surfaced; got %q", errOut.String())
 	}
 }

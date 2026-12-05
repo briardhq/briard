@@ -162,6 +162,21 @@ var commands = []command{
 		run: runConfig, probe: []string{"-h"},
 	},
 	{
+		name: "storage", args: "resize +<n>G -yes | resize cancel", group: groupRepair,
+		synopsis: "give your apps' data more of this machine's disk",
+		detail: "resize +<n>G -- grow the data volume, the one disk every app keeps its data on, by that\n" +
+			"many GiB, while the apps run. The room comes off this machine's own disk and is taken at\n" +
+			"once, so there must be that much free beside the 2 GB the machine keeps for itself.\n" +
+			"Without -yes it only says what it would do. Where the disk has to be written to be\n" +
+			"reserved (Windows) a large grow takes minutes, and nothing else that changes the machine\n" +
+			"runs beside it; it carries on by itself after a restart.\n\n" +
+			"resize cancel -- end a grow while its disk is still being reserved: the disk goes back to\n" +
+			"the size it had. Once the apps' volume has begun to take the new size it is seconds from\n" +
+			"done and is not cancelled.\n\n" +
+			"A machine paired with another refuses: their volume is one size on both.",
+		run: runStorage, probe: []string{"resize", "-h"},
+	},
+	{
 		name: "version", group: groupRepair,
 		synopsis: "which briard this is, and which VM it runs your apps in",
 		detail: "Works with the agent down. `briard doctor` prints the same two lines at the top of its\n" +
@@ -691,6 +706,80 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	if o.State != api.OutcomeDone {
 		fmt.Fprintf(stderr, "not changed: %s\n", o.Detail)
 		return 1
+	}
+	fmt.Fprintln(stdout, o.Detail)
+	return 0
+}
+
+// runStorage is `briard storage`: what is done to the disks briard keeps on this machine. One
+// operation, resize, on the data volume.
+//
+// The amount is taken out of the arguments before the flags are read: it carries its sign, and a
+// flag parser reads a leading minus as a flag's name. No flag begins with a digit, so the two
+// cannot be confused, and -yes may stand before the amount or after it.
+func runStorage(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	const usage = "usage: briard storage resize +<n>G -yes     (grow the data volume by n GiB)\n" +
+		"       briard storage resize cancel         (end a grow whose disk is still being reserved)\n"
+	if len(args) == 0 || args[0] != "resize" {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	var operands, flags []string
+	for _, a := range args[1:] {
+		signed := len(a) >= 2 && (a[0] == '+' || a[0] == '-') && a[1] >= '0' && a[1] <= '9'
+		if signed || a == "cancel" {
+			operands = append(operands, a)
+		} else {
+			flags = append(flags, a)
+		}
+	}
+	fs := flag.NewFlagSet("briard storage resize", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	sock := fs.String("sock", sockDefault(), "the agent's admin socket")
+	yes := fs.Bool("yes", false, "confirm: resize the data volume, taking the room from this machine's disk")
+	if err := fs.Parse(flags); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || len(operands) != 1 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if operands[0] == "cancel" {
+		o, err := submit(ctx, *sock, api.Directive{Kind: api.DirectiveStorageResizeCancel})
+		if err != nil {
+			fmt.Fprintf(stderr, "briard: %v\n", err)
+			return 1
+		}
+		if o.State != api.OutcomeDone {
+			fmt.Fprintf(stderr, "not cancelled: %s\n", o.Detail)
+			return 1
+		}
+		fmt.Fprintln(stdout, o.Detail)
+		return 0
+	}
+	payload, err := json.Marshal(api.StorageResize{Amount: operands[0], Confirm: *yes})
+	if err != nil {
+		fmt.Fprintf(stderr, "briard: %v\n", err)
+		return 1
+	}
+	if *yes {
+		fmt.Fprint(stdout, "resizing the data volume (`briard storage resize cancel` ends it while its disk is being reserved)\n")
+	}
+	o, err := submit(ctx, *sock, api.Directive{Kind: api.DirectiveStorageResize, Payload: string(payload)})
+	if err != nil {
+		fmt.Fprintf(stderr, "briard: %v\n", err)
+		return 1
+	}
+	if o.State != api.OutcomeDone {
+		fmt.Fprintf(stderr, "not resized: %s\n", o.Detail)
+		return 1
+	}
+	if !*yes {
+		// The node's own account of what it would do, from the sizes it read: nothing here knows
+		// how large the volume is. Exit 2, as every unconfirmed verb, so a script cannot take the
+		// description for the act.
+		fmt.Fprintf(stderr, "briard storage resize: %s.\nRe-run with -yes to do it.\n", o.Detail)
+		return 2
 	}
 	fmt.Fprintln(stdout, o.Detail)
 	return 0
