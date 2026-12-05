@@ -22,6 +22,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"briard.io/agent/install"
@@ -37,6 +38,104 @@ type localRequest struct {
 	resp chan api.DirectiveOutcome
 }
 
+// askers is what Run and its two doors share about the requests in hand, so that a stop loses no
+// answer. The doors live on the context a stop ends, and an ordinary stop finishes the act in
+// flight first (acts.go, stopAfter), minutes later: over says when the loop has ended and
+// answers nothing more, which is when a door may give up on an answer. And the answer the loop
+// gives as it ends is written by a door's goroutine, so Run waits for the doors to have written
+// what they hold before the process ends. nil is a door with no Run behind it: every method is
+// safe, and such a door gives up a second after its context ends.
+type askers struct {
+	mu      sync.Mutex
+	held    int           // requests a door has read and not answered on the wire
+	ended   bool          // over is closed
+	over    chan struct{} // closed when Run's loop has ended
+	settled chan struct{} // closed once ended and nothing is held
+	settle  sync.Once
+}
+
+func newAskers() *askers {
+	return &askers{over: make(chan struct{}), settled: make(chan struct{})}
+}
+
+// asked and answered bracket one request at a door: read, and its answer written.
+func (a *askers) asked() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.held++
+	a.mu.Unlock()
+}
+
+func (a *askers) answered() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.held--
+	if a.ended && a.held == 0 {
+		a.settle.Do(func() { close(a.settled) })
+	}
+}
+
+// end is Run's way out: the loop answers nothing more, and the doors get bound to write what they
+// hold. Past bound the process ends anyway, and an asker reads a closed connection.
+func (a *askers) end(bound time.Duration) {
+	a.mu.Lock()
+	a.ended = true
+	close(a.over)
+	idle := a.held == 0
+	a.mu.Unlock()
+	if idle {
+		return
+	}
+	select {
+	case <-a.settled:
+	case <-time.After(bound):
+	}
+}
+
+// doorFlush bounds Run's wait for the doors on its way out: a write to a local socket, and the
+// second a door gives the stop's own answer.
+const doorFlush = 2 * time.Second
+
+// outcome is a door's wait for the loop's answer to a request the loop has taken. No deadline
+// while the node runs: an act legitimately takes minutes, and a door that gave up early would
+// report a failure for an act that went on to succeed. Once ctx has ended there are two stops.
+// An ordinary one finishes the act in flight, and the loop answers its asker before it ends, so
+// the door waits for the loop's end and then takes what the loop left. A shutdown aborts the act
+// and the loop ends beside it: the door names the act that was cut, after the second that covers
+// the stop directive itself, which ends this context and is answered a moment after by the loop
+// that cancelled.
+func (a *askers) outcome(ctx context.Context, d api.Directive, resp <-chan api.DirectiveOutcome) api.DirectiveOutcome {
+	select {
+	case o := <-resp:
+		return o
+	case <-ctx.Done():
+	}
+	if a != nil && !shuttingDown(ctx) {
+		select {
+		case o := <-resp:
+			return o
+		case <-a.over:
+		}
+		select {
+		case o := <-resp:
+			return o
+		default:
+			return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "briard stopped before the " + d.Kind + " was answered"}
+		}
+	}
+	select {
+	case o := <-resp:
+		return o
+	case <-time.After(time.Second):
+		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: "briard was shut down while the " + d.Kind + " was running"}
+	}
+}
+
 // serveLocal accepts on the admin socket until ctx is cancelled, handing each submitted directive
 // to the observe loop and returning the loop's outcome to the caller.
 //
@@ -44,7 +143,7 @@ type localRequest struct {
 // and losing the CLI is an inconvenience where refusing to run would be an outage. That matters
 // most on a box where something else already holds the path — the door is worth strictly less
 // than the node.
-func serveLocal(ctx context.Context, sock, owner string, reqs chan<- localRequest, logf func(string, ...any)) {
+func serveLocal(ctx context.Context, sock, owner string, reqs chan<- localRequest, asks *askers, logf func(string, ...any)) {
 	if sock == "" {
 		return // explicitly disabled
 	}
@@ -80,7 +179,7 @@ func serveLocal(ctx context.Context, sock, owner string, reqs chan<- localReques
 			}
 			return
 		}
-		go handleLocal(ctx, conn, reqs, logf)
+		go handleLocal(ctx, conn, reqs, asks, logf)
 	}
 }
 
@@ -91,7 +190,8 @@ func serveLocal(ctx context.Context, sock, owner string, reqs chan<- localReques
 // There is deliberately no read deadline on the wait. A locally-submitted upgrade legitimately
 // runs for minutes (bounded by UpgradeBudget, 15 by default), and a CLI that gave up early would
 // report a failure for an op that went on to succeed — the worst answer an admin tool can give.
-func handleLocal(ctx context.Context, conn net.Conn, reqs chan<- localRequest, logf func(string, ...any)) {
+// A stop is no deadline either (outcome).
+func handleLocal(ctx context.Context, conn net.Conn, reqs chan<- localRequest, asks *askers, logf func(string, ...any)) {
 	defer conn.Close()
 	failed := func(detail string) api.DirectiveOutcome {
 		return api.DirectiveOutcome{State: api.OutcomeFailed, Detail: detail}
@@ -110,6 +210,10 @@ func handleLocal(ctx context.Context, conn net.Conn, reqs chan<- localRequest, l
 	if d.Kind != api.DirectiveStatus && d.Kind != api.DirectiveDrive {
 		logf("admin socket: directive kind=%s submitted locally", d.Kind)
 	}
+	// Counted from here, not from the connection: a client that connected and said nothing is
+	// owed nothing at a stop.
+	asks.asked()
+	defer asks.answered()
 	// Buffered so the observe loop's send never blocks, even if the CLI hung up mid-op.
 	resp := make(chan api.DirectiveOutcome, 1)
 	select {
@@ -118,19 +222,7 @@ func handleLocal(ctx context.Context, conn net.Conn, reqs chan<- localRequest, l
 		writeOutcome(conn, failed("agent is shutting down"))
 		return
 	}
-	select {
-	case o := <-resp:
-		writeOutcome(conn, o)
-	case <-ctx.Done():
-		// The stop directive ends this context and is answered a moment after: the loop that
-		// cancelled is the one that sends its outcome. A second covers that, and nothing else.
-		select {
-		case o := <-resp:
-			writeOutcome(conn, o)
-		case <-time.After(time.Second):
-			writeOutcome(conn, failed("agent shut down before the directive was applied"))
-		}
-	}
+	writeOutcome(conn, asks.outcome(ctx, d, resp))
 }
 
 // writeOutcome is best-effort: the caller may already be gone, and the agent has done (or
