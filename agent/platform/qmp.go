@@ -588,6 +588,18 @@ func (g *Guest) ResizeStateDisk(ctx context.Context, size int64) error {
 	return nil
 }
 
+// ResizeDataDisk tells the running VM its data disk is now size bytes, the file already that
+// large, as ResizeStateDisk does for the state disk.
+func (g *Guest) ResizeDataDisk(ctx context.Context, size int64) error {
+	if g == nil {
+		return fmt.Errorf("platform: no guest to resize a disk on")
+	}
+	if _, err := qmpExecute(ctx, g.QMPSock, "block_resize", map[string]any{"device": DataDriveID, "size": size}); err != nil {
+		return fmt.Errorf("platform: resize the data disk to %d bytes: %w", size, err)
+	}
+	return nil
+}
+
 // memBackendPrefix names the RAM backends AddMemory creates, so its ids never meet QEMU's own
 // (the boot RAM is a backend too, named by the machine).
 const memBackendPrefix = "briard-mem"
