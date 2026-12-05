@@ -49,6 +49,10 @@ const resizeChunk = 128 << 20
 // step failed. Each resume reads the whole stack, so a failing one is not given every cycle.
 const resizeRetry = time.Minute
 
+// resizeProgress is how often a fill says how far it is: nothing where the host reserves at once,
+// a line or two a minute where it writes the zeros.
+const resizeProgress = 30 * time.Second
+
 // errResizeCancelled is the cause a fill ends with when `briard storage resize cancel` ended it.
 var errResizeCancelled = errors.New("cancelled")
 
@@ -389,7 +393,7 @@ func (cfg Config) runResize(ctx context.Context, g volumeGrower, rec resizeRecor
 // restart, or one whose file a launch cut back under it, carries on from what is there.
 func (cfg Config) fillDataDisk(ctx context.Context, rec resizeRecord, logf func(string, ...any)) error {
 	rz := cfg.resize
-	said := rec.From
+	said := time.Now()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -409,9 +413,9 @@ func (cfg Config) fillDataDisk(ctx context.Context, rec resizeRecord, logf func(
 		if err != nil {
 			return fmt.Errorf("%w: %v", errHostDiskFull, err)
 		}
-		if next-said >= 1<<30 || next == rec.To {
+		if time.Since(said) >= resizeProgress {
 			logf("resize: the data volume's disk is %s of %s", gb(next), gb(rec.To))
-			said = next
+			said = time.Now()
 		}
 	}
 }

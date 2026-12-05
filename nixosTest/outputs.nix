@@ -223,6 +223,7 @@ let
   '';
   agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; };
   agentMemoryGrow = import ./agent-memory-grow.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # the host grows a guest that runs short, and takes the memory back
+  agentVolumeGrow = import ./agent-volume-grow.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # the data volume grown online, and resumed across a restart
   # The disk's sibling: an install that needs more than a fresh state disk holds grows it first,
   # and an upgrade that commits drops the image it moved off. The fixture declares sizes no 1 GiB
   # disk fits; v0's image is staged (baked: kept when superseded), v1's ships in the image as a
@@ -546,6 +547,7 @@ in
       agent-bringup = agentBringup;
       agent-memory-grow = agentMemoryGrow; # a guest short of memory is grown a DIMM by its host, and gives it back once it has room
       agent-disk-grow = agentDiskGrow; # an install the state disk cannot hold grows it first, or is refused when the host cannot pay
+      agent-volume-grow = agentVolumeGrow; # `briard storage resize` grows the data volume through every real layer, under the running guest
       agent-readopt = agentReadopt; # an agent restart re-adopts the running guest
       agent-install-undo = agentInstallUndo; # an install killed inside its gate is undone at the next start
       agent-app-memory = agentAppMemory; # with the machine out of memory the app furthest over its peak is restarted, and one within it is not
