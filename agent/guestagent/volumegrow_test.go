@@ -254,7 +254,7 @@ func (v *volumeFake) volumeDo(name string, args []string) ([]byte, error) {
 		return nil, nil
 	case name == "btrfs" && len(args) > 1 && args[1] == "usage":
 		free := v.fsSize - v.fsUsed
-		return []byte(fmt.Sprintf("Overall:\n    Device size:\t\t%d\n    Used:\t\t\t%d\n    Free (estimated):\t\t%d\t(min: %d)\n", v.fsSize, v.fsUsed, free+free/8, free)), nil
+		return []byte(fmt.Sprintf("Overall:\n    Device size:\t\t%d\n    Device allocated:\t\t%d\n    Used:\t\t\t%d\n    Free (estimated):\t\t%d\t(min: %d)\n    Data ratio:\t\t\t1.00\n    Metadata ratio:\t\t2.00\n", v.fsSize, v.fsUsed, v.fsUsed, free, free/2)), nil
 	}
 	return v.storageRun(name, args)
 }
