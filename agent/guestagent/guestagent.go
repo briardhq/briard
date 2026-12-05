@@ -345,6 +345,9 @@ const (
 	// to (a thick file extended, then QEMU's block_resize): it waits for the kernel to see the new
 	// size, then resize2fs, online. The host decided and paid; the guest only fills the space.
 	verbStorageGrow = "storage.grow"
+	// volume.grow takes the data volume out to the size the host just grew its disk to: every
+	// layer above the disk, then the filesystem where this node mounts it, online (volumegrow.go).
+	verbVolumeGrow = "volume.grow"
 	// memory.online names the zone the kernel onlines the next added memory in: movable, where
 	// it keeps nothing of its own, so the DIMM can be given back, or its own. The host decides,
 	// DIMM by DIMM, and says so before it plugs each one; the guest only sets the switch.
@@ -558,7 +561,7 @@ var guestCapabilities = []string{
 	verbFilesTick, verbFilesTickResult,
 	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupResult, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
 	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBCheckResult, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
-	verbAppPulling, verbStorageFree, verbStorageGrow, verbMemoryOnline, verbMemoryRead, verbMemorySwap, verbDeadmanEpisode,
+	verbAppPulling, verbStorageFree, verbStorageGrow, verbVolumeGrow, verbMemoryOnline, verbMemoryRead, verbMemorySwap, verbDeadmanEpisode,
 	verbOSSystem, verbOSState, guestfirmware.VerbOSPowerOff,
 	verbReactorPause, verbReactorResume, verbReactorEvict,
 	verbCertWrite, verbCertRead,
@@ -1642,6 +1645,12 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 				return nil, err
 			}
 			return nil, growStateDisk(ctx, x, req.Size)
+		case verbVolumeGrow:
+			var req volumeGrowRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			return growVolume(ctx, x, req.Size)
 		case verbMemoryOnline:
 			var req memoryOnlineRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
