@@ -21,11 +21,23 @@
 # started again; a file at its new size under a guest that kept running must be carried on from,
 # with nothing cut.
 #
-# Last, a grow past the size where the metadata LV's share steps up (24 GiB of volume), which
+# Then a grow past the size where the metadata LV's share steps up (24 GiB of volume), which
 # extends that LV as well as moving it.
+#
+# Last the shrink, `briard storage resize -<n>G`, back down across that step, with 6 GiB stored
+# where the volume's new end cuts through it, so the filesystem has something to move. What only
+# the real stack can say of it:
+#   - a cancel while the filesystem moves ends the move in the guest (the kernel had begun to
+#     relocate, asserted, or the row proved nothing) and leaves every layer as it was;
+#   - an agent killed while the filesystem moves leaves a guest that finishes the move alone,
+#     and the next agent carries the shrink on from its record: every layer cut, laid out as a
+#     fresh volume of the new size, the metadata LV reduced to its smaller share, the file cut
+#     and its room back on the host;
+#   - the cut volume is one the guest can be launched over again: a layer cut a block too far
+#     can go unnoticed under a running kernel and fail at the next activation.
 { pkgs, guestDisk, agent, netWrap, dressBase }:
 pkgs.testers.runNixOSTest {
-  name = "agent-volume-grow";
+  name = "agent-volume-resize";
   skipTypeCheck = true;
 
   nodes.host =
@@ -106,6 +118,35 @@ pkgs.testers.runNixOSTest {
     # The guest's root shell has neither tool on its PATH; the units that use them name them.
     btrfs = "$(ls /nix/store/*-btrfs-progs-*/bin/btrfs | head -1)"
     cryptsetup = "$(ls /nix/store/*-cryptsetup-*/bin/cryptsetup | head -1)"
+
+    def guest_job(script, timeout=1500):
+        """A long command in the guest, run in its background; its output, once it has ended,
+        with every run of blanks and newlines an underscore."""
+        guest(f"rm -f /run/job.out /run/job.done; (sh -c \"{script}\" > /run/job.out 2>&1; touch /run/job.done) &", wait=1)
+        for _ in range(timeout // 5):
+            out = guest("test -e /run/job.done && echo JOB=$(tr -s \" \\n\" \"__\" < /run/job.out) END", wait=2)
+            done = re.findall(r"JOB=(\S*) END", out)
+            if done:
+                return done[-1]
+        raise Exception(f"the guest did not finish in {timeout}s: {script}")
+
+    def relocations():
+        """How many block groups the guest's kernel has begun to relocate since it booted."""
+        out = guest("echo RELOC=$(dmesg | grep -c \"relocating block group\") END", wait=3)
+        m = re.findall(r"RELOC=(\d+) END", out)
+        assert m, f"no relocation count from the guest:\n{out}"
+        return int(m[-1])
+
+    def host_free():
+        f, s = host.succeed("stat -f -c '%f %S' /tmp").split()
+        return int(f) * int(s)
+
+    def resize_in_background(amount):
+        """The command, in a unit of its own: its output and exit code land in /tmp/resize.out."""
+        host.succeed(
+            "rm -f /tmp/resize.out; systemd-run --unit=resize-cmd --collect --setenv=PATH=/run/current-system/sw/bin "
+            f"sh -c 'briard-agent storage resize {amount} -yes > /tmp/resize.out 2>&1; echo RC=$? >> /tmp/resize.out'"
+        )
 
     def meta_extents(total):
         """The metadata LV's extents on a volume of `total` extents: DRBD's bitmap for four peers,
@@ -247,11 +288,112 @@ pkgs.testers.runNixOSTest {
     meta = assert_laid_out_as_fresh(26 * gib, "grown to 26 GiB")
     assert meta == 3, f"the metadata LV is {meta} extents at 26 GiB: this grow no longer crosses the step it is here for"
 
-    # === The data is the data: the probe reads back the same, and a scrub finds nothing. ===
-    out = guest(f"echo SUM=$(sha256sum /var/lib/briard/grow-probe | cut -c1-64); {btrfs} scrub start -B /var/lib/briard > /dev/null 2>&1; echo SCRUB=$? ERRS=$({btrfs} device stats /var/lib/briard | grep -vc \" 0$\")", wait=30)
+    # === The shrink. First something for it to move: 6 GiB written past 16 GiB of reserved ===
+    # === room, which is then given back, so the data lies from 16 GiB up and a volume cut   ===
+    # === to 18 GiB has most of it past its new end.                                         ===
+    out = guest_job(
+        "fallocate -l 16G /var/lib/briard/filler && head -c 6442450944 /dev/urandom > /var/lib/briard/shrink-probe && "
+        "sync -f /var/lib/briard && rm /var/lib/briard/filler && sync -f /var/lib/briard && sha256sum /var/lib/briard/shrink-probe"
+    )
+    m = re.search(r"([0-9a-f]{64})_+/var/lib/briard/shrink-probe", out)
+    assert m, f"the shrink's probe file was not written:\n{out}"
+    shrink_probe = m.group(1)
+
+    # The controls: each leaves the disk as it was.
+    rc, out = host.execute("briard-agent storage resize -8G 2>&1")
+    print(f"unconfirmed shrink: rc={rc}\n{out}")
+    assert rc == 2 and "would shrink the data volume" in out and "Nothing was changed" in out, f"an unconfirmed shrink (rc={rc}):\n{out}"
+    # Twice what goes must be free: 12 GiB off a volume with some 20 GiB free is refused.
+    rc, out = host.execute("briard-agent storage resize -12G -yes 2>&1")
+    print(f"a shrink without twice the room: rc={rc}\n{out}")
+    assert rc == 1 and "not enough free space in the data volume" in out, f"a shrink of more than half the free space (rc={rc}):\n{out}"
+    assert size() == 26 * gib, f"a refused shrink left the disk at {size()}"
+    host.fail(f"test -e {record}")
+
+    # === A cancel while the filesystem moves: the move is ended, every layer is as it was. ===
+    before = relocations()
+    since = now()
+    resize_in_background("-8G")
+    host.wait_until_succeeds(f"test -e {record}", timeout=60)
+    host.succeed("sleep 2")
+    rc, out = host.execute("briard-agent storage resize cancel 2>&1")
+    print(f"cancel: rc={rc}\n{out}")
+    assert rc == 0 and "cancelled" in out, f"the cancel of a shrink that was moving (rc={rc}):\n{out}\n{journal(since)}"
+    host.wait_until_succeeds("grep -q RC= /tmp/resize.out", timeout=120)
+    out = host.succeed("cat /tmp/resize.out")
+    print(f"the cancelled shrink: {out}\n{journal(since)}")
+    assert "RC=1" in out and "not shrunk (cancelled)" in out and "as it was" in out, f"the cancelled shrink's own answer:\n{out}"
+    moved = relocations() - before
+    assert moved > 0, "the cancel landed before the filesystem had begun to move anything: this row ended no move"
+    assert size() == 26 * gib and allocated() >= 26 * gib, f"a cancelled shrink left the disk at {size()} bytes, {allocated()} allocated"
+    host.fail(f"test -e {record}")
+    out = guest("echo OP=$(cat /sys/fs/btrfs/*/exclusive_operation | tr -s \" \\n\" \"__\") END", wait=3)
+    assert re.findall(r"OP=(\S*) END", out) and "resize" not in re.findall(r"OP=(\S*) END", out)[-1], f"the filesystem is still being resized after the cancel:\n{out}"
+    assert assert_laid_out_as_fresh(26 * gib, "after a cancelled shrink") == 3
+
+    # === The agent killed while the filesystem moves, the guest running on: the guest ends ===
+    # === the move by itself, and the next agent carries the shrink on from its record.     ===
+    before = relocations()
+    free_before = host_free()
+    resize_in_background("-8G")
+    host.wait_until_succeeds(f"test -e {record}", timeout=60)
+    host.succeed("sleep 1; systemctl kill -s KILL briard-agent.service")
+    host.wait_until_fails("systemctl is-active briard-agent.service", timeout=60)
+    host.succeed("systemctl reset-failed briard-agent.service 2>/dev/null || true")
+    host.wait_until_succeeds("grep -q RC= /tmp/resize.out", timeout=60)
+    print("the command whose agent was killed: " + host.succeed("cat /tmp/resize.out"))
+    print("the record the killed agent left: " + host.succeed(f"cat {record}"))
+    assert json.loads(host.succeed(f"cat {record}"))["kind"] == "shrink", "the agent was killed after its shrink had ended: this row resumed nothing"
+    assert size() == 26 * gib, f"the disk was cut to {size()} before the agent was killed: this row resumed nothing"
+    host.succeed("systemctl is-active briard-guest.service")
+    since = now()
+    start_agent()
+    host.wait_until_succeeds(f"journalctl -u briard-agent --since='{since}' | grep -q 're-adopting running guest'", timeout=120)
+    try:
+        host.wait_until_succeeds(f"journalctl -u briard-agent -o cat --since='{since}' | grep -q 'the data volume shrank from'", timeout=900)
+    except Exception:
+        print(journal(since))
+        raise
+    log = journal(since)
+    print("\n".join(l for l in log.splitlines() if "resize:" in l))
+    assert "resuming the shrink of the data volume" in log, f"the shrink was not resumed from its record:\n{log}"
+    assert "cut back" not in log, f"the launch's question cut the disk of a shrink:\n{log}"
+    host.fail(f"test -e {record}")
+    assert relocations() > before, "the filesystem moved nothing in this shrink: the probe file did not lie past the new end"
+    assert size() == 18 * gib, f"the data disk is {size()} bytes after the shrink, want {18 * gib}"
+    assert allocated() <= 18 * gib + (1 << 20), f"the cut file still has {allocated()} bytes allocated"
+    got_back = host_free() - free_before
+    assert got_back >= 7 * gib, f"the host has {got_back} bytes more free after an 8 GiB shrink: the room did not come back"
+    meta = assert_laid_out_as_fresh(18 * gib, "shrunk to 18 GiB by a resumed shrink")
+    assert meta == 2, f"the metadata LV is {meta} extents at 18 GiB: this shrink no longer crosses the step it is here for"
+
+    # === The command's own answer, for a shrink nothing interrupts. ===
+    since = now()
+    rc, out = host.execute("briard-agent storage resize -1G -yes 2>&1")
+    print(f"shrink: rc={rc}\n{out}\n{journal(since)}")
+    assert rc == 0 and "the data volume shrank from" in out, f"the shrink failed (rc={rc}):\n{out}"
+    assert size() == 17 * gib, f"the data disk is {size()} bytes, want {17 * gib}"
+    host.fail(f"test -e {record}")
+    assert_laid_out_as_fresh(17 * gib, "shrunk to 17 GiB")
+
+    # === The cut volume is launched over again: every layer activates on the smaller disk. ===
+    host.succeed("systemctl stop briard-agent.service")
+    host.succeed("systemctl stop briard-guest.service")
+    since = now()
+    start_agent()
+    wait_serving(since)
+    assert size() == 17 * gib, f"the launch changed the data disk to {size()} bytes"
+    assert_laid_out_as_fresh(17 * gib, "launched again over the shrunk volume")
+
+    # === The data is the data: both probes read back the same, and a scrub finds nothing. ===
+    out = guest_job(
+        "sha256sum /var/lib/briard/grow-probe /var/lib/briard/shrink-probe; "
+        f"{btrfs} scrub start -B /var/lib/briard > /dev/null 2>&1; echo SCRUB=\\$?; "
+        f"echo ERRS=\\$({btrfs} device stats /var/lib/briard | grep -vc \\\" 0\\$\\\")"
+    )
     print(out)
-    m = re.search(r"SUM=([0-9a-f]{64})", out)
-    assert m and m.group(1) == probe, f"the probe file changed across the grows (was {probe}):\n{out}"
-    assert re.search(r"SCRUB=0 ERRS=0\b", out), f"the scrub or the device's error counters:\n{out}"
+    assert f"{probe}_/var/lib/briard/grow-probe" in out, f"the probe file changed across the resizes (was {probe}):\n{out}"
+    assert f"{shrink_probe}_/var/lib/briard/shrink-probe" in out, f"the shrink's probe file changed (was {shrink_probe}):\n{out}"
+    assert "SCRUB=0_ERRS=0_" in out, f"the scrub or the device's error counters:\n{out}"
   '';
 }
