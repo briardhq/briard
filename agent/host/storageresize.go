@@ -741,19 +741,9 @@ func (cfg Config) applyStorageShrink(ctx context.Context, d api.Directive, s api
 	if rec.To < shrinkFloor {
 		return failed("the data volume is %s, and it is not shrunk under %s", gb(from), gb(shrinkFloor))
 	}
-	plan, err := g.VolumeShrink(ctx, rec.To, guestagent.VolumeShrinkPlan)
+	plan, err := shrinkPlan(ctx, g, rec)
 	if err != nil {
-		return failed("the VM could not say what its volume holds: %v", err)
-	}
-	if plan.Disk != from {
-		return failed("the VM sees a data disk of %d bytes and its file is %d: not shrinking a volume whose size cannot be told", plan.Disk, from)
-	}
-	// Twice what goes must be free, so as much again is still free once it has gone: a volume is
-	// not shrunk into being full. The filesystem refuses by itself what does not fit at all.
-	goes := plan.Filesystem - plan.Target
-	if plan.Free < 2*goes {
-		return failed("not enough free space in the data volume: shrinking it from %s to %s takes %s of it, which needs %s free, and it has %s free",
-			gb(rec.From), gb(rec.To), gb(goes), gb(2*goes), gb(plan.Free))
+		return failed("%v", err)
 	}
 	if !s.Confirm {
 		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone,
@@ -772,6 +762,26 @@ func (cfg Config) applyStorageShrink(ctx context.Context, d api.Directive, s api
 	}
 	logf("resize: %s", detail)
 	return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone, Detail: detail}
+}
+
+// shrinkPlan asks the guest what a shrink would leave, and refuses one whose volume cannot be
+// told or would be left too full, whoever asked for it.
+func shrinkPlan(ctx context.Context, g volumeShrinker, rec resizeRecord) (guestagent.VolumeShrunk, error) {
+	plan, err := g.VolumeShrink(ctx, rec.To, guestagent.VolumeShrinkPlan)
+	if err != nil {
+		return plan, fmt.Errorf("the VM could not say what its volume holds: %v", err)
+	}
+	if plan.Disk != rec.From {
+		return plan, fmt.Errorf("the VM sees a data disk of %d bytes and its file is %d: not shrinking a volume whose size cannot be told", plan.Disk, rec.From)
+	}
+	// Twice what goes must be free, so as much again is still free once it has gone: a volume is
+	// not shrunk into being full. The filesystem refuses by itself what does not fit at all.
+	goes := plan.Filesystem - plan.Target
+	if plan.Free < 2*goes {
+		return plan, fmt.Errorf("not enough free space in the data volume: shrinking it from %s to %s takes %s of it, which needs %s free, and it has %s free",
+			gb(rec.From), gb(rec.To), gb(goes), gb(2*goes), gb(plan.Free))
+	}
+	return plan, nil
 }
 
 // runShrink carries a recorded shrink to its end from wherever it stands. An error that leaves

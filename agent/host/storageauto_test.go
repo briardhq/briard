@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,7 @@ type autoRig struct {
 	*resizeRig
 	g   autoGuest
 	u   *filesTickScheduler
+	b   *backupScheduler
 	a   *autoResizer
 	now time.Time
 }
@@ -52,6 +54,7 @@ func newAutoRig(t *testing.T) *autoRig {
 		resizeRig: rig,
 		g:         autoGuest{rig.guest, &fakeFree{}},
 		u:         &filesTickScheduler{room: &guestagent.FilesTickReport{Room: 3 * testGiB, Free: 5 * testGiB}, roomAt: now},
+		b:         &backupScheduler{loc: time.UTC},
 		a:         &autoResizer{},
 		now:       now,
 	}
@@ -60,7 +63,7 @@ func newAutoRig(t *testing.T) *autoRig {
 // look gives the loop's look a filesystem with this much room for a writer.
 func (rig *autoRig) look(room int64) {
 	rig.g.free = room + 2*testGiB
-	rig.cfg.autoResize(context.Background(), rig.g, rig.u, rig.a, true, rig.now, rig.logf)
+	rig.cfg.autoResize(context.Background(), rig.g, rig.u, rig.b, rig.a, true, rig.now, rig.logf)
 }
 
 func (rig *autoRig) said(part string) bool {
@@ -142,7 +145,7 @@ func TestTheVolumeIsLeftAloneWhenItCannotBeToldOrIsNotThisNodesToResize(t *testi
 		rig := newAutoRig(t)
 		tc.arrange(rig)
 		rig.g.free = 2 * testGiB // no room at all
-		rig.cfg.autoResize(context.Background(), rig.g, rig.u, rig.a, tc.serving, rig.now, rig.logf)
+		rig.cfg.autoResize(context.Background(), rig.g, rig.u, rig.b, rig.a, tc.serving, rig.now, rig.logf)
 		if len(rig.extends) != 0 || len(rig.shown) != 0 || len(rig.guest.calls) != 0 {
 			t.Errorf("%s: the fill ran %v, the guest was shown %v and asked %v", tc.name, rig.extends, rig.shown, rig.guest.calls)
 		}
@@ -321,5 +324,162 @@ func TestATickThatRanThroughAGrowIsNoReading(t *testing.T) {
 	tick()
 	if rig.u.room == nil || rig.u.room.Room != 7*testGiB {
 		t.Errorf("the owed tick's report was not taken: %+v", rig.u.room)
+	}
+}
+
+// night makes the rig a volume of this many GiB at ten past two, tonight's backup behind it.
+func (rig *autoRig) night(t *testing.T, diskGiB int64) {
+	t.Helper()
+	if err := os.Truncate(rig.disk, diskGiB*testGiB); err != nil {
+		t.Fatal(err)
+	}
+	rig.cfg.DataSize = "4G"
+	rig.now = time.Date(2026, 12, 7, 2, 10, 0, 0, time.UTC)
+	rig.u.roomAt = rig.now
+	rig.b.done = "2026-12-07"
+}
+
+// ★ At night a volume with room to spare gives a quarter of it back, in whole GiB: what is past
+// the room a grow leaves, once that is more than 4 GiB. Both lines rise with a large tier's.
+func TestTheVolumeShrinksAtNightByAQuarterOfItsSpareRoom(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		target  int64
+		room    int64
+		shrinks int64
+	}{
+		{"where a grow leaves it", 0, 4 * testGiB, 0},
+		{"4 GiB past it", 0, 8 * testGiB, 0},
+		{"just past that", 0, 8*testGiB + 1, 1 * testGiB},
+		{"8 GiB past it", 0, 12 * testGiB, 2 * testGiB},
+		{"9 GiB past it", 0, 13 * testGiB, 3 * testGiB},
+		{"35 GiB past it", 0, 39 * testGiB, 9 * testGiB},
+		{"a large tier, 4 GiB past its own", 5 * testGiB, 12 * testGiB, 0},
+		{"a large tier, 12 GiB past its own", 5 * testGiB, 20 * testGiB, 3 * testGiB},
+	} {
+		rig := newAutoRig(t)
+		rig.night(t, 60)
+		rig.u.room.Target = tc.target
+		rig.look(tc.room)
+		if got := 60*testGiB - rig.size(t); got != tc.shrinks {
+			t.Errorf("%s: the volume shrank by %d bytes, want %d GiB", tc.name, got, tc.shrinks/testGiB)
+		}
+		if rig.recorded() {
+			t.Errorf("%s: a record outlived the look", tc.name)
+		}
+	}
+}
+
+// The shrink is the night's: in the backup's hour, once tonight's backup is behind the node, in
+// the household's own zone, and once.
+func TestTheVolumeShrinksOnlyInTheBackupsHourAndAfterIt(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 7, h, m, 0, 0, time.UTC) }
+	for _, tc := range []struct {
+		name    string
+		arrange func(rig *autoRig)
+		shrinks bool
+	}{
+		{"ten past two, the backup over", func(*autoRig) {}, true},
+		{"a minute before two", func(rig *autoRig) { rig.now = at(1, 59) }, false},
+		{"three o'clock", func(rig *autoRig) { rig.now = at(3, 0) }, false},
+		{"noon", func(rig *autoRig) { rig.now = at(12, 0) }, false},
+		{"tonight's backup not begun", func(rig *autoRig) { rig.b.done = "2026-12-06" }, false},
+		{"tonight's backup running", func(rig *autoRig) { rig.b.waiting = rig.now.Add(-time.Minute) }, false},
+		{"another zone's two o'clock", func(rig *autoRig) {
+			rig.b.loc = time.FixedZone("east", 2*3600)
+			rig.now = at(0, 10)
+		}, true},
+		{"this zone's two o'clock, another's clock", func(rig *autoRig) { rig.b.loc = time.FixedZone("east", 2*3600) }, false},
+		{"no backup scheduler", func(rig *autoRig) { rig.b = nil }, false},
+		{"a guest that cannot shrink", func(rig *autoRig) { rig.guest.noShrink = true }, false},
+	} {
+		rig := newAutoRig(t)
+		rig.night(t, 60)
+		tc.arrange(rig)
+		rig.u.roomAt = rig.now
+		rig.look(12 * testGiB)
+		if got := rig.size(t) != 60*testGiB; got != tc.shrinks {
+			t.Errorf("%s: shrank %t, want %t", tc.name, got, tc.shrinks)
+		}
+	}
+
+	// Once a night: the looks that follow leave it, and the next night takes its own part.
+	rig := newAutoRig(t)
+	rig.night(t, 60)
+	rig.look(12 * testGiB)
+	rig.now = rig.now.Add(10 * time.Minute)
+	rig.u.roomAt = rig.now
+	rig.look(12 * testGiB)
+	if rig.size(t) != 58*testGiB {
+		t.Fatalf("the disk is %d bytes after two looks in one night, want 58 GiB", rig.size(t))
+	}
+	rig.now, rig.b.done = rig.now.Add(24*time.Hour), "2026-12-08"
+	rig.u.roomAt = rig.now
+	rig.look(12 * testGiB)
+	if rig.size(t) != 56*testGiB {
+		t.Errorf("the disk is %d bytes the night after, want 56 GiB", rig.size(t))
+	}
+}
+
+// The shrink never takes a volume under the size one is made at, and makes no step smaller than
+// a GiB to get there.
+func TestTheVolumesOwnShrinkStopsAtTheSizeAVolumeIsMadeAt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		disk     int64 // bytes
+		dataSize string
+		want     int64
+		said     string
+	}{
+		{"a step that would pass it", 5 * testGiB, "4G", 4 * testGiB, ""},
+		{"under a GiB above it", 4*testGiB + testGiB/2, "4G", 4*testGiB + testGiB/2, ""},
+		{"at it", 4 * testGiB, "4G", 4 * testGiB, ""},
+		{"made larger", 20 * testGiB, "16G", 16 * testGiB, ""},
+		{"a size that cannot be read", 20 * testGiB, "plenty", 20 * testGiB, "cannot be told"},
+	} {
+		rig := newAutoRig(t)
+		rig.night(t, 4)
+		if err := os.Truncate(rig.disk, tc.disk); err != nil {
+			t.Fatal(err)
+		}
+		rig.cfg.DataSize = tc.dataSize
+		rig.look(24 * testGiB) // 20 GiB past where a grow leaves it: a step of 5
+		if got := rig.size(t); got != tc.want {
+			t.Errorf("%s: the disk is %d bytes, want %d", tc.name, got, tc.want)
+		}
+		if tc.said != "" && !rig.said(tc.said) {
+			t.Errorf("%s: said %v", tc.name, rig.logs)
+		}
+	}
+}
+
+// The command's own safeguard holds for the node's shrink: one the guest's read refuses is not
+// made, nothing is recorded, and the night is not tried again.
+func TestTheVolumesOwnShrinkKeepsTheCommandsSafeguard(t *testing.T) {
+	rig := newAutoRig(t)
+	rig.night(t, 60)
+	rig.guest.used = 59 * testGiB // the guest's own read: nearly full, whatever the look made of it
+	rig.look(12 * testGiB)
+	if rig.size(t) != 60*testGiB || rig.recorded() || !rig.said("is not made") {
+		t.Fatalf("disk %d, recorded %t, said %v", rig.size(t), rig.recorded(), rig.logs)
+	}
+	steps := len(rig.guest.asked())
+	rig.guest.used = 0
+	rig.now = rig.now.Add(5 * time.Minute)
+	rig.u.roomAt = rig.now
+	rig.look(12 * testGiB)
+	if rig.size(t) != 60*testGiB || len(rig.guest.asked()) != steps {
+		t.Errorf("the refused night was tried again: disk %d, guest asked %v", rig.size(t), rig.guest.asked())
+	}
+}
+
+// A grow is never waited on for the night, and a night's shrink is never made of a volume short
+// of room: at ten past two a volume under its line grows.
+func TestAVolumeShortOfRoomGrowsAtNightToo(t *testing.T) {
+	rig := newAutoRig(t)
+	rig.night(t, 60)
+	rig.look(testGiB + testGiB/2)
+	if rig.size(t) != 62*testGiB {
+		t.Errorf("the disk is %d bytes, want 62 GiB", rig.size(t))
 	}
 }
