@@ -97,6 +97,23 @@ type FilesTickReport struct {
 	// five days old, or there was none left to shed.
 	Short  bool     `json:"short,omitempty"`
 	Errors []string `json:"errors,omitempty"`
+	// Room is what a writer can still write before it is refused: the files tier's free space, or
+	// the volume's own less the slack where no app has a files area. Free is the filesystem's free
+	// bytes as volume.free reads them, read with Room, so their difference is what turns a later
+	// volume.free into room. Free is 0 when it could not be read, and Room then says nothing.
+	Room int64 `json:"room,omitempty"`
+	Free int64 `json:"free,omitempty"`
+}
+
+// freeNow is the volume's free bytes for a report, 0 when they cannot be read: that does not fail
+// a tick, whose caps need no such reading.
+func freeNow() int64 {
+	free, err := dataFree(dataMountRoot)
+	if err != nil {
+		log.Printf("files tick: the volume's free space was not read: %v", err)
+		return 0
+	}
+	return free
 }
 
 // FilesTickState answers whether a tick is running, with a finished one's report, once.
@@ -225,16 +242,19 @@ func filesTick(ctx context.Context, x Executor, now time.Time) FilesTickReport {
 		return rep
 	}
 	filesAgg, dataAgg := tierQgroup(tierFiles), tierQgroup(tierData)
-	if _, ok := tree[filesAgg]; !ok {
-		return rep
-	}
 	// The slack once a tick: what btrfs keeps for itself does not move while the valve deletes.
 	slack := fsSlack(use, tree.charged())
+	if _, ok := tree[filesAgg]; !ok {
+		// No cap to set, and still a volume that fills: its room is said for whoever watches it.
+		rep.Room, rep.Free = use.size-slack-tree.charged(), freeNow()
+		return rep
+	}
 	measure := func() {
 		rep.Volume, rep.Slack, rep.FilesUsed = use.size, slack, tree[filesAgg].referenced
 		rep.DataUsed = tree.charged() - rep.FilesUsed
 		rep.FilesCap, rep.Target = filesAllocation(use.size, slack, rep.DataUsed)
 		rep.FilesFree = rep.FilesCap - rep.FilesUsed
+		rep.Room, rep.Free = rep.FilesFree, freeNow()
 	}
 	measure()
 

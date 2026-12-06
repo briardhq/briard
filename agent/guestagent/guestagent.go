@@ -564,7 +564,7 @@ var guestCapabilities = []string{
 	verbFilesTick, verbFilesTickResult,
 	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupResult, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
 	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBCheckResult, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
-	verbAppPulling, verbStorageFree, verbStorageGrow, verbVolumeGrow, verbVolumeShrink, verbMemoryOnline, verbMemoryRead, verbMemorySwap, verbDeadmanEpisode,
+	verbAppPulling, verbStorageFree, verbStorageGrow, verbVolumeGrow, verbVolumeShrink, verbVolumeFree, verbMemoryOnline, verbMemoryRead, verbMemorySwap, verbDeadmanEpisode,
 	verbOSSystem, verbOSState, guestfirmware.VerbOSPowerOff,
 	verbReactorPause, verbReactorResume, verbReactorEvict,
 	verbCertWrite, verbCertRead,
@@ -593,7 +593,7 @@ var besideActs = map[string]bool{
 	guestfirmware.VerbHello: true, verbStatus: true, verbAppActive: true,
 	verbAppHealth: true, verbAppHealthOf: true, verbAppInstalled: true,
 	verbAppList: true, verbDataMembers: true, verbNetVIP: true, verbNetMDNSPublished: true,
-	verbNetMDNSOther: true, verbResources: true, verbStorageFree: true, verbCertRead: true,
+	verbNetMDNSOther: true, verbResources: true, verbStorageFree: true, verbVolumeFree: true, verbCertRead: true,
 	verbReactorActive: true, verbOSSystem: true, verbOSState: true, verbDeadmanEpisode: true,
 	verbHassReadiness: true, verbMosquittoProbe: true, verbHassDBCheck: true,
 	verbHassDBCheckResult: true, verbAppPending: true, verbDataBackup: true,
@@ -1660,6 +1660,12 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 				return nil, err
 			}
 			return shrinkVolume(ctx, x, req)
+		case verbVolumeFree:
+			free, err := dataFree(dataMountRoot)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", verbVolumeFree, err)
+			}
+			return volumeFreeReply{Free: free}, nil
 		case verbMemoryOnline:
 			var req memoryOnlineRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
