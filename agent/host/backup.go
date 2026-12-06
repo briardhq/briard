@@ -63,6 +63,12 @@ func newBackupScheduler() *backupScheduler {
 	return &backupScheduler{loc: householdLocation(), offsite: offsiteCheck{provider: syncProvider, inSync: inSync}}
 }
 
+// over reports whether the backup of the local date day is behind this node: it ran and its
+// report is in, it could not start, or it is turned off. False until the night's window opens.
+func (b *backupScheduler) over(day string) bool {
+	return b.done == day && b.waiting.IsZero()
+}
+
 // backup collects a run that is going, or starts tonight's if it is due: this node serves, and the
 // local time is inside tonight's window. A night whose run could not start, or was lost, is
 // recorded as a failed one, so the alert counts what the household would count; a night the

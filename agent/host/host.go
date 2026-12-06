@@ -1613,7 +1613,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		cfg.tickFiles(ctx, r, ut, cl.Serving(), time.Now(), n, logf)
 		// The data volume's own resizing, every cycle on a lone node: one short read, against the
 		// tick's last measure of the volume's room (storageauto.go).
-		cfg.autoResize(ctx, r, ut, ar, cl.Serving(), time.Now(), logf)
+		cfg.autoResize(ctx, r, ut, bs, ar, cl.Serving(), time.Now(), logf)
 		cfg.beat.Beat()
 		st.Overlay = cfg.overlayStatus(ctx) // remote-reach signal (nil when no overlay)
 		st.Tenant = tenant                  // tag the report with the assigned tenant
