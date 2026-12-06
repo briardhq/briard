@@ -7,7 +7,7 @@
 #     (the rig's volume is LUKS, asserted, or the path is not covered);
 #   - the grown volume is laid out as one installed at that size: the data LV one segment from
 #     extent 0, the metadata LV one segment at the very end, its size the one a fresh volume of
-#     that size gets (computed here independently, and checked against the fresh 1 GiB volume
+#     that size gets (computed here independently, and checked against the fresh 4 GiB volume
 #     first, so the arithmetic is tested before it is trusted);
 #   - the filesystem fills the data LV, a file written before the first grow reads back the same
 #     after the last, and a scrub finds nothing.
@@ -35,6 +35,20 @@
 #     and its room back on the host;
 #   - the cut volume is one the guest can be launched over again: a layer cut a block too far
 #     can go unnoticed under a running kernel and fail at the next activation.
+#
+# Then the resizes the node makes by itself, on the loop the agent really runs. What only that
+# can say:
+#   - the room the loop reads between two measures, off the filesystem's own free count, is the
+#     room the volume has: a volume filled a quarter GiB at a time grows as its room passes
+#     under 2 GiB and not before, by 2 GiB, and once -- a reading that was off would grow it at
+#     the first fill, or again and again;
+#   - the night's shrink waits for the night and for the real backup scheduler's word that
+#     tonight's backup is behind the node, then gives back a quarter of the spare room, once;
+#   - both are in the alert record the household reads.
+# The rig's clock is set to noon before the agent starts and to five past two for the night: a
+# run that happened to cross two in the morning would otherwise shrink the volume under the rows
+# above. The volume is the 4 GiB an install makes: a smaller one is short of room from its first
+# minute, and is grown before any row has looked at it.
 { pkgs, guestDisk, agent, netWrap, dressBase }:
 pkgs.testers.runNixOSTest {
   name = "agent-volume-resize";
@@ -45,7 +59,7 @@ pkgs.testers.runNixOSTest {
     {
       virtualisation.memorySize = 4096;
       virtualisation.cores = 4;
-      virtualisation.diskSize = 40960; # the data disk is thick and ends at 26 GiB; reserved, never written
+      virtualisation.diskSize = 44032; # the data disk is thick and reaches 29 GiB; reserved, never written
       virtualisation.vlans = [ ];
       virtualisation.qemu.options = [ "-cpu" "host" ];
       environment.systemPackages = [ pkgs.qemu agent pkgs.iproute2 pkgs.curl ];
@@ -71,14 +85,17 @@ pkgs.testers.runNixOSTest {
     host.succeed("ln -s ${guestDisk}/nixos.qcow2 /tmp/guest.qcow2")
     host.succeed("mkdir -p /opt/briard/agent && cp -r ${dressBase}/. /opt/briard/agent/ && chmod -R u+w /opt/briard/agent")
 
+    # Noon, a day on: nothing below runs into the night until it sets the clock there itself.
+    host.succeed("date -s 'tomorrow 12:00'")
+
     def start_agent():
-        # The agent makes the data disk itself, thick, at DATA_SIZE: 1 GiB, so every grow is cheap.
+        # The agent makes the data disk itself, thick, at DATA_SIZE.
         host.succeed(
             "systemd-run --unit=briard-agent --collect "
             "--setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin:/run/wrappers/bin "
             "--setenv=QEMU=${pkgs.qemu}/bin/qemu-system-x86_64 --setenv=ACCEL=kvm:tcg "
             "--setenv=UPDATE_BASE=/opt/briard/agent "
-            "--setenv=GUEST_IMAGE=/tmp/guest.qcow2 --setenv=DATA_DISK=/tmp/data.img --setenv=DATA_SIZE=1G --setenv=STATE_DISK=/tmp/state.img "
+            "--setenv=GUEST_IMAGE=/tmp/guest.qcow2 --setenv=DATA_DISK=/tmp/data.img --setenv=DATA_SIZE=4G --setenv=STATE_DISK=/tmp/state.img "
             "--setenv=ASSIGNMENT_CACHE=/var/lib/briard-test/assignment.json "
             "--setenv=CONTROL_SOCK=/run/briard-ctl.sock --setenv=NODE=guest --setenv=GUEST_SERIAL=/tmp/guest-console.log "
             "--setenv=SYSTEM_TAP=sys0 --setenv=SYSTEM_DEV=eth1 --setenv=SYSTEM_CIDR=10.0.0.1/24 --setenv=SYSTEM_HOST_CIDR=10.0.0.129/32 --setenv=WITNESS_CIDR=10.11.9.2/24 --setenv=SERVICE_TAP=svc0 --setenv=WITNESS_TAP=briard-priv0 "
@@ -212,9 +229,9 @@ pkgs.testers.runNixOSTest {
     start_agent()
     wait_serving(since)
 
-    # === Before: a fresh 1 GiB volume, which is also the check of this test's own arithmetic. ===
-    assert size() == gib and allocated() >= gib, f"the data disk was made {size()} bytes, {allocated()} allocated"
-    assert assert_laid_out_as_fresh(gib, "fresh, 1 GiB") == 2
+    # === Before: a fresh 4 GiB volume, which is also the check of this test's own arithmetic. ===
+    assert size() == 4 * gib and allocated() >= 4 * gib, f"the data disk was made {size()} bytes, {allocated()} allocated"
+    assert assert_laid_out_as_fresh(4 * gib, "fresh, 4 GiB") == 2
     out = guest("head -c 67108864 /dev/urandom > /var/lib/briard/grow-probe; sync -f /var/lib/briard; echo SUM=$(sha256sum /var/lib/briard/grow-probe | cut -c1-64)", wait=10)
     m = re.search(r"SUM=([0-9a-f]{64})", out)
     assert m, f"the probe file was not written:\n{out}"
@@ -224,7 +241,7 @@ pkgs.testers.runNixOSTest {
     rc, out = host.execute("briard-agent storage resize +2G 2>&1")
     print(f"unconfirmed: rc={rc}\n{out}")
     assert rc == 2 and "Nothing was changed" in out and "-yes" in out, f"an unconfirmed resize (rc={rc}):\n{out}"
-    assert size() == gib, f"an unconfirmed resize grew the disk to {size()}"
+    assert size() == 4 * gib, f"an unconfirmed resize grew the disk to {size()}"
 
     # The host filled to 3 GiB free (Bfree, what the agent reads): this grow needs 2 GiB beside
     # the 2 GB the host keeps for itself.
@@ -233,26 +250,26 @@ pkgs.testers.runNixOSTest {
     rc, out = host.execute("briard-agent storage resize +2G -yes 2>&1")
     print(f"with a full host: rc={rc}\n{out}")
     assert rc == 1 and "not enough free space on this computer" in out, f"a grow the host could not pay for (rc={rc}):\n{out}"
-    assert size() == gib, f"a refused resize grew the disk to {size()}"
+    assert size() == 4 * gib, f"a refused resize grew the disk to {size()}"
     host.fail(f"test -e {record}")
     host.succeed("rm /tmp/filler")
 
     rc, out = host.execute("briard-agent storage resize cancel 2>&1")
     assert rc == 1 and "no resize" in out, f"a cancel with nothing in flight (rc={rc}):\n{out}"
 
-    # === The grow, 1 GiB to 3: every layer, under the running guest. ===
+    # === The grow, 4 GiB to 6: every layer, under the running guest. ===
     since = now()
     rc, out = host.execute("briard-agent storage resize +2G -yes 2>&1")
     print(f"grow: rc={rc}\n{out}\n{journal(since)}")
     assert rc == 0, f"the grow failed (rc={rc}):\n{out}"
-    assert_grown(since, gib, 3 * gib)
-    assert_laid_out_as_fresh(3 * gib, "grown to 3 GiB")
+    assert_grown(since, 4 * gib, 6 * gib)
+    assert_laid_out_as_fresh(6 * gib, "grown to 6 GiB")
 
     # === A fill a restart cut short, the guest down: cut back before the launch, then grown. ===
-    # The record of a grow from 3 GiB to 5 and a file at 4, as a power cut part-way leaves them.
+    # The record of a grow from 6 GiB to 8 and a file at 7, as a power cut part-way leaves them.
     host.succeed("systemctl stop briard-agent.service")
     host.succeed("systemctl stop briard-guest.service")
-    leave(3 * gib, 5 * gib, at=4 * gib)
+    leave(6 * gib, 8 * gib, at=7 * gib)
     since = now()
     start_agent()
     wait_serving(since)
@@ -263,36 +280,36 @@ pkgs.testers.runNixOSTest {
     assert cut is not None, "a file part-way through a grow was not cut back before the guest was launched over it"
     resumed = next((i for i, l in enumerate(log) if "resuming the grow of the data volume" in l), None)
     assert resumed is not None and resumed > cut, "the grow was not started again after the cut-back"
-    assert_grown(since, 3 * gib, 5 * gib)
-    assert_laid_out_as_fresh(5 * gib, "resumed to 5 GiB after a cut-back")
+    assert_grown(since, 6 * gib, 8 * gib)
+    assert_laid_out_as_fresh(8 * gib, "resumed to 8 GiB after a cut-back")
 
     # === A grow interrupted after its fill, the guest still running: carried on, nothing cut. ===
     host.succeed("systemctl stop briard-agent.service")
     host.succeed("systemctl is-active briard-guest.service")
-    leave(5 * gib, 6 * gib, at=6 * gib)
+    leave(8 * gib, 9 * gib, at=9 * gib)
     since = now()
     start_agent()
     host.wait_until_succeeds(f"journalctl -u briard-agent --since='{since}' | grep -q 're-adopting running guest'", timeout=120)
     host.wait_until_succeeds(f"journalctl -u briard-agent -o cat --since='{since}' | grep -q 'the data volume grew from'", timeout=300)
     log = journal(since)
     assert "cut back" not in log, f"a file at its new size was cut:\n{log}"
-    assert_grown(since, 5 * gib, 6 * gib)
-    assert_laid_out_as_fresh(6 * gib, "resumed to 6 GiB under a guest that kept running")
+    assert_grown(since, 8 * gib, 9 * gib)
+    assert_laid_out_as_fresh(9 * gib, "resumed to 9 GiB under a guest that kept running")
 
     # === Past 24 GiB the metadata LV's share steps up: it is extended as well as moved. ===
     since = now()
     rc, out = host.execute("briard-agent storage resize +20G -yes 2>&1")
     print(f"grow past the step: rc={rc}\n{out}")
-    assert rc == 0, f"the grow to 26 GiB failed (rc={rc}):\n{out}\n{journal(since)}"
-    assert_grown(since, 6 * gib, 26 * gib)
-    meta = assert_laid_out_as_fresh(26 * gib, "grown to 26 GiB")
-    assert meta == 3, f"the metadata LV is {meta} extents at 26 GiB: this grow no longer crosses the step it is here for"
+    assert rc == 0, f"the grow to 29 GiB failed (rc={rc}):\n{out}\n{journal(since)}"
+    assert_grown(since, 9 * gib, 29 * gib)
+    meta = assert_laid_out_as_fresh(29 * gib, "grown to 29 GiB")
+    assert meta == 3, f"the metadata LV is {meta} extents at 29 GiB: this grow no longer crosses the step it is here for"
 
-    # === The shrink. First something for it to move: 6 GiB written past 16 GiB of reserved ===
-    # === room, which is then given back, so the data lies from 16 GiB up and a volume cut   ===
-    # === to 18 GiB has most of it past its new end.                                         ===
+    # === The shrink. First something for it to move: 6 GiB written past 19 GiB of reserved ===
+    # === room, which is then given back, so the data lies from 19 GiB up and a volume cut   ===
+    # === to 21 GiB has most of it past its new end.                                         ===
     out = guest_job(
-        "fallocate -l 16G /var/lib/briard/filler && head -c 6442450944 /dev/urandom > /var/lib/briard/shrink-probe && "
+        "fallocate -l 19G /var/lib/briard/filler && head -c 6442450944 /dev/urandom > /var/lib/briard/shrink-probe && "
         "sync -f /var/lib/briard && rm /var/lib/briard/filler && sync -f /var/lib/briard && sha256sum /var/lib/briard/shrink-probe"
     )
     m = re.search(r"([0-9a-f]{64})_+/var/lib/briard/shrink-probe", out)
@@ -303,11 +320,11 @@ pkgs.testers.runNixOSTest {
     rc, out = host.execute("briard-agent storage resize -8G 2>&1")
     print(f"unconfirmed shrink: rc={rc}\n{out}")
     assert rc == 2 and "would shrink the data volume" in out and "Nothing was changed" in out, f"an unconfirmed shrink (rc={rc}):\n{out}"
-    # Twice what goes must be free: 12 GiB off a volume with some 20 GiB free is refused.
+    # Twice what goes must be free: 12 GiB off a volume with some 23 GiB free is refused.
     rc, out = host.execute("briard-agent storage resize -12G -yes 2>&1")
     print(f"a shrink without twice the room: rc={rc}\n{out}")
     assert rc == 1 and "not enough free space in the data volume" in out, f"a shrink of more than half the free space (rc={rc}):\n{out}"
-    assert size() == 26 * gib, f"a refused shrink left the disk at {size()}"
+    assert size() == 29 * gib, f"a refused shrink left the disk at {size()}"
     host.fail(f"test -e {record}")
 
     # === A cancel while the filesystem moves: the move is ended, every layer is as it was. ===
@@ -325,11 +342,11 @@ pkgs.testers.runNixOSTest {
     assert "RC=1" in out and "not shrunk (cancelled)" in out and "as it was" in out, f"the cancelled shrink's own answer:\n{out}"
     moved = relocations() - before
     assert moved > 0, "the cancel landed before the filesystem had begun to move anything: this row ended no move"
-    assert size() == 26 * gib and allocated() >= 26 * gib, f"a cancelled shrink left the disk at {size()} bytes, {allocated()} allocated"
+    assert size() == 29 * gib and allocated() >= 29 * gib, f"a cancelled shrink left the disk at {size()} bytes, {allocated()} allocated"
     host.fail(f"test -e {record}")
     out = guest("echo OP=$(cat /sys/fs/btrfs/*/exclusive_operation | tr -s \" \\n\" \"__\") END", wait=3)
     assert re.findall(r"OP=(\S*) END", out) and "resize" not in re.findall(r"OP=(\S*) END", out)[-1], f"the filesystem is still being resized after the cancel:\n{out}"
-    assert assert_laid_out_as_fresh(26 * gib, "after a cancelled shrink") == 3
+    assert assert_laid_out_as_fresh(29 * gib, "after a cancelled shrink") == 3
 
     # === The agent killed while the filesystem moves, the guest running on: the guest ends ===
     # === the move by itself, and the next agent carries the shrink on from its record.     ===
@@ -344,7 +361,7 @@ pkgs.testers.runNixOSTest {
     print("the command whose agent was killed: " + host.succeed("cat /tmp/resize.out"))
     print("the record the killed agent left: " + host.succeed(f"cat {record}"))
     assert json.loads(host.succeed(f"cat {record}"))["kind"] == "shrink", "the agent was killed after its shrink had ended: this row resumed nothing"
-    assert size() == 26 * gib, f"the disk was cut to {size()} before the agent was killed: this row resumed nothing"
+    assert size() == 29 * gib, f"the disk was cut to {size()} before the agent was killed: this row resumed nothing"
     host.succeed("systemctl is-active briard-guest.service")
     since = now()
     start_agent()
@@ -360,21 +377,21 @@ pkgs.testers.runNixOSTest {
     assert "cut back" not in log, f"the launch's question cut the disk of a shrink:\n{log}"
     host.fail(f"test -e {record}")
     assert relocations() > before, "the filesystem moved nothing in this shrink: the probe file did not lie past the new end"
-    assert size() == 18 * gib, f"the data disk is {size()} bytes after the shrink, want {18 * gib}"
-    assert allocated() <= 18 * gib + (1 << 20), f"the cut file still has {allocated()} bytes allocated"
+    assert size() == 21 * gib, f"the data disk is {size()} bytes after the shrink, want {21 * gib}"
+    assert allocated() <= 21 * gib + (1 << 20), f"the cut file still has {allocated()} bytes allocated"
     got_back = host_free() - free_before
     assert got_back >= 7 * gib, f"the host has {got_back} bytes more free after an 8 GiB shrink: the room did not come back"
-    meta = assert_laid_out_as_fresh(18 * gib, "shrunk to 18 GiB by a resumed shrink")
-    assert meta == 2, f"the metadata LV is {meta} extents at 18 GiB: this shrink no longer crosses the step it is here for"
+    meta = assert_laid_out_as_fresh(21 * gib, "shrunk to 21 GiB by a resumed shrink")
+    assert meta == 2, f"the metadata LV is {meta} extents at 21 GiB: this shrink no longer crosses the step it is here for"
 
     # === The command's own answer, for a shrink nothing interrupts. ===
     since = now()
     rc, out = host.execute("briard-agent storage resize -1G -yes 2>&1")
     print(f"shrink: rc={rc}\n{out}\n{journal(since)}")
     assert rc == 0 and "the data volume shrank from" in out, f"the shrink failed (rc={rc}):\n{out}"
-    assert size() == 17 * gib, f"the data disk is {size()} bytes, want {17 * gib}"
+    assert size() == 20 * gib, f"the data disk is {size()} bytes, want {20 * gib}"
     host.fail(f"test -e {record}")
-    assert_laid_out_as_fresh(17 * gib, "shrunk to 17 GiB")
+    assert_laid_out_as_fresh(20 * gib, "shrunk to 20 GiB")
 
     # === The cut volume is launched over again: every layer activates on the smaller disk. ===
     host.succeed("systemctl stop briard-agent.service")
@@ -382,8 +399,76 @@ pkgs.testers.runNixOSTest {
     since = now()
     start_agent()
     wait_serving(since)
-    assert size() == 17 * gib, f"the launch changed the data disk to {size()} bytes"
-    assert_laid_out_as_fresh(17 * gib, "launched again over the shrunk volume")
+    assert size() == 20 * gib, f"the launch changed the data disk to {size()} bytes"
+    assert_laid_out_as_fresh(20 * gib, "launched again over the shrunk volume")
+
+    # === The node's own resizes. By day: a volume filled to under 2 GiB of room grows by ===
+    # === 2 GiB with nobody asking, once.                                                  ===
+    def guest_free():
+        """The filesystem's own free count, as the guest's kernel answers statfs."""
+        out = guest("echo FREE=$(stat -f -c %f:%S /var/lib/briard) END", wait=3)
+        m = re.findall(r"FREE=(\d+):(\d+) END", out)
+        assert m, f"no free count from the guest:\n{out}"
+        return int(m[-1][0]) * int(m[-1][1])
+
+    def alerts():
+        return host.succeed("briard-agent alerts")
+
+    # Down to 3.5 GiB free, which is more than 2 GiB of room by any measure: nothing grows.
+    since = now()
+    free = guest_free()
+    guest(f"fallocate -l {free - 7 * gib // 2} /var/lib/briard/fill-0; sync -f /var/lib/briard", wait=8)
+    host.succeed("sleep 20")
+    assert size() == 20 * gib, f"the volume grew to {size()} bytes with {guest_free()} bytes free: the room the loop reads is far under what the volume has"
+    # Then a quarter GiB at a time, until it does.
+    steps = 0
+    while size() == 20 * gib:
+        steps += 1
+        assert steps <= 12, f"the volume was filled to {guest_free()} bytes free and did not grow:\n{journal(since)}"
+        guest(f"fallocate -l {gib // 4} /var/lib/briard/fill-{steps}; sync -f /var/lib/briard", wait=6)
+    try:
+        host.wait_until_succeeds(f"journalctl -u briard-agent -o cat --since='{since}' | grep -q 'the data volume grew from'", timeout=300)
+    except Exception:
+        print(journal(since))
+        raise
+    print("\n".join(l for l in journal(since).splitlines() if "resize:" in l or "alert" in l))
+    print(f"the volume grew by itself after {steps} quarter GiB fills past 3.5 GiB free")
+    assert "of room left; growing it from" in journal(since), "the grow was not the node's own"
+    assert_grown(since, 20 * gib, 22 * gib)
+    host.wait_until_succeeds("briard-agent alerts | grep -q 'the storage for your apps grew'", timeout=60)
+    # Once: the room it reads after the grow is the grown volume's.
+    host.succeed("sleep 30")
+    assert size() == 22 * gib, f"the volume grew again by itself, to {size()} bytes"
+    assert_laid_out_as_fresh(22 * gib, "grown to 22 GiB by itself")
+
+    # === By night: the fills gone, the volume has some 15 GiB of room it does not use. It ===
+    # === is left alone by day, and shrunk once the clock is in the backup's hour.         ===
+    guest("rm -f /var/lib/briard/fill-*; sync -f /var/lib/briard", wait=8)
+    host.succeed("sleep 30")
+    assert size() == 22 * gib, f"the volume was shrunk by day, to {size()} bytes"
+    host.succeed("date -s 'tomorrow 02:05'")
+    since = now()
+    try:
+        host.wait_until_succeeds(f"journalctl -u briard-agent -o cat --since='{since}' | grep -q 'the data volume shrank from'", timeout=900)
+    except Exception:
+        print(journal(since))
+        raise
+    log = journal(since)
+    print("\n".join(l for l in log.splitlines() if "resize:" in l or "alert" in l or "backup" in l))
+    m = re.search(r"the data volume has ([0-9.]+) GB of room; shrinking it from", log)
+    assert m, f"the shrink was not the node's own:\n{log}"
+    # A quarter of the room past the 4 GiB a grow leaves, in whole GiB, rounded up.
+    goes = int(-(-(float(m.group(1)) * 1e9 - 4 * gib) // (4 * gib)))
+    assert goes >= 2, f"the volume had {m.group(1)} GB of room: this row no longer has the room it is here for"
+    night = (22 - goes) * gib
+    assert size() == night, f"the data disk is {size()} bytes after a night's shrink of a volume with {m.group(1)} GB of room, want {night}"
+    host.fail(f"test -e {record}")
+    host.wait_until_succeeds("briard-agent alerts | grep -q 'the storage for your apps shrank'", timeout=60)
+    # Once a night: it still has more than 8 GiB of room, and the hour is not over.
+    host.succeed("sleep 30")
+    assert size() == night, f"the volume was shrunk a second time in one night, to {size()} bytes"
+    assert_laid_out_as_fresh(night, "shrunk by itself at night")
+    host.succeed("date -s 'tomorrow 12:00'")
 
     # === The data is the data: both probes read back the same, and a scrub finds nothing. ===
     out = guest_job(
