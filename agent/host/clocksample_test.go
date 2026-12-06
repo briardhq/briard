@@ -14,6 +14,7 @@ import (
 	"briard.io/agent/guestagent"
 	"briard.io/agent/hass"
 	"briard.io/agent/quadlet"
+	"briard.io/shared/api"
 	"briard.io/shared/model"
 	"briard.io/shared/notify"
 )
@@ -429,5 +430,68 @@ func TestAShortUserTierReachesTheHousehold(t *testing.T) {
 	a := n.alerts[0]
 	if a.Key != "files-storage-short" || a.Kind != notify.Open || a.Severity != notify.Warning || !strings.Contains(a.Body, "0.4 GB is left") {
 		t.Errorf("alert %+v", a)
+	}
+}
+
+// A resize of the data volume that ends makes the files tick due at once, however lately one ran:
+// every cap is a share of the volume's size. One that changed nothing owes none, and a tick that
+// was running when the resize ended is collected first, since it may have read the size before.
+func TestAResizeThatEndsStartsTheFilesTick(t *testing.T) {
+	rig := newResizeRig(t)
+	g, u, n := &fakeFilesTick{}, &filesTickScheduler{}, &fakeNotifier{}
+	at := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	tick := func(after time.Duration) {
+		rig.cfg.tickFiles(context.Background(), g, u, true, at.Add(after), n, t.Logf)
+	}
+	grow := func(amount string, confirm bool) {
+		t.Helper()
+		if o := rig.resize(context.Background(), amount, confirm); o.State != api.OutcomeDone {
+			t.Fatalf("resize %s: %+v", amount, o)
+		}
+	}
+	tick(0)
+	g.finish(guestagent.FilesTickReport{})
+	tick(5 * time.Second)
+	grow("+2G", false) // says what it would do
+	tick(10 * time.Second)
+	if g.starts != 1 {
+		t.Fatalf("starts %d: a resize that changed nothing started a tick", g.starts)
+	}
+
+	grow("+2G", true)
+	tick(15 * time.Second)
+	if g.starts != 2 {
+		t.Fatalf("starts %d: no tick after the volume grew, 15 s after the last", g.starts)
+	}
+	g.finish(guestagent.FilesTickReport{})
+	tick(20 * time.Second)
+	tick(25 * time.Second)
+	if g.starts != 2 {
+		t.Fatalf("starts %d: a second tick for one resize", g.starts)
+	}
+
+	// The next tick in its turn is running when a second resize ends.
+	tick(5*time.Minute + 15*time.Second)
+	grow("+1G", true)
+	tick(5*time.Minute + 20*time.Second)
+	if g.starts != 3 {
+		t.Fatalf("starts %d while one runs", g.starts)
+	}
+	g.finish(guestagent.FilesTickReport{})
+	tick(5*time.Minute + 25*time.Second)
+	tick(5*time.Minute + 30*time.Second)
+	if g.starts != 4 {
+		t.Errorf("starts %d: the tick that ran through the resize was the last", g.starts)
+	}
+
+	// A guest found with a tick of its own running, as after an agent restart.
+	g2, u2 := &fakeFilesTick{running: true}, &filesTickScheduler{last: at}
+	grow("+1G", true)
+	rig.cfg.tickFiles(context.Background(), g2, u2, true, at.Add(time.Minute), n, t.Logf)
+	g2.finish(guestagent.FilesTickReport{})
+	rig.cfg.tickFiles(context.Background(), g2, u2, true, at.Add(time.Minute+5*time.Second), n, t.Logf)
+	rig.cfg.tickFiles(context.Background(), g2, u2, true, at.Add(time.Minute+10*time.Second), n, t.Logf)
+	if g2.starts != 1 {
+		t.Errorf("starts %d: the guest's own tick was taken for the one owed", g2.starts)
 	}
 }

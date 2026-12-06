@@ -331,22 +331,29 @@ type filesTicker interface {
 	SupportsFilesTick() bool
 }
 
-// filesTickScheduler remembers when it last started a tick, and whether one's report is awaited.
+// filesTickScheduler remembers when it last started a tick, whether one's report is awaited, and
+// whether one is owed out of turn.
 type filesTickScheduler struct {
 	last    time.Time
 	waiting bool
+	owed    bool // the volume's size may have changed since the caps were set from it
 }
 
-// tickFiles collects a tick that is running, or starts the next one when it is due.
+// tickFiles collects a tick that is running, or starts the next one when it is due. A resize of
+// the data volume that has ended makes one due at once: every cap is a share of the volume's
+// size, and a volume grown for a writer is no use to it under the caps of the size it had.
 func (cfg Config) tickFiles(ctx context.Context, g filesTicker, u *filesTickScheduler, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
 	if !serving || !g.SupportsFilesTick() {
 		return
+	}
+	if cfg.resize.resized() {
+		u.owed = true
 	}
 	if u.waiting {
 		cfg.collectFilesTick(ctx, g, u, n, logf)
 		return
 	}
-	if now.Sub(u.last) < filesTickEvery {
+	if now.Sub(u.last) < filesTickEvery && !u.owed {
 		return
 	}
 	u.last = now // a failure waits a tick rather than being retried every cycle
@@ -354,10 +361,15 @@ func (cfg Config) tickFiles(ctx context.Context, g filesTicker, u *filesTickSche
 	started, err := g.FilesTick(sctx)
 	cancel()
 	if err != nil {
+		u.owed = false
 		logf("files tier: could not start the tick: %v", err)
 		return
 	}
-	if !started {
+	// A tick the guest was already running may have read the volume before it changed: the one
+	// owed stays owed, and starts once that one's report is in.
+	if started {
+		u.owed = false
+	} else {
 		logf("files tier: the guest has a tick running or a report waiting; collecting that one")
 	}
 	u.waiting = true
