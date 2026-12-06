@@ -106,6 +106,7 @@ type resizer struct {
 	cancelled bool                    // a cancel was accepted, and the act has yet to act on it
 	committed bool                    // the guest has been shown the new size
 	next      time.Time               // no resume before this
+	ended     bool                    // a resize has ended since resized was last asked
 
 	// What the resize does to the machine, here so a test can stand in for them.
 	extend  func(path string, size int64) error         // platform.ExtendThick
@@ -232,7 +233,21 @@ func (r *resizer) end() {
 	}
 	r.mu.Lock()
 	r.rec, r.running, r.stop, r.cancelled, r.committed = nil, false, nil, false, false
+	r.ended = true
 	r.mu.Unlock()
+}
+
+// resized reports, once, that a resize has ended since it was last asked: the volume may have a
+// new size, and what is set from its size (the files tier's caps) is due again. nil-safe.
+func (r *resizer) resized() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ended := r.ended
+	r.ended = false
+	return ended
 }
 
 // filling marks a fill in flight and hands back the context it runs on, which a cancel ends: at
