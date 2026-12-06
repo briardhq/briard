@@ -11,6 +11,7 @@ import (
 	"briard.io/agent/drbd"
 	"briard.io/agent/guestagent"
 	"briard.io/shared/api"
+	"briard.io/shared/notify"
 )
 
 // The guest's free count, for the looks: free is what volume.free answers.
@@ -43,7 +44,18 @@ type autoRig struct {
 	u   *filesTickScheduler
 	b   *backupScheduler
 	a   *autoResizer
+	n   *fakeNotifier
 	now time.Time
+}
+
+// last is the newest alert the looks fired about key.
+func (rig *autoRig) last(key string) (notify.Alert, bool) {
+	for i := len(rig.n.alerts) - 1; i >= 0; i-- {
+		if rig.n.alerts[i].Key == key {
+			return rig.n.alerts[i], true
+		}
+	}
+	return notify.Alert{}, false
 }
 
 func newAutoRig(t *testing.T) *autoRig {
@@ -56,6 +68,7 @@ func newAutoRig(t *testing.T) *autoRig {
 		u:         &filesTickScheduler{room: &guestagent.FilesTickReport{Room: 3 * testGiB, Free: 5 * testGiB}, roomAt: now},
 		b:         &backupScheduler{loc: time.UTC},
 		a:         &autoResizer{},
+		n:         &fakeNotifier{},
 		now:       now,
 	}
 }
@@ -63,7 +76,7 @@ func newAutoRig(t *testing.T) *autoRig {
 // look gives the loop's look a filesystem with this much room for a writer.
 func (rig *autoRig) look(room int64) {
 	rig.g.free = room + 2*testGiB
-	rig.cfg.autoResize(context.Background(), rig.g, rig.u, rig.b, rig.a, true, rig.now, rig.logf)
+	rig.cfg.autoResize(context.Background(), rig.g, rig.u, rig.b, rig.a, true, rig.now, rig.n, rig.logf)
 }
 
 func (rig *autoRig) said(part string) bool {
@@ -145,7 +158,7 @@ func TestTheVolumeIsLeftAloneWhenItCannotBeToldOrIsNotThisNodesToResize(t *testi
 		rig := newAutoRig(t)
 		tc.arrange(rig)
 		rig.g.free = 2 * testGiB // no room at all
-		rig.cfg.autoResize(context.Background(), rig.g, rig.u, rig.b, rig.a, tc.serving, rig.now, rig.logf)
+		rig.cfg.autoResize(context.Background(), rig.g, rig.u, rig.b, rig.a, tc.serving, rig.now, rig.n, rig.logf)
 		if len(rig.extends) != 0 || len(rig.shown) != 0 || len(rig.guest.calls) != 0 {
 			t.Errorf("%s: the fill ran %v, the guest was shown %v and asked %v", tc.name, rig.extends, rig.shown, rig.guest.calls)
 		}
@@ -199,15 +212,91 @@ func TestTheVolumesOwnGrowLeavesTheComputerItsReserve(t *testing.T) {
 		if tc.grows != 0 {
 			continue
 		}
-		if !rig.said("is not grown") || rig.recorded() {
-			t.Errorf("%s: said %v, recorded %t", tc.name, rig.logs, rig.recorded())
+		if al, ok := rig.last("storage-cannot-grow"); !ok || al.Kind != notify.Open || al.Severity != notify.Warning || rig.recorded() {
+			t.Errorf("%s: the condition is %+v, recorded %t", tc.name, al, rig.recorded())
 		}
-		said := len(rig.logs)
-		rig.now = rig.now.Add(2 * time.Minute)
+		// It is asked again a minute on, not on every cycle.
+		fired := len(rig.n.alerts)
+		rig.now = rig.now.Add(30 * time.Second)
 		rig.look(0)
-		if len(rig.logs) != said {
-			t.Errorf("%s: said again two minutes on: %v", tc.name, rig.logs[said:])
+		if len(rig.n.alerts) != fired || rig.g.asked != 1 {
+			t.Errorf("%s: looked at again 30 s on: %v", tc.name, rig.n.alerts[fired:])
 		}
+	}
+}
+
+// ★ What the node did by itself is in the alert record: an event for each resize, with the sizes
+// and what the computer has left, and nothing where nothing was done.
+func TestEachResizeOfItsOwnIsAnEvent(t *testing.T) {
+	rig := newAutoRig(t)
+	rig.cfg.Node = "anchor-a"
+	rig.look(3 * testGiB)
+	if _, ok := rig.last("storage-resized"); ok {
+		t.Fatalf("an event with nothing resized: %+v", rig.n.alerts)
+	}
+	rig.rz.free = func(string) int64 { return 100e9 }
+	rig.look(0)
+	al, ok := rig.last("storage-resized")
+	if !ok || al.Kind != notify.Event || al.Severity != notify.Info || !strings.Contains(al.Title, "grew") {
+		t.Fatalf("the grow\x27s event is %+v", al)
+	}
+	for _, part := range []string{"anchor-a", gb(4 * testGiB), gb(8 * testGiB), "100.00 GB free"} {
+		if !strings.Contains(al.Body, part) {
+			t.Errorf("the grow\x27s event does not say %q: %s", part, al.Body)
+		}
+	}
+
+	rig = newAutoRig(t)
+	rig.night(t, 60)
+	rig.look(12 * testGiB)
+	al, ok = rig.last("storage-resized")
+	if !ok || al.Kind != notify.Event || !strings.Contains(al.Title, "shrank") ||
+		!strings.Contains(al.Body, gb(60*testGiB)) || !strings.Contains(al.Body, gb(58*testGiB)) {
+		t.Errorf("the shrink\x27s event is %+v", al)
+	}
+
+	// A resize that did not end says nothing: it is not done.
+	rig = newAutoRig(t)
+	rig.guest.err = errors.New("pvresize: device busy")
+	rig.look(0)
+	if _, ok := rig.last("storage-resized"); ok {
+		t.Errorf("an event for a grow that stopped short: %+v", rig.n.alerts)
+	}
+}
+
+// ★ A volume short of room on a computer that cannot give it more is a condition, open until
+// either changes: the computer has room for a grow again, or the volume has room without one.
+func TestAVolumeThatCannotGrowIsAConditionUntilEitherChanges(t *testing.T) {
+	open := func(rig *autoRig) *autoRig {
+		rig.rz.free = func(string) int64 { return 10 * testGiB }
+		rig.look(testGiB)
+		al, ok := rig.last("storage-cannot-grow")
+		if !ok || al.Kind != notify.Open || !strings.Contains(al.Body, gb(testGiB)) || !strings.Contains(al.Body, gb(10*testGiB)) {
+			t.Fatalf("the condition is %+v", al)
+		}
+		rig.now = rig.now.Add(2 * time.Minute)
+		rig.u.roomAt = rig.now
+		return rig
+	}
+
+	rig := open(newAutoRig(t))
+	rig.rz.free = func(string) int64 { return 20 * testGiB }
+	rig.look(testGiB)
+	if al, _ := rig.last("storage-cannot-grow"); al.Kind != notify.Resolved || rig.size(t) != 6*testGiB {
+		t.Errorf("room on the computer again: the condition is %+v, the disk %d bytes", al, rig.size(t))
+	}
+
+	rig = open(newAutoRig(t))
+	rig.look(3 * testGiB)
+	if al, _ := rig.last("storage-cannot-grow"); al.Kind != notify.Resolved || rig.size(t) != 4*testGiB {
+		t.Errorf("room in the volume again: the condition is %+v, the disk %d bytes", al, rig.size(t))
+	}
+
+	// Still short and still no room: still open, and said again for the record to weigh.
+	rig = open(newAutoRig(t))
+	rig.look(testGiB / 2)
+	if al, _ := rig.last("storage-cannot-grow"); al.Kind != notify.Open {
+		t.Errorf("nothing changed: the condition is %+v", al)
 	}
 }
 

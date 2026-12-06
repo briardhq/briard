@@ -2,11 +2,13 @@ package host
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"briard.io/shared/api"
+	"briard.io/shared/notify"
 )
 
 // The data volume resized by the node itself: grown while it fills, and shrunk a part a night
@@ -34,6 +36,10 @@ import (
 // way back. It runs in the backup's hour once tonight's backup is behind the node (backup.go), so
 // what it moves is backed up first and the two do not share the disk, and it is over before the
 // hour the updates begin in. A grow at noon is therefore never undone before the night.
+//
+// The household reads of it where it reads of everything the node did by itself: each resize is
+// an event in the alert record, and a volume short of room that this computer cannot grow is a
+// condition there, open until either changes.
 
 const (
 	// Under autoRoomHigh of room the volume grows by autoStep. Under autoRoomLow it grows by
@@ -72,14 +78,12 @@ type volumeFreer interface {
 }
 
 // autoResizer paces the node's own resizes. It holds nothing about the volume: only when the next
-// look may be taken, after one that failed; whether the last one found the computer unable to
-// give more, so that is said once; and the night it last shrank on, as the other night jobs hold
-// theirs, so an agent restarted inside the hour may shrink a second time and no worse.
+// look may be taken, after one that failed, and the night it last shrank on, as the other night
+// jobs hold theirs, so an agent restarted inside the hour may shrink a second time and no worse.
 type autoResizer struct {
-	mu      sync.Mutex
-	next    time.Time
-	blocked bool
-	shrunk  string // the local date of the last night's shrink
+	mu     sync.Mutex
+	next   time.Time
+	shrunk string // the local date of the last night's shrink
 }
 
 // night reports whether the shrink of the local date day is still to make.
@@ -108,15 +112,6 @@ func (a *autoResizer) waiting(now time.Time) bool {
 	return now.Before(a.next)
 }
 
-// block records whether the computer could give the volume no more, and reports a change.
-func (a *autoResizer) block(blocked bool) (changed bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	changed = a.blocked != blocked
-	a.blocked = blocked
-	return changed
-}
-
 // autoThresholds are the two lines of room for a files tier whose valve's target is target (0
 // where no app has a files area).
 func autoThresholds(target int64) (low, high int64) {
@@ -128,7 +123,7 @@ func autoThresholds(target int64) (low, high int64) {
 // grows a volume whose room has fallen under the line, and at night shrinks one with room to
 // spare. It never waits on the guest for more than one short read, and what it starts runs as an
 // act, off the loop.
-func (cfg Config) autoResize(ctx context.Context, r guestReader, u *filesTickScheduler, b *backupScheduler, a *autoResizer, serving bool, now time.Time, logf func(string, ...any)) {
+func (cfg Config) autoResize(ctx context.Context, r guestReader, u *filesTickScheduler, b *backupScheduler, a *autoResizer, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
 	rz := cfg.resize
 	// A replicated volume's size is every member's, and is not resized on one machine.
 	if !serving || rz == nil || rz.path == "" || cfg.DataDisk == "" || cfg.Resource.DiskfulPeers() >= 2 {
@@ -155,22 +150,21 @@ func (cfg Config) autoResize(ctx context.Context, r guestReader, u *filesTickSch
 	room := free - (u.room.Free - u.room.Room)
 	low, high := autoThresholds(u.room.Target)
 	if room >= high {
-		if a.block(false) {
-			logf("resize: the data volume has %s of room again", gb(room))
-		}
-		cfg.autoShrink(ctx, r, b, a, room, high+autoStep, now, logf)
+		// Said at every look: the record keeps it only where the condition was open.
+		fireAlert(ctx, n, logf, storageCanGrow(cfg.Node, "it has room again"))
+		cfg.autoShrink(ctx, r, b, a, room, high+autoStep, now, n, logf)
 		return
 	}
 	step := int64(autoStep)
 	if room < low {
 		step = autoStepDeep
 	}
-	cfg.autoGrow(ctx, r, a, room, step, now, logf)
+	cfg.autoGrow(ctx, r, a, room, step, now, n, logf)
 }
 
 // autoGrow grows the volume by step, or by what this computer can give of it in whole GiB, as the
 // agent's own act.
-func (cfg Config) autoGrow(ctx context.Context, r guestReader, a *autoResizer, room, step int64, now time.Time, logf func(string, ...any)) {
+func (cfg Config) autoGrow(ctx context.Context, r guestReader, a *autoResizer, room, step int64, now time.Time, n notify.Notifier, logf func(string, ...any)) {
 	rz := cfg.resize
 	g, ok := r.(volumeGrower)
 	if !ok || !g.SupportsVolumeGrow() {
@@ -184,22 +178,16 @@ func (cfg Config) autoGrow(ctx context.Context, r guestReader, a *autoResizer, r
 	}
 	// A free space that cannot be read (0) gives nothing: nobody is here to be refused by the
 	// fill, and a grow nobody asked for is made only on a reading that says there is room.
-	hostFree := rz.free(filepath.Dir(cfg.DataDisk))
+	dir := filepath.Dir(cfg.DataDisk)
+	hostFree := rz.free(dir)
 	fits := (hostFree - autoHostReserve) >> 30 << 30
 	step = min(step, fits)
 	if step < 1<<30 {
 		a.wait(now.Add(autoRetry))
-		if a.block(true) {
-			has := "this computer's free space could not be read"
-			if hostFree > 0 {
-				has = "this computer has " + gb(hostFree) + " free"
-			}
-			logf("resize: the data volume has %s of room left and is not grown: %s, and a grow nobody asked for leaves it %s",
-				gb(max(room, 0)), has, gb(autoHostReserve))
-		}
+		fireAlert(ctx, n, logf, storageCannotGrow(cfg.Node, dir, room, hostFree))
 		return
 	}
-	a.block(false)
+	fireAlert(ctx, n, logf, storageCanGrow(cfg.Node, "this computer has room to grow it again"))
 	rec := resizeRecord{Kind: "grow", From: from, To: from + step}
 	if err := rz.begin(rec); err != nil {
 		a.wait(now.Add(autoRetry))
@@ -215,6 +203,7 @@ func (cfg Config) autoGrow(ctx context.Context, r guestReader, a *autoResizer, r
 			return
 		}
 		logf("resize: %s", detail)
+		fireAlert(ctx, n, logf, storageResized(cfg.Node, rec, rz.free(dir)))
 	})
 	if !started {
 		rz.end() // the slot was taken between the question and the claim: nothing was begun
@@ -224,7 +213,7 @@ func (cfg Config) autoGrow(ctx context.Context, r guestReader, a *autoResizer, r
 // autoShrink gives this computer back a part of the room the volume does not use, once a night,
 // as the agent's own act. goal is the room a grow leaves: the shrink never takes the volume under
 // it, nor under the size a volume is made at.
-func (cfg Config) autoShrink(ctx context.Context, r guestReader, b *backupScheduler, a *autoResizer, room, goal int64, now time.Time, logf func(string, ...any)) {
+func (cfg Config) autoShrink(ctx context.Context, r guestReader, b *backupScheduler, a *autoResizer, room, goal int64, now time.Time, n notify.Notifier, logf func(string, ...any)) {
 	if b == nil || room <= goal+autoShrinkOver {
 		return
 	}
@@ -274,8 +263,52 @@ func (cfg Config) autoShrink(ctx context.Context, r guestReader, b *backupSchedu
 			return
 		}
 		logf("resize: %s", detail)
+		fireAlert(ctx, n, logf, storageResized(cfg.Node, rec, rz.free(filepath.Dir(cfg.DataDisk))))
 	})
 	if started {
 		a.spent(day) // tonight's shrink is this one, whatever comes of it
+	}
+}
+
+// storageResized is the record of a resize the node made by itself: what the volume was and is,
+// and what the computer has left (0 when that could not be read, and is then not said).
+func storageResized(node string, rec resizeRecord, hostFree int64) notify.Alert {
+	title, why := "Briard: the storage for your apps grew", "was filling up, so Briard grew it"
+	if rec.Kind == "shrink" {
+		title, why = "Briard: the storage for your apps shrank", "had room it was not using, so Briard shrank it"
+	}
+	body := fmt.Sprintf("The storage for your apps on machine %s %s from %s to %s.", node, why, gb(rec.From), gb(rec.To))
+	if hostFree > 0 {
+		body += fmt.Sprintf(" This computer has %s free.", gb(hostFree))
+	}
+	return notify.Alert{Key: "storage-resized", Kind: notify.Event, Severity: notify.Info, Title: title, Body: body}
+}
+
+// storageCannotGrow is the condition of a volume short of room on a computer that cannot give it
+// more: dir is where its disk is, hostFree what is free there (0 when that could not be read).
+func storageCannotGrow(node, dir string, room, hostFree int64) notify.Alert {
+	has := fmt.Sprintf("the free space on the disk holding it (%s) could not be read", dir)
+	if hostFree > 0 {
+		has = fmt.Sprintf("this computer has %s free on the disk holding it (%s)", gb(hostFree), dir)
+	}
+	return notify.Alert{
+		Key:      "storage-cannot-grow",
+		Kind:     notify.Open,
+		Severity: notify.Warning,
+		Title:    "Briard: the storage for your apps is running out and cannot grow",
+		Body: fmt.Sprintf("The storage for your apps on machine %s has %s left, and %s. Briard grows the storage by itself "+
+			"only while that leaves the computer %s. When the storage runs out, your apps will fail to save what they are given. "+
+			"Free some space on that disk, or remove what you no longer need from your apps.",
+			node, gb(max(room, 0)), has, gb(autoHostReserve)),
+	}
+}
+
+// storageCanGrow closes that condition; why is what changed.
+func storageCanGrow(node, why string) notify.Alert {
+	return notify.Alert{
+		Key:   "storage-cannot-grow",
+		Kind:  notify.Resolved,
+		Title: "Briard: the storage for your apps is no longer running out",
+		Body:  fmt.Sprintf("The storage for your apps on machine %s: %s.", node, why),
 	}
 }
