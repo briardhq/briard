@@ -236,7 +236,7 @@ func TestEachResizeOfItsOwnIsAnEvent(t *testing.T) {
 	if _, ok := rig.last("storage-resized"); ok {
 		t.Fatalf("an event with nothing resized: %+v", rig.n.alerts)
 	}
-	rig.rz.free = func(string) int64 { return 100e9 }
+	rig.rz.free = func(string) int64 { return 100 * testGiB }
 	rig.look(0)
 	al, ok := rig.last("storage-resized")
 	if !ok || al.Kind != notify.Event || al.Severity != notify.Info || !strings.Contains(al.Title, "grew") {

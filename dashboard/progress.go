@@ -116,13 +116,14 @@ func (pp pullPaths) inFlight(app string) int64 {
 	return n
 }
 
-// gb renders bytes the way the card says them: two decimals of GB, MB below that.
+// gb renders bytes the way the card says them: two decimals of GB, MB below that. The units are
+// binary and named as Windows names them, as every size the node says is.
 func gb(n int64) string {
 	switch {
-	case n >= 1e9:
-		return fmt.Sprintf("%.2f GB", float64(n)/1e9)
-	case n >= 1e6:
-		return fmt.Sprintf("%.0f MB", float64(n)/1e6)
+	case n >= 1<<30:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
 	}
-	return fmt.Sprintf("%.0f kB", float64(n)/1e3)
+	return fmt.Sprintf("%.0f kB", float64(n)/(1<<10))
 }

@@ -178,7 +178,7 @@ func TestStorageResizeShrinks(t *testing.T) {
 		return show(ctx, size)
 	}
 	o := rig.resize(context.Background(), "-1G", true)
-	if o.State != api.OutcomeDone || !strings.Contains(o.Detail, "shrank from 4.29 GB to 3.22 GB") {
+	if o.State != api.OutcomeDone || !strings.Contains(o.Detail, "shrank from 4.00 GB to 3.00 GB") {
 		t.Fatalf("outcome = %+v", o)
 	}
 	want := steps(guestagent.VolumeShrinkPlan, guestagent.VolumeShrinkFilesystem, guestagent.VolumeShrinkBacking, guestagent.VolumeShrinkCut)
@@ -203,7 +203,7 @@ func TestStorageResizeShrinks(t *testing.T) {
 func TestStorageResizeShrinkWithoutConfirmationChangesNothing(t *testing.T) {
 	rig := newResizeRig(t)
 	o := rig.resize(context.Background(), "-1G", false)
-	if o.State != api.OutcomeDone || !strings.Contains(o.Detail, "would shrink the data volume from 4.29 GB to 3.22 GB") || !strings.Contains(o.Detail, "Nothing was changed") {
+	if o.State != api.OutcomeDone || !strings.Contains(o.Detail, "would shrink the data volume from 4.00 GB to 3.00 GB") || !strings.Contains(o.Detail, "Nothing was changed") {
 		t.Errorf("outcome = %+v", o)
 	}
 	if got := steps(rig.guest.asked()...); got != guestagent.VolumeShrinkPlan {
@@ -304,7 +304,7 @@ func TestStorageResizeShrinkCancelDuringTheMove(t *testing.T) {
 	done := make(chan api.DirectiveOutcome, 1)
 	go func() { done <- rig.resize(context.Background(), "-1G", true) }()
 	<-reached
-	if o := rig.cancel(); o.State != api.OutcomeDone || !strings.Contains(o.Detail, "cancelled") || !strings.Contains(o.Detail, "4.29 GB") {
+	if o := rig.cancel(); o.State != api.OutcomeDone || !strings.Contains(o.Detail, "cancelled") || !strings.Contains(o.Detail, "4.00 GB") {
 		t.Errorf("cancel = %+v", o)
 	}
 	o := <-done

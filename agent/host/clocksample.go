@@ -430,6 +430,6 @@ func filesStorageAlert(node string, rep guestagent.FilesTickReport) notify.Alert
 		Body: fmt.Sprintf("Storage on machine %s is running low: %.1f GB is left for your apps' files, and briard cannot "+
 			"make more room by removing older versions of them without losing the last five days. "+
 			"When it runs out, new uploads will fail; your apps keep running, and none of them can take the last "+
-			"of the space from the others.", node, float64(max(rep.FilesFree, 0))/1e9),
+			"of the space from the others.", node, float64(max(rep.FilesFree, 0))/(1<<30)),
 	}
 }

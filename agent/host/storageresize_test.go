@@ -184,7 +184,7 @@ func TestStorageResizeGrows(t *testing.T) {
 func TestStorageResizeWithoutConfirmationChangesNothing(t *testing.T) {
 	rig := newResizeRig(t)
 	o := rig.resize(context.Background(), "+2G", false)
-	if o.State != api.OutcomeDone || !strings.Contains(o.Detail, "Nothing was changed") || !strings.Contains(o.Detail, "6.44 GB") {
+	if o.State != api.OutcomeDone || !strings.Contains(o.Detail, "Nothing was changed") || !strings.Contains(o.Detail, "6.00 GB") {
 		t.Errorf("outcome = %+v", o)
 	}
 	rig.untouched(t, "unconfirmed")

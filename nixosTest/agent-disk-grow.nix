@@ -104,7 +104,7 @@ pkgs.testers.runNixOSTest {
     print(f"install: rc={rc}\n{out}")
     print(host.succeed("journalctl -u briard-agent -o cat | grep -E 'state disk|app install' || true"))
     assert rc == 0, f"the install failed after the grow (rc={rc}):\n{out}"
-    host.succeed("journalctl -u briard-agent -o cat | grep -q 'state disk: grown from 1.07 GB to'")
+    host.succeed("journalctl -u briard-agent -o cat | grep -q 'state disk: grown from 1.00 GB to'")
     size1 = size()
     assert size1 > size0 and size1 % gib == 0, f"the state disk is {size1} bytes after the grow"
     assert allocated() >= size1, \

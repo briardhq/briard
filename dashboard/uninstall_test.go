@@ -33,7 +33,7 @@ func TestUninstallIsTwoSteps(t *testing.T) {
 	usage, _ := json.Marshal(dashboard.AppUsage{Data: &dashboard.TierUsage{Measured: true, Current: 1.21e9}})
 	port.answer <- api.DirectiveOutcome{State: api.OutcomeDone, Detail: string(usage)}
 	page := bodyOf(t, postForm(t, r, "/uninstall", c, url.Values{"app": {"home-assistant"}}))
-	for _, want := range []string{"Uninstall Home Assistant?", "kept until " + keptUntil(r.app.now()), "at most 1.21 GB",
+	for _, want := range []string{"Uninstall Home Assistant?", "kept until " + keptUntil(r.app.now()), "at most 1.13 GB",
 		`name="confirm" value="yes"`, "Uninstall and delete its data now"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page between lacks %q:\n%s", want, page)
