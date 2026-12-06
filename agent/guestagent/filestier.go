@@ -100,20 +100,21 @@ type FilesTickReport struct {
 	// Room is what a writer can still write before it is refused: the files tier's free space, or
 	// the volume's own less the slack where no app has a files area. Free is the filesystem's free
 	// bytes as volume.free reads them, read with Room, so their difference is what turns a later
-	// volume.free into room. Free is 0 when it could not be read, and Room then says nothing.
-	Room int64 `json:"room,omitempty"`
-	Free int64 `json:"free,omitempty"`
+	// volume.free into room. Free is nil when it could not be read, and Room then says nothing;
+	// a volume with nothing free at all says 0.
+	Room int64  `json:"room,omitempty"`
+	Free *int64 `json:"free,omitempty"`
 }
 
-// freeNow is the volume's free bytes for a report, 0 when they cannot be read: that does not fail
-// a tick, whose caps need no such reading.
-func freeNow() int64 {
+// freeNow is the volume's free bytes for a report, nil when they cannot be read: that does not
+// fail a tick, whose caps need no such reading.
+func freeNow() *int64 {
 	free, err := dataFree(dataMountRoot)
 	if err != nil {
 		log.Printf("files tick: the volume's free space was not read: %v", err)
-		return 0
+		return nil
 	}
-	return free
+	return &free
 }
 
 // FilesTickState answers whether a tick is running, with a finished one's report, once.

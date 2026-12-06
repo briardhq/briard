@@ -147,7 +147,7 @@ func (cfg Config) autoResize(ctx context.Context, r guestReader, u *filesTickSch
 		logf("resize: the data volume's free space could not be read (%v); it is looked at again in %s", err, autoRetry)
 		return
 	}
-	room := free - (u.room.Free - u.room.Room)
+	room := free - (*u.room.Free - u.room.Room)
 	low, high := autoThresholds(u.room.Target)
 	if room >= high {
 		// Said at every look: the record keeps it only where the condition was open.

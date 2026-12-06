@@ -53,8 +53,8 @@ func TestTheTickReportsTheRoomAWriterHas(t *testing.T) {
 	freeIs(t, 61*gb, nil)
 	v := newUserVolume("immich")
 	rep := filesTick(context.Background(), v, tickNow)
-	if rep.FilesCap == 0 || rep.Room != rep.FilesFree || rep.Free != 61*gb {
-		t.Errorf("with a files tier: room %d free %d, want the files tier's %d and 61 GB", rep.Room, rep.Free, rep.FilesFree)
+	if rep.FilesCap == 0 || rep.Room != rep.FilesFree || rep.Free == nil || *rep.Free != 61*gb {
+		t.Errorf("with a files tier: room %d free %v, want the files tier's %d and 61 GB", rep.Room, rep.Free, rep.FilesFree)
 	}
 
 	bare := newUserVolume()
@@ -62,14 +62,20 @@ func TestTheTickReportsTheRoomAWriterHas(t *testing.T) {
 	bare.dataUsed, bare.own = 10*gb, 200*mb
 	rep = filesTick(context.Background(), bare, tickNow)
 	want := bare.volume - 10*gb - 200*mb - 2<<30 // what is stored, what btrfs holds, a metadata chunk twice
-	if rep.Volume != 0 || rep.Room != want || rep.Free != 61*gb || len(rep.Errors) != 0 {
-		t.Errorf("with no files tier: volume %d room %d free %d errors %v, want no cap measured, room %d", rep.Volume, rep.Room, rep.Free, rep.Errors, want)
+	if rep.Volume != 0 || rep.Room != want || rep.Free == nil || *rep.Free != 61*gb || len(rep.Errors) != 0 {
+		t.Errorf("with no files tier: volume %d room %d free %v errors %v, want no cap measured, room %d", rep.Volume, rep.Room, rep.Free, rep.Errors, want)
+	}
+
+	// A volume with nothing free says so: zero is a count, and the node acts on it.
+	freeIs(t, 0, nil)
+	if rep = filesTick(context.Background(), bare, tickNow); rep.Free == nil || *rep.Free != 0 {
+		t.Errorf("a full volume\x27s free count is %v, want 0", rep.Free)
 	}
 
 	// A free count that cannot be read fails no tick, and is said as none.
 	freeIs(t, 0, errors.New("statfs: no such file"))
 	rep = filesTick(context.Background(), newUserVolume("immich"), tickNow)
-	if rep.Free != 0 || rep.FilesCap == 0 || len(rep.Errors) != 0 {
-		t.Errorf("an unread free count: free %d cap %d errors %v", rep.Free, rep.FilesCap, rep.Errors)
+	if rep.Free != nil || rep.FilesCap == 0 || len(rep.Errors) != 0 {
+		t.Errorf("an unread free count: free %v cap %d errors %v", rep.Free, rep.FilesCap, rep.Errors)
 	}
 }

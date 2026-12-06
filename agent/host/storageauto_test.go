@@ -65,13 +65,15 @@ func newAutoRig(t *testing.T) *autoRig {
 	return &autoRig{
 		resizeRig: rig,
 		g:         autoGuest{rig.guest, &fakeFree{}},
-		u:         &filesTickScheduler{room: &guestagent.FilesTickReport{Room: 3 * testGiB, Free: 5 * testGiB}, roomAt: now},
+		u:         &filesTickScheduler{room: &guestagent.FilesTickReport{Room: 3 * testGiB, Free: count(5 * testGiB)}, roomAt: now},
 		b:         &backupScheduler{loc: time.UTC},
 		a:         &autoResizer{},
 		n:         &fakeNotifier{},
 		now:       now,
 	}
 }
+
+func count(n int64) *int64 { return &n }
 
 // look gives the loop's look a filesystem with this much room for a writer.
 func (rig *autoRig) look(room int64) {
@@ -320,17 +322,24 @@ func TestEachGrowWaitsForATickOfTheNewSize(t *testing.T) {
 	if ticks.starts != 1 || rig.size(t) != 8*testGiB {
 		t.Fatalf("starts %d, disk %d: a second grow on the first one's reading", ticks.starts, rig.size(t))
 	}
-	ticks.finish(guestagent.FilesTickReport{Room: 3 * testGiB, Free: 5 * testGiB})
+	ticks.finish(guestagent.FilesTickReport{Room: 3 * testGiB, Free: count(5 * testGiB)})
 	tick()
 	if rig.size(t) != 12*testGiB {
 		t.Errorf("the disk is %d bytes once the tick reported, want 12 GiB", rig.size(t))
+	}
+	// A full volume's report is a reading like any other: nothing free is a count.
+	tick()
+	ticks.finish(guestagent.FilesTickReport{Room: -2 * testGiB, Free: count(0)})
+	tick()
+	if rig.u.room == nil || rig.u.room.Room != -2*testGiB || rig.size(t) != 16*testGiB {
+		t.Fatalf("the report of a volume with nothing free was not taken and acted on: %+v, disk %d", rig.u.room, rig.size(t))
 	}
 	// A report with no free count in it (a guest that does not read one) is no reading.
 	tick()
 	ticks.finish(guestagent.FilesTickReport{Room: 3 * testGiB})
 	tick()
 	tick()
-	if rig.u.room != nil || rig.size(t) != 12*testGiB {
+	if rig.u.room != nil || rig.size(t) != 16*testGiB {
 		t.Errorf("a report with no free count was taken as a reading (%+v); the disk is %d bytes", rig.u.room, rig.size(t))
 	}
 }
@@ -403,13 +412,13 @@ func TestATickThatRanThroughAGrowIsNoReading(t *testing.T) {
 	tick() // a tick in its turn, running
 	rig.look(0)
 	tick()
-	ticks.finish(guestagent.FilesTickReport{Room: 3 * testGiB, Free: 5 * testGiB})
+	ticks.finish(guestagent.FilesTickReport{Room: 3 * testGiB, Free: count(5 * testGiB)})
 	tick()
 	if rig.u.room != nil {
 		t.Fatal("the report of a tick that ran through the grow was taken as a reading")
 	}
 	tick()
-	ticks.finish(guestagent.FilesTickReport{Room: 7 * testGiB, Free: 9 * testGiB})
+	ticks.finish(guestagent.FilesTickReport{Room: 7 * testGiB, Free: count(9 * testGiB)})
 	tick()
 	if rig.u.room == nil || rig.u.room.Room != 7*testGiB {
 		t.Errorf("the owed tick's report was not taken: %+v", rig.u.room)
