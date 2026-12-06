@@ -80,8 +80,8 @@ func TestTheStorageCardLoadsItselfAndStopsAskingOnceMeasured(t *testing.T) {
 	port.mu.Unlock()
 
 	u.set(dashboard.AppUsage{Measuring: true,
-		Data:  &dashboard.TierUsage{Total: 3e9, Cap: 40e9, Members: 3},
-		Files: &dashboard.TierUsage{Total: 50e9, Cap: -1, Members: 1}})
+		Data:  &dashboard.TierUsage{Total: 3 << 30, Cap: 40 << 30, Members: 3},
+		Files: &dashboard.TierUsage{Total: 50 << 30, Cap: -1, Members: 1}})
 	body := r.get(t, "/f/storage?app=home-assistant", c)
 	for _, want := range []string{
 		`hx-get="/f/storage?app=home-assistant" hx-trigger="every 5s"`,
@@ -97,8 +97,8 @@ func TestTheStorageCardLoadsItselfAndStopsAskingOnceMeasured(t *testing.T) {
 	}
 
 	u.set(dashboard.AppUsage{
-		Data:  &dashboard.TierUsage{Total: 3e9, Cap: 40e9, Members: 3, Measured: true, Current: 2e9, Uncompressed: 5e9, History: 1e9},
-		Files: &dashboard.TierUsage{Total: 50e9, Cap: 300e9, Members: 0, Measured: true, Current: 50e9, Uncompressed: 50e9}})
+		Data:  &dashboard.TierUsage{Total: 3 << 30, Cap: 40 << 30, Members: 3, Measured: true, Current: 2 << 30, Uncompressed: 5 << 30, History: 1 << 30},
+		Files: &dashboard.TierUsage{Total: 50 << 30, Cap: 300 << 30, Members: 0, Measured: true, Current: 50 << 30, Uncompressed: 50 << 30}})
 	for _, body := range []string{r.get(t, "/f/storage?app=home-assistant", c), card(r.get(t, "/apps/home-assistant?storage", c), "storage")} {
 		for _, want := range []string{
 			"<h3>Data</h3><p>2.00 GB on disk · 5.00 GB before compression</p>",
@@ -117,7 +117,7 @@ func TestTheStorageCardLoadsItselfAndStopsAskingOnceMeasured(t *testing.T) {
 	}
 
 	// An app that mounts no files has no files group, and no rows for them; nor a cache row.
-	u.set(dashboard.AppUsage{Data: &dashboard.TierUsage{Total: 3e9, Cap: -1, Members: 3}})
+	u.set(dashboard.AppUsage{Data: &dashboard.TierUsage{Total: 3 << 30, Cap: -1, Members: 3}})
 	body = r.get(t, "/f/storage?app=home-assistant", c)
 	if !strings.Contains(body, "Not measured (3.00 GB with its history)") || strings.Contains(body, "Your files") ||
 		strings.Contains(body, "Room") || strings.Contains(body, "Cache") {
@@ -145,8 +145,8 @@ func TestTheCacheHasItsRowAndAClear(t *testing.T) {
 	r.app.port = port
 	u := answerUsage(port, ring())
 	u.set(dashboard.AppUsage{
-		Data:  &dashboard.TierUsage{Total: 4e9, Cap: 40e9, Members: 3, Measured: true, Current: 2e9, Uncompressed: 2e9, History: 5e8},
-		Cache: &dashboard.TierUsage{Cap: -1, Measured: true, Current: 15e8, Uncompressed: 15e8}})
+		Data:  &dashboard.TierUsage{Total: 4 << 30, Cap: 40 << 30, Members: 3, Measured: true, Current: 2 << 30, Uncompressed: 2 << 30, History: 1 << 29},
+		Cache: &dashboard.TierUsage{Cap: -1, Measured: true, Current: 3 << 29, Uncompressed: 3 << 29}})
 	body := r.get(t, "/f/storage?app=home-assistant", c)
 	for _, want := range []string{
 		"<h3>Cache</h3><p>1.50 GB on disk</p>",

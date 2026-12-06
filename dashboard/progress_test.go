@@ -28,14 +28,14 @@ func TestPullProgressAddsFinishedLayersAndTheOneInFlight(t *testing.T) {
 	r.app.pulls = pullPaths{records: pullDir, layers: filepath.Join(root, "overlay-layers", "layers.json"), tmp: filepath.Join(root, "tmp")}
 	// The record the host writes: the pull started a minute ago, 600 MB to download.
 	started := time.Now().Add(-time.Minute).UTC()
-	rec, _ := json.Marshal(dashboard.Pull{App: "home-assistant", Size: 600e6, InstalledSize: 2500e6, Started: started})
+	rec, _ := json.Marshal(dashboard.Pull{App: "home-assistant", Size: 600 << 20, InstalledSize: 2500 << 20, Started: started})
 	must(t, os.WriteFile(filepath.Join(pullDir, "pull-home-assistant.json"), rec, 0o600))
 	// podman's store: two layers from an OLD pull (before the start), two finished by this one.
 	layers := []map[string]any{
-		{"id": "a", "compressed-size": 100e6, "created": started.Add(-time.Hour).Format(time.RFC3339Nano)},
-		{"id": "b", "compressed-size": 50e6, "created": started.Add(-time.Hour).Format(time.RFC3339Nano)},
-		{"id": "c", "compressed-size": 120e6, "created": started.Add(10 * time.Second).Format(time.RFC3339Nano)},
-		{"id": "d", "compressed-size": 80e6, "created": started.Add(20 * time.Second).Format(time.RFC3339Nano)},
+		{"id": "a", "compressed-size": 100 << 20, "created": started.Add(-time.Hour).Format(time.RFC3339Nano)},
+		{"id": "b", "compressed-size": 50 << 20, "created": started.Add(-time.Hour).Format(time.RFC3339Nano)},
+		{"id": "c", "compressed-size": 120 << 20, "created": started.Add(10 * time.Second).Format(time.RFC3339Nano)},
+		{"id": "d", "compressed-size": 80 << 20, "created": started.Add(20 * time.Second).Format(time.RFC3339Nano)},
 	}
 	raw, _ := json.Marshal(layers)
 	must(t, os.WriteFile(r.app.pulls.layers, raw, 0o644))
@@ -43,10 +43,10 @@ func TestPullProgressAddsFinishedLayersAndTheOneInFlight(t *testing.T) {
 	// must not count.
 	inflight := filepath.Join(root, "tmp", "systemd-private-boot1-briard-home-assistant-app-image.service-XyZ", "tmp")
 	must(t, os.MkdirAll(inflight, 0o755))
-	must(t, os.WriteFile(filepath.Join(inflight, "storage123"), make([]byte, 40e6), 0o600))
+	must(t, os.WriteFile(filepath.Join(inflight, "storage123"), make([]byte, 40<<20), 0o600))
 	other := filepath.Join(root, "tmp", "systemd-private-boot1-briard-mosquitto-broker-image.service-Abc", "tmp")
 	must(t, os.MkdirAll(other, 0o755))
-	must(t, os.WriteFile(filepath.Join(other, "storage9"), make([]byte, 5e6), 0o600))
+	must(t, os.WriteFile(filepath.Join(other, "storage9"), make([]byte, 5<<20), 0o600))
 
 	r.do("POST", "/install/home-assistant", c, nil)
 	<-port.waiting
@@ -57,7 +57,7 @@ func TestPullProgressAddsFinishedLayersAndTheOneInFlight(t *testing.T) {
 	}
 	// The in-flight layer completes: tmp empties, the store gains it, the number does not fall.
 	must(t, os.Remove(filepath.Join(inflight, "storage123")))
-	layers = append(layers, map[string]any{"id": "e", "compressed-size": 40e6, "created": started.Add(30 * time.Second).Format(time.RFC3339Nano)})
+	layers = append(layers, map[string]any{"id": "e", "compressed-size": 40 << 20, "created": started.Add(30 * time.Second).Format(time.RFC3339Nano)})
 	raw, _ = json.Marshal(layers)
 	must(t, os.WriteFile(r.app.pulls.layers, raw, 0o644))
 	if body = r.page(c); !strings.Contains(body, `value="40"`) {
@@ -65,7 +65,7 @@ func TestPullProgressAddsFinishedLayersAndTheOneInFlight(t *testing.T) {
 	}
 	// Every byte in: the last layers are unpacking, so the row says installing and its bar only
 	// moves -- never 100 from bytes alone, and never a fraction held at its last percent.
-	layers = append(layers, map[string]any{"id": "f", "compressed-size": 400e6, "created": started.Add(40 * time.Second).Format(time.RFC3339Nano)})
+	layers = append(layers, map[string]any{"id": "f", "compressed-size": 400 << 20, "created": started.Add(40 * time.Second).Format(time.RFC3339Nano)})
 	raw, _ = json.Marshal(layers)
 	must(t, os.WriteFile(r.app.pulls.layers, raw, 0o644))
 	if body = r.page(c); !strings.Contains(body, ">Installing</span>") || !strings.Contains(body, "<progress></progress>") || strings.Contains(body, "<progress max=") {
@@ -82,7 +82,7 @@ func TestPullProgressAddsFinishedLayersAndTheOneInFlight(t *testing.T) {
 }
 
 func TestGB(t *testing.T) {
-	for n, want := range map[int64]string{621628919: "622 MB", 2486168064: "2.49 GB", 9981691: "10 MB", 4096: "4 kB"} {
+	for n, want := range map[int64]string{621628919: "593 MB", 2486168064: "2.32 GB", 9981691: "10 MB", 4096: "4 kB"} {
 		if got := gb(n); got != want {
 			t.Errorf("gb(%d) = %q, want %q", n, got, want)
 		}

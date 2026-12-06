@@ -458,7 +458,7 @@ pkgs.testers.runNixOSTest {
     m = re.search(r"the data volume has ([0-9.]+) GB of room; shrinking it from", log)
     assert m, f"the shrink was not the node's own:\n{log}"
     # A quarter of the room past the 4 GiB a grow leaves, in whole GiB, rounded up.
-    goes = int(-(-(float(m.group(1)) * 1e9 - 4 * gib) // (4 * gib)))
+    goes = int(-(-(float(m.group(1)) * gib - 4 * gib) // (4 * gib)))
     assert goes >= 2, f"the volume had {m.group(1)} GB of room: this row no longer has the room it is here for"
     night = (22 - goes) * gib
     assert size() == night, f"the data disk is {size()} bytes after a night's shrink of a volume with {m.group(1)} GB of room, want {night}"

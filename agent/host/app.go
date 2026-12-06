@@ -1232,13 +1232,15 @@ func (cfg Config) fetchManifest(ctx context.Context, name string) (manifest.Mani
 // filled to the last byte takes the journal, the units and every next upgrade down with it.
 const storageHeadroom = 1 << 30
 
-// gb renders bytes for a sentence a household reads: two decimals of GB, MB below that.
+// gb renders bytes for a sentence a household reads: two decimals of GB, MB below that. The
+// units are binary and named as Windows names them, so a size said here is the size a file
+// manager shows there, and a volume asked for as 4G is said as 4.00 GB.
 func gb(n int64) string {
 	switch {
-	case n >= 1e9:
-		return fmt.Sprintf("%.2f GB", float64(n)/1e9)
-	case n >= 1e6:
-		return fmt.Sprintf("%.0f MB", float64(n)/1e6)
+	case n >= 1<<30:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
 	}
 	return fmt.Sprintf("%d bytes", n)
 }

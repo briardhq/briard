@@ -1734,7 +1734,7 @@ func TestInstallRefusesWhatWouldNotFit(t *testing.T) {
 	m.Size, m.InstalledSize = 600e6, 2500e6
 	f := &fakeInstaller{primary: true, active: true, healthy: true, free: 2000e6}
 	o := installApp(catalogFor(t, m), f)
-	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "not enough space") || !strings.Contains(o.Detail, "2.50 GB") || !strings.Contains(o.Detail, "2.00 GB") {
+	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "not enough space") || !strings.Contains(o.Detail, "2.33 GB") || !strings.Contains(o.Detail, "1.86 GB") {
 		t.Fatalf("outcome = %+v, want a refusal naming what is needed and what is free", o)
 	}
 	joined := strings.Join(f.steps, ",")
@@ -1747,7 +1747,7 @@ func TestInstallRefusesWhatWouldNotFit(t *testing.T) {
 	// pull completes, so 2.5 GB installed + 1 GiB headroom is not enough in 4 GB once the 0.6 GB
 	// being downloaded sits beside it.
 	f = &fakeInstaller{primary: true, active: true, healthy: true, free: 4000e6}
-	if o := installApp(catalogFor(t, m), f); o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "600 MB more while it downloads") {
+	if o := installApp(catalogFor(t, m), f); o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "572 MB more while it downloads") {
 		t.Fatalf("outcome without room for the download = %+v; want a refusal that names it", o)
 	}
 	// 2.5 GB installed + 0.6 GB downloading + 1 GiB headroom fits in 4.5 GB: installs, and the

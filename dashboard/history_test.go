@@ -141,7 +141,7 @@ func TestHistoryListsWhatTheHostReports(t *testing.T) {
 	_, about := get(t, r, "/apps/home-assistant", c)
 	for _, want := range []string{
 		"<h3>Version</h3><p>2026.8.0</p>", // the About card, off the newest member's manifest
-		"Its image takes 2.49 GB",
+		"Its image takes 2.32 GB",
 		"Open Home Assistant", // the app's card, on its page too
 		`href="/history#home-assistant">History</a>`,
 	} {
