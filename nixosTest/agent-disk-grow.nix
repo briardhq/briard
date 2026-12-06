@@ -44,7 +44,8 @@ pkgs.testers.runNixOSTest {
         "ip tuntap add briard-priv0 mode tap && ip addr add 10.11.9.1/24 dev briard-priv0 && ip addr add 10.0.0.129/32 dev briard-priv0 && ip link set briard-priv0 up"
     )
     host.succeed("ln -s ${guestDisk}/nixos.qcow2 /tmp/guest.qcow2")
-    host.succeed("truncate -s 512M /tmp/data.img")
+    # The size a node makes its data volume at: a smaller one is grown by the node itself.
+    host.succeed("truncate -s 4G /tmp/data.img")
     host.succeed("mkdir -p /opt/briard/agent && cp -r ${dressBase}/. /opt/briard/agent/ && chmod -R u+w /opt/briard/agent")
     # The fixture's signed catalog, served from a copy as the lab serves its own: publishing a
     # version replaces what is served (every version is signed by one key).
