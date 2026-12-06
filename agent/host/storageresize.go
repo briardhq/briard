@@ -16,6 +16,7 @@ import (
 	"briard.io/agent/reportcard"
 	"briard.io/shared/api"
 	"briard.io/shared/atomicfile"
+	"briard.io/shared/notify"
 )
 
 // `briard storage resize`: the data volume grown, or shrunk, while the apps run.
@@ -70,6 +71,9 @@ type resizeRecord struct {
 	// shrinkCancelled once a cancel was accepted or the filesystem refused, from which the only
 	// way on is back. A grow has no states to record: its file's length says them.
 	State string `json:"state,omitempty"`
+	// Own says the node began this resize by itself, with nobody asking: its end is an event in
+	// the alert record, whoever carries it there.
+	Own bool `json:"own,omitempty"`
 }
 
 const (
@@ -638,7 +642,8 @@ func (cfg Config) applyStorageResizeCancel(d api.Directive, logf func(string, ..
 
 // resumeResize carries on a resize a restart interrupted, as the agent's own act, once the node
 // serves: the guest's last step needs the volume mounted. It reports whether it started one.
-func (cfg Config) resumeResize(ctx context.Context, r guestReader, logf func(string, ...any)) bool {
+// One the node began by itself ends in the event it would have ended in uninterrupted.
+func (cfg Config) resumeResize(ctx context.Context, r guestReader, n notify.Notifier, logf func(string, ...any)) bool {
 	rz := cfg.resize
 	if cfg.acts.inFlight() {
 		return false
@@ -648,7 +653,7 @@ func (cfg Config) resumeResize(ctx context.Context, r guestReader, logf func(str
 		return false
 	}
 	if rec.Kind == "shrink" {
-		return cfg.resumeShrink(ctx, rec, r, logf)
+		return cfg.resumeShrink(ctx, rec, r, n, logf)
 	}
 	g, ok := r.(volumeGrower)
 	if !ok || !g.SupportsVolumeGrow() {
@@ -664,6 +669,7 @@ func (cfg Config) resumeResize(ctx context.Context, r guestReader, logf func(str
 			return
 		}
 		logf("resize: %s", detail)
+		cfg.resizedByItself(ctx, rec, n, logf)
 	})
 	if !started {
 		rz.idle() // the slot was taken between the question and the claim: it waits again
@@ -904,7 +910,7 @@ func (cfg Config) cancelStorageShrink(d api.Directive, rec resizeRecord, logf fu
 }
 
 // resumeShrink is resumeResize for a shrink the caller has claimed.
-func (cfg Config) resumeShrink(ctx context.Context, rec resizeRecord, r guestReader, logf func(string, ...any)) bool {
+func (cfg Config) resumeShrink(ctx context.Context, rec resizeRecord, r guestReader, n notify.Notifier, logf func(string, ...any)) bool {
 	rz := cfg.resize
 	g, ok := r.(volumeShrinker)
 	if !ok || !g.SupportsVolumeShrink() || !g.SupportsVolumeGrow() {
@@ -924,6 +930,7 @@ func (cfg Config) resumeShrink(ctx context.Context, rec resizeRecord, r guestRea
 			return
 		}
 		logf("resize: %s", detail)
+		cfg.resizedByItself(ctx, rec, n, logf)
 	})
 	if !started {
 		rz.idle() // the slot was taken between the question and the claim: it waits again

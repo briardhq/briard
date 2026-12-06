@@ -429,7 +429,7 @@ func TestStorageResizeShrinkSurvivesAnInterruptedMove(t *testing.T) {
 		if rig.size(t) != 4*testGiB || len(rig.cuts) != 0 {
 			t.Fatalf("%s: the launch cut the disk of a shrink: size %d, cuts %v", name, rig.size(t), rig.cuts)
 		}
-		if !rig.rz.due(time.Now()) || !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) {
+		if !rig.rz.due(time.Now()) || !rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) {
 			t.Fatalf("%s: the resume did not start", name)
 		}
 		if _, ok := rig.onDisk(t); ok || rig.size(t) != 3*testGiB || len(rig.shown) != 1 {
@@ -458,7 +458,7 @@ func TestStorageResizeShrinkResumesFromItsRecord(t *testing.T) {
 		if o := rig.cancel(); o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "past the point") {
 			t.Errorf("cut=%v: a cancel of a committed shrink = %+v", cut, o)
 		}
-		if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) {
+		if !rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) {
 			t.Fatalf("cut=%v: the resume did not start", cut)
 		}
 		if got, want := steps(rig.guest.asked()...), steps(guestagent.VolumeShrinkBacking, guestagent.VolumeShrinkCut); got != want {
@@ -477,7 +477,7 @@ func TestStorageResizeShrinkResumesFromItsRecord(t *testing.T) {
 	}
 	rig.restart(t)
 	rig.cfg.cutBackHalfGrownDisk(rig.logf)()
-	if !rig.rz.due(time.Now()) || !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) {
+	if !rig.rz.due(time.Now()) || !rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) {
 		t.Fatal("the resume of a cancelled shrink did not start")
 	}
 	if got := steps(rig.guest.asked()...); got != "" {
@@ -511,7 +511,7 @@ func TestStorageResizeShrinkCancelWhileItWaitsToResume(t *testing.T) {
 		t.Error("the cancelled shrink is not due")
 	}
 	rig.restart(t) // and a restart in between changes nothing
-	if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) {
+	if !rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) {
 		t.Fatal("the resume did not start")
 	}
 	rig.asIs(t, "after the cancel")
@@ -583,7 +583,7 @@ func TestStorageResizeShrinkCutsTheDiskOnlyOnTheGuestsRead(t *testing.T) {
 		}
 		rig.guest.needs, rig.guest.seen, rig.guest.at = nil, nil, nil
 		rig.restart(t)
-		if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) {
+		if !rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) {
 			t.Fatalf("%s: the resume did not start", c.name)
 		}
 		if _, ok := rig.onDisk(t); ok || rig.size(t) != 3*testGiB {
@@ -610,7 +610,7 @@ func TestStorageResizeShrinkThatCannotBePutBackIsTriedAgain(t *testing.T) {
 	}
 	rig.guest.err = nil
 	rig.restart(t)
-	if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) {
+	if !rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) {
 		t.Fatal("the resume did not start")
 	}
 	rig.asIs(t, "after the second try")

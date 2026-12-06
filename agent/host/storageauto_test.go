@@ -358,9 +358,63 @@ func TestAGrowOfItsOwnThatStopsShortIsResumedNotRepeated(t *testing.T) {
 	if rig.size(t) != 8*testGiB || len(rig.guest.calls) != 1 {
 		t.Errorf("a second grow beside the first: disk %d, guest asked %v", rig.size(t), rig.guest.calls)
 	}
+	if got := rig.events(); len(got) != 0 {
+		t.Errorf("a grow that stopped short is already an event: %+v", got)
+	}
 	rig.guest.err = nil
-	if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) || rig.recorded() {
+	if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.n, rig.logf) || rig.recorded() {
 		t.Error("the grow did not resume to its end")
+	}
+	if got := rig.events(); len(got) != 1 || !strings.Contains(got[0].Body, "grew it from "+gb(4*testGiB)+" to "+gb(8*testGiB)) {
+		t.Errorf("the resumed grow ended in %+v, want its one event", got)
+	}
+}
+
+// events is every event the rig's node wrote about a resize of its own.
+func (rig *autoRig) events() []notify.Alert {
+	var out []notify.Alert
+	for _, al := range rig.n.alerts {
+		if al.Key == "storage-resized" {
+			out = append(out, al)
+		}
+	}
+	return out
+}
+
+// ★ A resize the node began by itself and a restart interrupted ends in the event it would have
+// ended in: the record says whose it is, and is read back from its file. A command's resize
+// has its answer and no event, and neither has a shrink that was taken back.
+func TestAResizeOfItsOwnThatARestartInterruptsEndsInItsEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rec  resizeRecord
+		want string // what the one event says, or "" for none
+	}{
+		{"its own grow", resizeRecord{Kind: "grow", From: 4 * testGiB, To: 8 * testGiB, Own: true}, "grew it from " + gb(4*testGiB) + " to " + gb(8*testGiB)},
+		{"a command's grow", resizeRecord{Kind: "grow", From: 4 * testGiB, To: 8 * testGiB}, ""},
+		{"its own shrink", resizeRecord{Kind: "shrink", From: 4 * testGiB, To: 3 * testGiB, State: shrinkCommitted, Own: true}, "shrank it from " + gb(4*testGiB) + " to " + gb(3*testGiB)},
+		{"a command's shrink", resizeRecord{Kind: "shrink", From: 4 * testGiB, To: 3 * testGiB, State: shrinkCommitted}, ""},
+		{"its own shrink, taken back", resizeRecord{Kind: "shrink", From: 4 * testGiB, To: 3 * testGiB, State: shrinkCancelled, Own: true}, ""},
+	} {
+		rig := newAutoRig(t)
+		if tc.rec.Kind == "shrink" {
+			rig.guest.setFilesystem(3*testGiB - fakeLayers)
+		}
+		if err := rig.rz.write(tc.rec); err != nil {
+			t.Fatal(err)
+		}
+		rig.restart(t)
+		rig.cfg.cutBackHalfGrownDisk(rig.logf)()
+		if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.n, rig.logf) || rig.recorded() {
+			t.Fatalf("%s: the resume did not run to its end", tc.name)
+		}
+		got := rig.events()
+		switch {
+		case tc.want == "" && len(got) != 0:
+			t.Errorf("%s: resumed, it wrote %+v, want no event", tc.name, got)
+		case tc.want != "" && (len(got) != 1 || !strings.Contains(got[0].Body, tc.want)):
+			t.Errorf("%s: resumed, it wrote %+v, want one event saying %q", tc.name, got, tc.want)
+		}
 	}
 }
 

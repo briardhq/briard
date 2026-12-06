@@ -1596,7 +1596,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		// once this node serves (resumeResize): its last step needs the volume mounted.
 		if known && cl.Serving() && cfg.resize.due(time.Now()) {
 			cfg.beat.Beat()
-			cfg.resumeResize(ctx, r, logf)
+			cfg.resumeResize(ctx, r, n, logf)
 		}
 		// The clock sample, once an interval per app, on the node that holds the
 		// volume. Cheap on every other cycle: a time comparison and nothing else.

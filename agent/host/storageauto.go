@@ -188,7 +188,7 @@ func (cfg Config) autoGrow(ctx context.Context, r guestReader, a *autoResizer, r
 		return
 	}
 	fireAlert(ctx, n, logf, storageCanGrow(cfg.Node, "this computer has room to grow it again"))
-	rec := resizeRecord{Kind: "grow", From: from, To: from + step}
+	rec := resizeRecord{Kind: "grow", From: from, To: from + step, Own: true}
 	if err := rz.begin(rec); err != nil {
 		a.wait(now.Add(autoRetry))
 		logf("resize: recording a grow of the data volume: %v", err)
@@ -203,7 +203,7 @@ func (cfg Config) autoGrow(ctx context.Context, r guestReader, a *autoResizer, r
 			return
 		}
 		logf("resize: %s", detail)
-		fireAlert(ctx, n, logf, storageResized(cfg.Node, rec, rz.free(dir)))
+		cfg.resizedByItself(ctx, rec, n, logf)
 	})
 	if !started {
 		rz.end() // the slot was taken between the question and the claim: nothing was begun
@@ -240,7 +240,7 @@ func (cfg Config) autoShrink(ctx context.Context, r guestReader, b *backupSchedu
 		return
 	}
 	step := ((room-goal)/autoShrinkShare + 1<<30 - 1) >> 30 << 30
-	rec := resizeRecord{Kind: "shrink", From: from, To: max(from-step, made, shrinkFloor)}
+	rec := resizeRecord{Kind: "shrink", From: from, To: max(from-step, made, shrinkFloor), Own: true}
 	if rec.From-rec.To < 1<<30 {
 		return
 	}
@@ -263,7 +263,7 @@ func (cfg Config) autoShrink(ctx context.Context, r guestReader, b *backupSchedu
 			return
 		}
 		logf("resize: %s", detail)
-		fireAlert(ctx, n, logf, storageResized(cfg.Node, rec, rz.free(filepath.Dir(cfg.DataDisk))))
+		cfg.resizedByItself(ctx, rec, n, logf)
 	})
 	if started {
 		a.spent(day) // tonight's shrink is this one, whatever comes of it
@@ -272,6 +272,14 @@ func (cfg Config) autoShrink(ctx context.Context, r guestReader, b *backupSchedu
 
 // storageResized is the record of a resize the node made by itself: what the volume was and is,
 // and what the computer has left (0 when that could not be read, and is then not said).
+// resizedByItself writes the event a finished resize ends in when the node began it by itself:
+// a command's resize has its answer, and no event.
+func (cfg Config) resizedByItself(ctx context.Context, rec resizeRecord, n notify.Notifier, logf func(string, ...any)) {
+	if rec.Own {
+		fireAlert(ctx, n, logf, storageResized(cfg.Node, rec, cfg.resize.free(filepath.Dir(cfg.DataDisk))))
+	}
+}
+
 func storageResized(node string, rec resizeRecord, hostFree int64) notify.Alert {
 	title, why := "Briard: the storage for your apps grew", "was filling up, so Briard grew it"
 	if rec.Kind == "shrink" {

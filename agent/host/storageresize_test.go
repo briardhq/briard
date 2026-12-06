@@ -369,7 +369,7 @@ func TestStorageResizeSurvivesAShutdownDuringTheFill(t *testing.T) {
 	if !rig.rz.due(time.Now()) {
 		t.Fatal("the resize is not due to resume")
 	}
-	if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) {
+	if !rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) {
 		t.Fatal("the resume did not start")
 	}
 	if rig.size(t) != 8*testGiB || rig.recorded() || len(rig.shown) != 1 || rig.shown[0] != 8*testGiB {
@@ -391,7 +391,7 @@ func TestStorageResizeResumesAFillWhereItStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.attach(t, filepath.Dir(rig.rz.path))
-	if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) {
+	if !rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) {
 		t.Fatal("the resume did not start")
 	}
 	if rig.extends[0] != 6*testGiB+resizeChunk || rig.size(t) != 8*testGiB || rig.recorded() {
@@ -466,7 +466,7 @@ func TestStorageResizeResumeOfAFullFileCannotBeCancelled(t *testing.T) {
 		return nil
 	}
 	done := make(chan bool, 1)
-	go func() { done <- rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) }()
+	go func() { done <- rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) }()
 	<-showing
 	if o := rig.cancel(); o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "past the point") {
 		t.Errorf("cancel while it runs = %+v", o)
@@ -533,7 +533,7 @@ func TestStorageResizeFinishesWhenTheGuestDidNotTakeTheDisk(t *testing.T) {
 			t.Errorf("%s: a second resize = %+v", name, o)
 		}
 		rig.guest.err, rig.guest.grown = nil, nil
-		if !rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) || rig.recorded() {
+		if !rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) || rig.recorded() {
 			t.Errorf("%s: the resume did not finish it (recorded=%v)", name, rig.recorded())
 		}
 	}
@@ -649,7 +649,7 @@ func TestStorageResizeFillWaitsForALaunch(t *testing.T) {
 	rig.attach(t, filepath.Dir(rig.rz.path))
 	launched := rig.cfg.cutBackHalfGrownDisk(rig.logf)
 	done := make(chan bool, 1)
-	go func() { done <- rig.cfg.resumeResize(context.Background(), rig.guest, rig.logf) }()
+	go func() { done <- rig.cfg.resumeResize(context.Background(), rig.guest, nil, rig.logf) }()
 	time.Sleep(50 * time.Millisecond)
 	if got := rig.size(t); got != 4*testGiB {
 		t.Errorf("the disk is %d bytes while the guest is being launched, want the 4 GiB the question left", got)
