@@ -331,12 +331,17 @@ type filesTicker interface {
 	SupportsFilesTick() bool
 }
 
-// filesTickScheduler remembers when it last started a tick, whether one's report is awaited, and
-// whether one is owed out of turn.
+// filesTickScheduler remembers when it last started a tick, whether one's report is awaited,
+// whether one is owed out of turn, and the last one's reading of the volume's room.
 type filesTickScheduler struct {
 	last    time.Time
 	waiting bool
 	owed    bool // the volume's size may have changed since the caps were set from it
+	// room is the newest report that read the volume's room, and when it came in: what the
+	// volume's own resizing reads between ticks (storageauto.go). Dropped when the volume's size
+	// changes, so nothing is decided on a reading of the size it had.
+	room   *guestagent.FilesTickReport
+	roomAt time.Time
 }
 
 // tickFiles collects a tick that is running, or starts the next one when it is due. A resize of
@@ -347,10 +352,10 @@ func (cfg Config) tickFiles(ctx context.Context, g filesTicker, u *filesTickSche
 		return
 	}
 	if cfg.resize.resized() {
-		u.owed = true
+		u.owed, u.room = true, nil
 	}
 	if u.waiting {
-		cfg.collectFilesTick(ctx, g, u, n, logf)
+		cfg.collectFilesTick(ctx, g, u, now, n, logf)
 		return
 	}
 	if now.Sub(u.last) < filesTickEvery && !u.owed {
@@ -376,7 +381,7 @@ func (cfg Config) tickFiles(ctx context.Context, g filesTicker, u *filesTickSche
 }
 
 // collectFilesTick asks for a started tick's report, and tells the household what it means.
-func (cfg Config) collectFilesTick(ctx context.Context, g filesTicker, u *filesTickScheduler, n notify.Notifier, logf func(string, ...any)) {
+func (cfg Config) collectFilesTick(ctx context.Context, g filesTicker, u *filesTickScheduler, now time.Time, n notify.Notifier, logf func(string, ...any)) {
 	sctx, cancel := context.WithTimeout(ctx, dbCallTimeout)
 	s, err := g.FilesTickResult(sctx)
 	cancel()
@@ -390,6 +395,10 @@ func (cfg Config) collectFilesTick(ctx context.Context, g filesTicker, u *filesT
 	}
 	u.waiting = false
 	rep := *s.Report
+	// A report from before the volume changed size reads a room it no longer has.
+	if rep.Free > 0 && !u.owed {
+		u.room, u.roomAt = &rep, now
+	}
 	// One line a tick, twelve an hour: what the cap is and what the tick did is the trail a full disk is read back from.
 	logf("files tier: cap=%d free=%d target=%d slack=%d took=%d pruned=%d shed=%d expired=%d short=%t errors=%q",
 		rep.FilesCap, rep.FilesFree, rep.Target, rep.Slack, len(rep.Taken), len(rep.Pruned), len(rep.Shed), len(rep.Expired), rep.Short, rep.Errors)

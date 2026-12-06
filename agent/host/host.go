@@ -1433,6 +1433,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	bs := newBackupScheduler()
 	// When the files tier was last ticked (clocksample.go), for the same reason.
 	ut := &filesTickScheduler{}
+	// When the data volume may next be looked at for a resize of its own (storageauto.go); same reason.
+	ar := &autoResizer{}
 	// How long the host's clock has gone unsynchronised; lives here for the same reason.
 	ca := &clockAlerter{read: reportcard.NTPSynced}
 	// How long each installed app has been down (alert.go); same reason.
@@ -1609,6 +1611,9 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		cfg.backup(ctx, r, bs, cl.Serving(), time.Now(), n, logf)
 		// The files tier, every five minutes on the node that holds the volume, the same way.
 		cfg.tickFiles(ctx, r, ut, cl.Serving(), time.Now(), n, logf)
+		// The data volume's own resizing, every cycle on a lone node: one short read, against the
+		// tick's last measure of the volume's room (storageauto.go).
+		cfg.autoResize(ctx, r, ut, ar, cl.Serving(), time.Now(), logf)
 		cfg.beat.Beat()
 		st.Overlay = cfg.overlayStatus(ctx) // remote-reach signal (nil when no overlay)
 		st.Tenant = tenant                  // tag the report with the assigned tenant
