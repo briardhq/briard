@@ -396,7 +396,7 @@ func (cfg Config) collectFilesTick(ctx context.Context, g filesTicker, u *filesT
 	u.waiting = false
 	rep := *s.Report
 	// A report from before the volume changed size reads a room it no longer has.
-	if rep.Free > 0 && !u.owed {
+	if rep.Free != nil && !u.owed {
 		u.room, u.roomAt = &rep, now
 	}
 	// One line a tick, twelve an hour: what the cap is and what the tick did is the trail a full disk is read back from.
