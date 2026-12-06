@@ -66,7 +66,8 @@ pkgs.testers.runNixOSTest {
     # itself is never written: its hash, taken here, is assertion (4).
     host.succeed("cp ${guestDisk}/nixos.qcow2 /tmp/nixos.qcow2 && chmod 0644 /tmp/nixos.qcow2")
     image_sum = host.succeed("sha256sum /tmp/nixos.qcow2").split()[0]
-    host.succeed("truncate -s 512M /tmp/data.img")
+    # The size a node makes its data volume at: a smaller one is grown by the node itself.
+    host.succeed("truncate -s 4G /tmp/data.img")
     # The state disk: empty, sparse; the guest formats it on its first boot and the rescue must
     # not format it again, the whole claim of the disk.
     host.succeed("truncate -s 2G /tmp/state.img")

@@ -54,7 +54,8 @@ pkgs.testers.runNixOSTest {
         "ip tuntap add briard-priv0 mode tap && ip addr add 10.11.9.1/24 dev briard-priv0 && ip addr add 10.0.0.129/32 dev briard-priv0 && ip link set briard-priv0 up"
     )
     host.succeed("ln -s ${guestDisk}/nixos.qcow2 /tmp/guest.qcow2")
-    host.succeed("truncate -s 512M /tmp/data.img")
+    # The size a node makes its data volume at: a smaller one is grown by the node itself.
+    host.succeed("truncate -s 4G /tmp/data.img")
 
     # The guest bundle tree the install lays on every node: the image bakes no reverse proxy, so
     # an undressed guest cannot serve. Copied out of the store, as the host writes `guest.good`

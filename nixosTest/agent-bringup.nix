@@ -51,7 +51,8 @@ pkgs.testers.runNixOSTest {
 
     # The shipped image, which the agent attaches read-only, + a blank data disk.
     host.succeed("ln -s ${guestDisk}/nixos.qcow2 /tmp/guest.qcow2")
-    host.succeed("truncate -s 512M /tmp/data.img")
+    # The size a node makes its data volume at: a smaller one is grown by the node itself.
+    host.succeed("truncate -s 4G /tmp/data.img")
 
     # The product agent (host mode = plain `run`) boots the guest, drives the ordered bring-up
     # (data -> VIP, no app: the shipped disk runs none) and stays in its observe loop, so

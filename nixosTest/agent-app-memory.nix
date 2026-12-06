@@ -111,7 +111,8 @@ pkgs.testers.runNixOSTest {
         "ip tuntap add briard-priv0 mode tap && ip addr add 10.11.9.1/24 dev briard-priv0 && ip addr add 10.0.0.129/32 dev briard-priv0 && ip link set briard-priv0 up"
     )
     host.succeed("ln -s ${guestDisk}/nixos.qcow2 /tmp/guest.qcow2")
-    host.succeed("truncate -s 3G /tmp/data.img")
+    # The size a node makes its data volume at: a smaller one is grown by the node itself.
+    host.succeed("truncate -s 4G /tmp/data.img")
     host.succeed("mkdir -p /opt/briard/agent && cp -r ${dressBase}/. /opt/briard/agent/ && chmod -R u+w /opt/briard/agent")
     host.succeed("mkdir -p /srv/catalog && cp -rf ${fixture}/catalog/. /srv/catalog/ && chmod -R u+w /srv/catalog")
     host.succeed("systemd-run --unit=catalog --collect darkhttpd /srv/catalog --addr 127.0.0.1 --port 8098")
