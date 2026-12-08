@@ -78,11 +78,20 @@ func dialQMP(ctx context.Context, path string) (*qmpConn, error) {
 		setupDeadline = deadline // a caller in more of a hurry than we are still wins
 	}
 	_ = c.SetDeadline(setupDeadline)
-	// The greeting arrives unprompted; read it before speaking, or the handshake races it.
+	// The greeting arrives unprompted; read it before speaking, or the handshake races it. An
+	// event may come ahead of it: QEMU's monitor keeps one output buffer across its connections,
+	// and an event emitted as the last one closed (a block job's completion, right after the
+	// command that completed it) is sent to the next. It was that connection's, and is skipped.
 	var greeting qmpMessage
-	if err := q.dec.Decode(&greeting); err != nil {
-		q.close()
-		return nil, fmt.Errorf("platform: QMP greeting: %w", err)
+	for {
+		greeting = qmpMessage{}
+		if err := q.dec.Decode(&greeting); err != nil {
+			q.close()
+			return nil, fmt.Errorf("platform: QMP greeting: %w", err)
+		}
+		if greeting.Event == "" {
+			break
+		}
 	}
 	if greeting.QMP == nil {
 		q.close()

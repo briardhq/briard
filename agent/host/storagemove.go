@@ -433,7 +433,14 @@ func (cfg Config) applyStorageMove(ctx context.Context, d api.Directive, logf fu
 	mctx, done := cfg.beat.budget(ctx, resizeBudget(need))
 	defer done()
 	var said []string
-	for _, dk := range moving {
+	for i, dk := range moving {
+		// A switch QEMU did not confirm ends the VM, which is launched again on config.env's
+		// file: the next disk is copied only from a running VM, so the move stops here.
+		if i > 0 {
+			if running, err := vm.Running(mctx); err != nil || !running {
+				return failed("%s; briard's VM is starting again on it, and the move is run again after that for the rest", strings.Join(said, "; "))
+			}
+		}
 		detail, err := cfg.moveOne(mctx, vm, dk, filepath.Join(to, filepath.Base(dk.path)), logf)
 		if err != nil {
 			logf("move: %v", err)

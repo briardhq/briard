@@ -47,7 +47,11 @@ func (v *fakeMoveVM) call(s string) {
 	v.mu.Unlock()
 }
 
-func (v *fakeMoveVM) Running(context.Context) (bool, error) { return v.running, nil }
+func (v *fakeMoveVM) Running(context.Context) (bool, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.running, nil
+}
 func (v *fakeMoveVM) MirrorDisk(_ context.Context, drive, target string) error {
 	v.call("mirror " + drive)
 	v.mu.Lock()
@@ -113,7 +117,13 @@ func (v *fakeMoveVM) Resume(context.Context) error {
 	v.mu.Unlock()
 	return nil
 }
-func (v *fakeMoveVM) Quit(context.Context) error { v.call("quit"); return nil }
+func (v *fakeMoveVM) Quit(context.Context) error {
+	v.call("quit")
+	v.mu.Lock()
+	v.running = false // ended, as QEMU is: the agent launches it again later
+	v.mu.Unlock()
+	return nil
+}
 
 // moveRig is a node as a move sees it: a state directory holding both disks and a LUKS header
 // backup, config.env naming them, and a stand-in VM.
@@ -418,20 +428,29 @@ func TestStorageMoveRestartsTheVMOnASwitchNotConfirmed(t *testing.T) {
 	r := newMoveRig(t)
 	r.vm.refuse = true
 	to := filepath.Join(r.root, "big")
-	if o := r.move(t, to, true); o.State != api.OutcomeDone {
+	// The data disk is switched by the restart; the state disk is not copied from a VM that is
+	// not running, and is moved by the next run.
+	o := r.move(t, to, true)
+	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "starting again") {
 		t.Fatalf("the move: %+v", o)
 	}
-	quits := 0
+	quits, mirrors := 0, 0
 	for _, c := range r.vm.calls {
 		if c == "quit" {
 			quits++
 		}
+		if strings.HasPrefix(c, "mirror ") {
+			mirrors++
+		}
 	}
-	if quits != 2 {
-		t.Errorf("the VM was ended %d times, want once per disk (calls %v)", quits, r.vm.calls)
+	if quits != 1 || mirrors != 1 {
+		t.Errorf("the VM was ended %d times and %d copies started, want one of each (calls %v)", quits, mirrors, r.vm.calls)
 	}
 	if r.key(t, "DATA_DISK") != filepath.Join(to, "data.img") {
 		t.Error("config.env does not name the copy the VM is launched on")
+	}
+	if r.key(t, "STATE_DISK") == filepath.Join(to, "state.img") {
+		t.Error("config.env names a state disk copy that was never made")
 	}
 }
 

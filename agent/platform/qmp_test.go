@@ -73,6 +73,37 @@ func TestQMPNegotiatesBeforeCommanding(t *testing.T) {
 	}
 }
 
+// QEMU's monitor keeps one output buffer across its connections, so an event emitted as one
+// connection closed (a block job completing right after block-job-complete) reaches the next
+// ahead of its greeting. That is the last connection's, and the handshake goes on past it: read
+// as "not a greeting", it made a disk's switch look unconfirmed and the VM was restarted.
+func TestQMPSkipsAnEventAheadOfTheGreeting(t *testing.T) {
+	path := filepath.Join(testsock.Dir(t), "qmp.sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = c.Write([]byte(`{"event":"BLOCK_JOB_COMPLETED","data":{"device":"briard-move-briard-data"}}` + "\n"))
+		_, _ = c.Write([]byte(`{"QMP":{"version":{"qemu":{"major":10}},"capabilities":[]}}` + "\n"))
+		sc := bufio.NewScanner(c)
+		for sc.Scan() {
+			_, _ = c.Write([]byte(`{"return":{}}` + "\n"))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := qmpExecute(ctx, path, "query-block", nil); err != nil {
+		t.Fatalf("a QMP connection with an event ahead of its greeting: %v", err)
+	}
+}
+
 // Events arrive asynchronously and can land between a command and its reply. Mistaking one
 // for the reply would return success from a command that had not answered yet -- and the
 // commands on this channel are the ones whose completion the caller acts on.
