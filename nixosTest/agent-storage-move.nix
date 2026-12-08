@@ -174,10 +174,12 @@ pkgs.testers.runNixOSTest {
     host.succeed("systemctl set-property --runtime briard-guest.service IOWriteBandwidthMax=")
 
     # === The move, under a guest that keeps writing. ===
+    # A write every quarter second is still many across each pause; unpaced, the loop wrote about
+    # 170 MB/s, two thirds of the test's writes to the build machine's disk, and proved nothing more.
     guest(
         "(i=0; while [ ! -e /run/stop-writer ]; do i=$((i+1)); "
         "dd if=/dev/urandom of=/var/lib/briard/churn bs=1M count=4 conv=fsync status=none; "
-        "echo $i > /var/lib/briard/tick; sync -f /var/lib/briard; done) > /dev/null 2>&1 &",
+        "echo $i > /var/lib/briard/tick; sync -f /var/lib/briard; sleep 0.25; done) > /dev/null 2>&1 &",
         wait=1,
     )
     host.sleep(5)
