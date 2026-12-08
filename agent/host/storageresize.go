@@ -396,7 +396,7 @@ func (cfg Config) applyStorageResize(ctx context.Context, d api.Directive, r gue
 		return failed("%v", err)
 	}
 	rz := cfg.resize
-	if rz == nil || rz.path == "" || cfg.DataDisk == "" {
+	if rz == nil || rz.path == "" || cfg.dataDisk() == "" {
 		return failed("this machine holds no data volume to resize")
 	}
 	// The replicated volume's size is every member's: grown on one machine, DRBD would keep the
@@ -414,14 +414,14 @@ func (cfg Config) applyStorageResize(ctx context.Context, d api.Directive, r gue
 	if !ok || !g.SupportsVolumeGrow() {
 		return failed("the VM this machine runs cannot grow its volume; `briard update -vm` brings one that can")
 	}
-	from, err := rz.fileLen(cfg.DataDisk)
+	from, err := rz.fileLen(cfg.dataDisk())
 	if err != nil {
 		return failed("reading the data volume's size: %v", err)
 	}
 	rec := resizeRecord{Kind: "grow", From: from, To: from + amount}
 	// The host's free space, less what it keeps for itself (hostDiskReserve). Unreadable (0), the
 	// fill is what refuses a host that cannot back it, as it is for the state disk.
-	free := rz.free(filepath.Dir(cfg.DataDisk))
+	free := rz.free(filepath.Dir(cfg.dataDisk()))
 	room := "this computer's free space could not be read"
 	if free > 0 {
 		room = fmt.Sprintf("this computer has %s free and keeps %s for itself", gb(free), gb(hostDiskReserve))
@@ -454,7 +454,7 @@ func (cfg Config) runResize(ctx context.Context, g volumeGrower, rec resizeRecor
 	rz := cfg.resize
 	rctx, done := cfg.beat.budget(ctx, resizeBudget(rec.To-rec.From))
 	defer done()
-	cur, err := rz.fileLen(cfg.DataDisk)
+	cur, err := rz.fileLen(cfg.dataDisk())
 	if err != nil {
 		rz.idle()
 		return "", fmt.Errorf("the data volume's disk could not be read (%v); the grow to %s resumes by itself", err, gb(rec.To))
@@ -516,7 +516,7 @@ func (cfg Config) fillDataDisk(ctx context.Context, rec resizeRecord, logf func(
 			return err
 		}
 		rz.file.Lock()
-		cur, err := rz.fileLen(cfg.DataDisk)
+		cur, err := rz.fileLen(cfg.dataDisk())
 		if err == nil && cur < rec.From {
 			err = fmt.Errorf("the data volume's disk is %d bytes, less than the %d it had when the grow began", cur, rec.From)
 		}
@@ -525,7 +525,7 @@ func (cfg Config) fillDataDisk(ctx context.Context, rec resizeRecord, logf func(
 			return err
 		}
 		next := min(cur+resizeChunk, rec.To)
-		err = rz.extend(cfg.DataDisk, next)
+		err = rz.extend(cfg.dataDisk(), next)
 		rz.file.Unlock()
 		if err != nil {
 			return fmt.Errorf("%w: %v", errHostDiskFull, err)
@@ -543,9 +543,9 @@ func (cfg Config) fillDataDisk(ctx context.Context, rec resizeRecord, logf func(
 func (cfg Config) undoFill(rec resizeRecord, why string) error {
 	rz := cfg.resize
 	rz.file.Lock()
-	cur, err := rz.fileLen(cfg.DataDisk)
+	cur, err := rz.fileLen(cfg.dataDisk())
 	if err == nil && cur > rec.From {
-		err = rz.cut(cfg.DataDisk, rec.From)
+		err = rz.cut(cfg.dataDisk(), rec.From)
 	}
 	rz.file.Unlock()
 	if err != nil {
@@ -602,7 +602,7 @@ func (cfg Config) applyStorageResizeCancel(d api.Directive, logf func(string, ..
 	// moves the answer while it is acted on.
 	rz.file.Lock()
 	defer rz.file.Unlock()
-	cur, err := rz.fileLen(cfg.DataDisk)
+	cur, err := rz.fileLen(cfg.dataDisk())
 	if err != nil {
 		return failed("the grow of the data volume could not be cancelled: reading its disk: %v", err)
 	}
@@ -630,7 +630,7 @@ func (cfg Config) applyStorageResizeCancel(d api.Directive, logf func(string, ..
 	rz.mu.Unlock()
 	// It waits to be resumed, and only this loop starts a resume: the disk is put back here.
 	if cur > rec.From {
-		if err := rz.cut(cfg.DataDisk, rec.From); err != nil {
+		if err := rz.cut(cfg.dataDisk(), rec.From); err != nil {
 			return failed("the grow of the data volume could not be cancelled: cutting its disk back: %v", err)
 		}
 	}
@@ -693,17 +693,17 @@ func (cfg Config) cutBackHalfGrownDisk(logf func(string, ...any)) (launched func
 	rec, ok := rz.pending()
 	// A shrink's file is cut by QEMU in one step, once every layer above it has been taken under
 	// the cut: it is never part-way, and never this function's to cut.
-	if !ok || rec.Kind != "grow" || cfg.DataDisk == "" {
+	if !ok || rec.Kind != "grow" || cfg.dataDisk() == "" {
 		return func() {}
 	}
 	rz.file.Lock()
-	cur, err := rz.fileLen(cfg.DataDisk)
+	cur, err := rz.fileLen(cfg.dataDisk())
 	switch {
 	case err != nil:
 		logf("resize: the data volume's disk could not be read before the launch (%v); it is launched as it is", err)
 	case cur <= rec.From || cur >= rec.To:
 	default:
-		if err := rz.cut(cfg.DataDisk, rec.From); err != nil {
+		if err := rz.cut(cfg.dataDisk(), rec.From); err != nil {
 			logf("resize: the data volume's disk is %s, part-way to %s, and could not be cut back to %s (%v); the VM is launched over it as it is", gb(cur), gb(rec.To), gb(rec.From), err)
 		} else {
 			logf("resize: the data volume's disk was %s, part-way from %s to %s; cut back before the launch, and the grow starts again", gb(cur), gb(rec.From), gb(rec.To))
@@ -739,7 +739,7 @@ func (cfg Config) applyStorageShrink(ctx context.Context, d api.Directive, s api
 	if !ok || !g.SupportsVolumeShrink() || !g.SupportsVolumeGrow() {
 		return failed("the VM this machine runs cannot shrink its volume; `briard update -vm` brings one that can")
 	}
-	from, err := rz.fileLen(cfg.DataDisk)
+	from, err := rz.fileLen(cfg.dataDisk())
 	if err != nil {
 		return failed("reading the data volume's size: %v", err)
 	}
@@ -847,7 +847,7 @@ func (cfg Config) runShrink(ctx context.Context, g volumeShrinker, rec resizeRec
 	if err := show(rctx, rec.To); err != nil {
 		return stops("the disk could not be cut (%v)", err)
 	}
-	if cur, err := rz.fileLen(cfg.DataDisk); err != nil || cur != rec.To {
+	if cur, err := rz.fileLen(cfg.dataDisk()); err != nil || cur != rec.To {
 		return stops("the disk's file is %d bytes after the cut (%v)", cur, err)
 	}
 	seen, err := g.VolumeShrink(rctx, rec.To, guestagent.VolumeShrinkCut)

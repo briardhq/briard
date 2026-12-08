@@ -67,15 +67,15 @@ func (cfg Config) growStateDisk(ctx context.Context, g stateGrower, resize func(
 	if err != nil {
 		return fmt.Errorf("measure the guest's disk: %w", err)
 	}
-	fi, err := os.Stat(cfg.StateDisk)
+	fi, err := os.Stat(cfg.stateDisk())
 	if err != nil {
 		return err
 	}
-	size, err := stateDiskGrowth(free, need, fi.Size(), int64(reportcard.DiskFreeMB(filepath.Dir(cfg.StateDisk)))<<20)
+	size, err := stateDiskGrowth(free, need, fi.Size(), int64(reportcard.DiskFreeMB(filepath.Dir(cfg.stateDisk())))<<20)
 	if err != nil || size == 0 {
 		return err
 	}
-	if err := platform.ExtendThick(cfg.StateDisk, size); err != nil {
+	if err := platform.ExtendThick(cfg.stateDisk(), size); err != nil {
 		return fmt.Errorf("%w: %v", errHostDiskFull, err)
 	}
 	if err := resize(ctx, size); err != nil {
@@ -96,7 +96,7 @@ var diskWait = 5 * time.Second
 // to qemu as no name at all, and answering it is never destructive here -- the only thing a
 // missing disk leads to is a wait.
 func (cfg Config) missingDisk() string {
-	for _, p := range []string{cfg.DataDisk, cfg.StateDisk} {
+	for _, p := range []string{cfg.dataDisk(), cfg.stateDisk()} {
 		if p == "" {
 			continue
 		}
@@ -123,7 +123,7 @@ func (cfg Config) awaitDisks(ctx context.Context, local <-chan localRequest, log
 		return nil
 	}
 	what := "data disk"
-	if missing == cfg.StateDisk {
+	if missing == cfg.stateDisk() {
 		what = "state disk"
 	}
 	why := fmt.Sprintf("briard cannot find its %s at %s: reconnect the drive it is on and briard carries on by itself, "+
@@ -361,4 +361,23 @@ func (a *smartAlerter) judge(ctx context.Context, n notify.Notifier, node string
 			})
 		}
 	}
+}
+
+// diskPaths is where this node's two disks are: config.env's DATA_DISK and STATE_DISK, kept live.
+type diskPaths struct{ data, state string }
+
+// dataDisk is the data disk's file as it stands now (Config.disksLive).
+func (cfg Config) dataDisk() string {
+	if cfg.disksLive != nil {
+		return cfg.disksLive.Load().data
+	}
+	return cfg.DataDisk
+}
+
+// stateDisk is the state disk's file as it stands now.
+func (cfg Config) stateDisk() string {
+	if cfg.disksLive != nil {
+		return cfg.disksLive.Load().state
+	}
+	return cfg.StateDisk
 }

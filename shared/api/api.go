@@ -561,6 +561,19 @@ const (
 	//                        moving what is stored past its new end. Past that the resize
 	//                        finishes, and the outcome says so. `briard storage resize cancel`.
 	//                        Local-only, like the resize it ends.
+	DirectiveStorageMove = "storage-move" // Payload = a JSON StorageMove. Move this node's disks to
+	//                        another folder on this machine while the apps run: each disk not
+	//                        already there is copied by the VM's own disk layer, and the VM is
+	//                        switched to the copy under a pause of a moment. The data disk goes
+	//                        first, then the state disk; one that is moved stays moved. Without
+	//                        Confirm nothing changes, and Outcome.Detail says which disks would
+	//                        move and what room there is for them. Not resumed across a
+	//                        restart: what was not moved is moved by asking again.
+	//                        `briard storage move`. Local-only, like the resize.
+	DirectiveStorageMoveCancel = "storage-move-cancel" // Payload empty. End the move in flight
+	//                        while its copy runs: the copy is deleted and the disk stays where
+	//                        it is. Past the copy the move finishes in a moment, and the outcome
+	//                        says so. `briard storage move cancel`. Local-only.
 )
 
 // AlertDismiss is a DirectiveAlertDismiss's payload: the record, by its key and the time it was
@@ -593,6 +606,13 @@ type BackupFolder struct {
 // only say what it would do.
 type StorageResize struct {
 	Amount  string `json:"amount"`
+	Confirm bool   `json:"confirm,omitempty"`
+}
+
+// StorageMove is a DirectiveStorageMove's payload: the folder the disks go to, absolute, and
+// whether to do it or only say what it would do.
+type StorageMove struct {
+	Folder  string `json:"folder"`
 	Confirm bool   `json:"confirm,omitempty"`
 }
 

@@ -1694,7 +1694,7 @@ func (cfg Config) roomForPull(ctx context.Context, g appInstaller, m manifest.Ma
 		return ""
 	}
 	need := m.InstalledSize + m.Size + storageHeadroom
-	if cfg.StateDisk != "" && g.SupportsStorageGrow() {
+	if cfg.stateDisk() != "" && g.SupportsStorageGrow() {
 		vm := platform.Adopt(cfg.guestSpec())
 		if err := cfg.growStateDisk(ctx, g, vm.ResizeStateDisk, need, logf); errors.Is(err, errHostDiskFull) {
 			return fmt.Sprintf("cannot fetch %s: %v", m.Name, err)

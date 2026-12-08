@@ -76,3 +76,18 @@ func ignoreNoFlags(e syscall.Errno) error {
 // of its own, so the host's would be a second copy of the same bytes, paid out of RAM a small board
 // does not have, and guest flushes are honoured either way.
 const diskCache = "none"
+
+// RemoteFS reports whether path is on a network filesystem (NFS, SMB, Ceph, AFS): a disk there
+// stalls the VM whenever the network does. false when it cannot be read: the caller refuses on a
+// positive answer only.
+func RemoteFS(path string) bool {
+	var s syscall.Statfs_t
+	if syscall.Statfs(path, &s) != nil {
+		return false
+	}
+	switch uint32(s.Type) {
+	case 0x6969, 0x517B, 0xFF534D42, 0xFE534D42, 0x00C36400, 0x5346414F:
+		return true
+	}
+	return false
+}

@@ -30,9 +30,11 @@ import (
 // read by the host alone, and the acknowledgement is written where the key is, on the volume.
 // The command is named for the general act, so a key joins without a second verb.
 
-// configSetKeys are the config.env keys this writes: `vip`'s, and `backup-dir`'s (backup.go).
-// They are the household's decisions, made after the install, so a reinstall carries them over.
-var configSetKeys = []string{"VIP_ADDR", "BACKUP_DIR"}
+// configSetKeys are the config.env keys this writes: `vip`'s, `backup-dir`'s (backup.go), and
+// where the disks are, which `briard storage move` writes through setConfigKey
+// (storagemove.go). They are the household's decisions, made after the install, so a
+// reinstall carries them over.
+var configSetKeys = []string{"VIP_ADDR", "BACKUP_DIR", "DATA_DISK", "STATE_DISK"}
 
 // configSetBudget bounds the change: the address probe, the write, and a guest restart.
 const configSetBudget = 10 * time.Minute

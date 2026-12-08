@@ -696,3 +696,250 @@ func DebugDisarm(ctx context.Context, qmpSock string) error {
 	}
 	return nil
 }
+
+// A disk's move to another file, while the VM runs: QEMU's own mirror copies the disk the guest
+// is attached to into the new file and, asked to complete, switches the guest's drive onto it
+// without the guest seeing anything change. Each step below is one QMP command; the caller
+// (the host's storage move) decides the order and holds the record a restart reads.
+
+// DiskMirror is a disk's copy in flight, as QEMU reports it (query-block-jobs).
+type DiskMirror struct {
+	Status string // the job's state: "running", "ready", "concluded", ...; "" when there is none
+	Ready  bool   // the copy has caught up with the disk once
+	// Synced is every write now reaching both files before the guest is told it is done
+	// (actively-synced, write-blocking mode): from here the two files differ only by what is
+	// in flight, and a paused VM has nothing in flight.
+	Synced      bool
+	Done, Total int64  // bytes copied, of the bytes to copy
+	Err         string // why a job failed, once it has concluded
+}
+
+// mirrorJob is the job a disk's mirror runs as, named by the drive so a restart can find it.
+func mirrorJob(drive string) string { return "briard-move-" + drive }
+
+// MirrorDisk starts copying the drive (DataDriveID, StateDriveID) into target, an existing file
+// of the disk's size made thick by the caller. The copy is write-blocking: once it has caught up,
+// every guest write lands in both files before it is acknowledged, so the copy stays caught up
+// under any load and a pause can switch at once. target-is-zero, because a thick file the caller
+// made reads as zeros, so nothing is written to make it so. The new node keeps QEMU's default
+// discard=ignore, so no write of zeros ever punches a hole in the thick file, and the drive's
+// own cache mode (diskCache).
+func (g *Guest) MirrorDisk(ctx context.Context, drive, target string) error {
+	if g == nil {
+		return fmt.Errorf("platform: no guest to move a disk of")
+	}
+	// A node name is at most 31 characters; a time makes it new for every move of this VM's life,
+	// since the node a finished move switched to stays in the VM under its name.
+	node := fmt.Sprintf("briard-mv-%x", time.Now().UnixNano())
+	cache := map[string]any{"direct": diskCache == "none", "no-flush": false}
+	add := map[string]any{
+		"driver": "raw", "node-name": node, "cache": cache,
+		"file": map[string]any{"driver": "file", "filename": target, "cache": cache},
+	}
+	if _, err := qmpExecute(ctx, g.QMPSock, "blockdev-add", add); err != nil {
+		return fmt.Errorf("platform: opening %s for the copy: %w", target, err)
+	}
+	if _, err := qmpExecute(ctx, g.QMPSock, "blockdev-mirror", map[string]any{
+		"job-id": mirrorJob(drive), "device": drive, "target": node, "sync": "full",
+		"copy-mode": "write-blocking", "target-is-zero": true, "auto-dismiss": false,
+	}); err != nil {
+		_, _ = qmpExecute(ctx, g.QMPSock, "blockdev-del", map[string]any{"node-name": node})
+		return fmt.Errorf("platform: starting the copy of %s into %s: %w", drive, target, err)
+	}
+	return nil
+}
+
+// Mirror is the drive's copy as QEMU has it now; Status "" when no copy of it exists.
+func (g *Guest) Mirror(ctx context.Context, drive string) (DiskMirror, error) {
+	if g == nil {
+		return DiskMirror{}, fmt.Errorf("platform: no guest")
+	}
+	raw, err := qmpExecute(ctx, g.QMPSock, "query-block-jobs", nil)
+	if err != nil {
+		return DiskMirror{}, err
+	}
+	return parseMirror(raw, mirrorJob(drive))
+}
+
+func parseMirror(raw json.RawMessage, job string) (DiskMirror, error) {
+	var jobs []struct {
+		Device         string `json:"device"`
+		Status         string `json:"status"`
+		Ready          bool   `json:"ready"`
+		ActivelySynced bool   `json:"actively-synced"`
+		Offset         int64  `json:"offset"`
+		Len            int64  `json:"len"`
+		Error          string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &jobs); err != nil {
+		return DiskMirror{}, fmt.Errorf("platform: query-block-jobs: %q", raw)
+	}
+	for _, j := range jobs {
+		if j.Device == job {
+			return DiskMirror{Status: j.Status, Ready: j.Ready, Synced: j.ActivelySynced,
+				Done: j.Offset, Total: j.Len, Err: j.Error}, nil
+		}
+	}
+	return DiskMirror{}, nil
+}
+
+// CompleteMirror switches the drive onto its copy and waits for QEMU to say how that ended: nil
+// once the job concluded without an error, which the caller still reads back (DiskFile) before it
+// trusts it. QEMU drains the disk and flushes the copy before it switches.
+func (g *Guest) CompleteMirror(ctx context.Context, drive string) error {
+	if g == nil {
+		return fmt.Errorf("platform: no guest")
+	}
+	job := mirrorJob(drive)
+	if _, err := qmpExecute(ctx, g.QMPSock, "block-job-complete", map[string]any{"device": job}); err != nil {
+		return err
+	}
+	return g.endMirror(ctx, drive)
+}
+
+// CancelMirror ends the drive's copy without switching to it, if there is one, and lets the
+// file go: the caller deletes it. A copy that is already gone is nothing to cancel.
+func (g *Guest) CancelMirror(ctx context.Context, drive string) error {
+	if g == nil {
+		return fmt.Errorf("platform: no guest")
+	}
+	m, err := g.Mirror(ctx, drive)
+	if err != nil || m.Status == "" {
+		return err
+	}
+	if m.Status != "concluded" {
+		if _, err := qmpExecute(ctx, g.QMPSock, "block-job-cancel", map[string]any{"device": mirrorJob(drive), "force": true}); err != nil {
+			return err
+		}
+	}
+	err = g.endMirror(ctx, drive)
+	if err != nil && strings.Contains(err.Error(), "cancel") {
+		err = nil // a cancelled job concludes with "operation canceled": the end asked for
+	}
+	if err == nil {
+		g.dropMirrorNodes(ctx)
+	}
+	return err
+}
+
+// endMirror waits until the drive's job has concluded, dismisses it, and reports its error.
+func (g *Guest) endMirror(ctx context.Context, drive string) error {
+	job := mirrorJob(drive)
+	for {
+		m, err := g.Mirror(ctx, drive)
+		if err != nil {
+			return err
+		}
+		if m.Status == "" {
+			return fmt.Errorf("platform: the copy of %s is gone", drive)
+		}
+		if m.Status == "concluded" {
+			if _, err := qmpExecute(ctx, g.QMPSock, "job-dismiss", map[string]any{"id": job}); err != nil {
+				return err
+			}
+			if m.Err != "" {
+				return fmt.Errorf("platform: the copy of %s: %s", drive, m.Err)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// dropMirrorNodes closes every copy's file that no drive uses: the node a cancelled copy wrote
+// into. One a finished move switched to is the drive's own, and QEMU refuses to close it.
+func (g *Guest) dropMirrorNodes(ctx context.Context) {
+	raw, err := qmpExecute(ctx, g.QMPSock, "query-named-block-nodes", map[string]any{"flat": true})
+	if err != nil {
+		return
+	}
+	var nodes []struct {
+		NodeName string `json:"node-name"`
+	}
+	if json.Unmarshal(raw, &nodes) != nil {
+		return
+	}
+	for _, n := range nodes {
+		if strings.HasPrefix(n.NodeName, "briard-mv-") {
+			_, _ = qmpExecute(ctx, g.QMPSock, "blockdev-del", map[string]any{"node-name": n.NodeName})
+		}
+	}
+}
+
+// DiskFile is the file the drive reads and writes now: what a switch is read back by.
+func (g *Guest) DiskFile(ctx context.Context, drive string) (string, error) {
+	if g == nil {
+		return "", fmt.Errorf("platform: no guest")
+	}
+	raw, err := qmpExecute(ctx, g.QMPSock, "query-block", nil)
+	if err != nil {
+		return "", err
+	}
+	var blocks []struct {
+		Device   string `json:"device"`
+		Inserted *struct {
+			File string `json:"file"`
+		} `json:"inserted"`
+	}
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return "", fmt.Errorf("platform: query-block: %q", raw)
+	}
+	for _, b := range blocks {
+		if b.Device == drive && b.Inserted != nil {
+			return b.Inserted.File, nil
+		}
+	}
+	return "", fmt.Errorf("platform: no drive %s in the VM", drive)
+}
+
+// Pause stops the VM's CPUs where they are, its disks drained and flushed, every file the VM
+// has open included; Resume runs them on. The guest sees time pass and nothing else.
+func (g *Guest) Pause(ctx context.Context) error {
+	if g == nil {
+		return fmt.Errorf("platform: no guest")
+	}
+	_, err := qmpExecute(ctx, g.QMPSock, "stop", nil)
+	return err
+}
+
+// Resume runs a paused VM on.
+func (g *Guest) Resume(ctx context.Context) error {
+	if g == nil {
+		return fmt.Errorf("platform: no guest")
+	}
+	_, err := qmpExecute(ctx, g.QMPSock, "cont", nil)
+	return err
+}
+
+// Running reports whether the VM's CPUs run: false for a VM paused or not yet started, an error
+// for one QMP does not answer for.
+func (g *Guest) Running(ctx context.Context) (bool, error) {
+	if g == nil {
+		return false, fmt.Errorf("platform: no guest")
+	}
+	raw, err := qmpExecute(ctx, g.QMPSock, "query-status", nil)
+	if err != nil {
+		return false, err
+	}
+	var s struct {
+		Running bool `json:"running"`
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return false, fmt.Errorf("platform: query-status: %q", raw)
+	}
+	return s.Running, nil
+}
+
+// Quit ends QEMU at once, as a power cut ends a machine: the guest is not asked. The host's
+// supervision launches it again, from the files config.env names.
+func (g *Guest) Quit(ctx context.Context) error {
+	if g == nil {
+		return fmt.Errorf("platform: no guest")
+	}
+	_, err := qmpExecute(ctx, g.QMPSock, "quit", nil)
+	return err
+}

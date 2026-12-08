@@ -54,6 +54,20 @@ func TestReinstallKeepsWhatConfigSetChanged(t *testing.T) {
 	if n := strings.Count(got, "\nBACKUP_DIR="); n != 1 {
 		t.Errorf("config.env has %d BACKUP_DIR lines:\n%s", n, got)
 	}
+	// A disk `briard storage move` put elsewhere stays where it is: a reinstall naming the folder
+	// it lays disks in would start the node on a disk that is not there. One not moved is where
+	// this install lays it.
+	got = reinstall("DATA_DISK=/mnt/big/Briard/data.img\nSTATE_DISK=" + r.stateDisk() + "\n")
+	for _, want := range []string{"\nDATA_DISK=/mnt/big/Briard/data.img\n", "\nSTATE_DISK=" + r.stateDisk() + "\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("config.env lacks %q:\n%s", want, got)
+		}
+	}
+	for _, k := range []string{"DATA_DISK", "STATE_DISK"} {
+		if n := strings.Count(got, "\n"+k+"="); n != 1 {
+			t.Errorf("config.env has %d %s lines:\n%s", n, k, got)
+		}
+	}
 
 	t.Setenv("BRIARD_VIP_ADDR", "10.0.0.9/24")
 	t.Setenv("BRIARD_BACKUP_DIR", "/mnt/nas")

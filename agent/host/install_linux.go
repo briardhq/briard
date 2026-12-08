@@ -216,3 +216,12 @@ func installUser() string { return "" }
 
 // listEntry has no Installed apps entry to keep current: a package manager's list is not ours.
 func listEntry(string) error { return nil }
+
+// restrictDiskFolder makes a folder `briard storage move` puts disks in as the state directory's
+// own: root's alone, and no copy-on-write where the filesystem has it (provisionDisks says why).
+func restrictDiskFolder(_ context.Context, dir string) error {
+	if err := platform.SetNoCOW(dir); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o700)
+}

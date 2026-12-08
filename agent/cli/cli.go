@@ -30,6 +30,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -162,8 +163,8 @@ var commands = []command{
 		run: runConfig, probe: []string{"-h"},
 	},
 	{
-		name: "storage", args: "resize +<n>G -yes | resize -<n>G -yes | resize cancel", group: groupRepair,
-		synopsis: "give your apps' data more of this machine's disk, or take some back",
+		name: "storage", args: "resize +<n>G -yes | resize -<n>G -yes | resize cancel | move <folder> -yes | move cancel", group: groupRepair,
+		synopsis: "give your apps' data more of this machine's disk, take some back, or move it to another drive",
 		detail: "resize +<n>G -- grow the data volume, the one disk every app keeps its data on, by that\n" +
 			"many GiB, while the apps run. The room comes off this machine's own disk and is taken at\n" +
 			"once, so there must be that much free beside the 2 GB the machine keeps for itself.\n" +
@@ -178,7 +179,13 @@ var commands = []command{
 			"resize cancel -- end a grow while its disk is still being reserved, or a shrink while what\n" +
 			"is stored is still being moved: the volume stays the size it had. Past that a resize is\n" +
 			"seconds from done and is not cancelled.\n\n" +
-			"A machine paired with another refuses: their volume is one size on both.",
+			"A machine paired with another refuses a resize: their volume is one size on both.\n\n" +
+			"move <folder> -- move briard's disks to that folder, on another drive of this machine,\n" +
+			"while the apps run: each is copied, then switched to in a pause of a moment, and the old\n" +
+			"file deleted. A folder holding files of its own gets a Briard folder inside it. A network\n" +
+			"share is refused. Without -yes it only says what it would do. A restart ends a move;\n" +
+			"running it again moves what is left.\n\n" +
+			"move cancel -- end a move while its copy runs: the disk stays where it is.",
 		run: runStorage, probe: []string{"resize", "-h"},
 	},
 	{
@@ -717,8 +724,9 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	return 0
 }
 
-// runStorage is `briard storage`: what is done to the disks briard keeps on this machine. One
-// operation, resize, on the data volume, in either direction.
+// runStorage is `briard storage`: what is done to the disks briard keeps on this machine. Two
+// operations: resize, on the data volume, in either direction, and move, of the disks to another
+// folder (runStorageMove).
 //
 // The amount is taken out of the arguments before the flags are read: it carries its sign, and a
 // flag parser reads a leading minus as a flag's name. No flag begins with a digit, so the two
@@ -726,7 +734,12 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 func runStorage(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	const usage = "usage: briard storage resize +<n>G -yes     (grow the data volume by n GiB)\n" +
 		"       briard storage resize -<n>G -yes     (shrink it by n GiB)\n" +
-		"       briard storage resize cancel         (end a resize that can still be taken back)\n"
+		"       briard storage resize cancel         (end a resize that can still be taken back)\n" +
+		"       briard storage move <folder> -yes    (move the disks to that folder)\n" +
+		"       briard storage move cancel           (end a move while its copy runs)\n"
+	if len(args) > 0 && args[0] == "move" {
+		return runStorageMove(ctx, args[1:], usage, stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "resize" {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -788,6 +801,72 @@ func runStorage(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		// how large the volume is. Exit 2, as every unconfirmed verb, so a script cannot take the
 		// description for the act.
 		fmt.Fprintf(stderr, "briard storage resize: %s.\nRe-run with -yes to do it.\n", o.Detail)
+		return 2
+	}
+	fmt.Fprintln(stdout, o.Detail)
+	return 0
+}
+
+// runStorageMove is `briard storage move <folder> -yes` and `briard storage move cancel`. The
+// folder is made absolute here: the agent runs elsewhere, and a relative path would be read
+// against its working directory, not the caller's.
+func runStorageMove(ctx context.Context, args []string, usage string, stdout, stderr io.Writer) int {
+	var operands, flags []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+		} else {
+			operands = append(operands, a)
+		}
+	}
+	fs := flag.NewFlagSet("briard storage move", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	sock := fs.String("sock", sockDefault(), "the agent's admin socket")
+	yes := fs.Bool("yes", false, "confirm: move the disks")
+	if err := fs.Parse(flags); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || len(operands) != 1 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if operands[0] == "cancel" {
+		o, err := submit(ctx, *sock, api.Directive{Kind: api.DirectiveStorageMoveCancel})
+		if err != nil {
+			fmt.Fprintf(stderr, "briard: %v\n", err)
+			return 1
+		}
+		if o.State != api.OutcomeDone {
+			fmt.Fprintf(stderr, "not cancelled: %s\n", o.Detail)
+			return 1
+		}
+		fmt.Fprintln(stdout, o.Detail)
+		return 0
+	}
+	folder, err := filepath.Abs(operands[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "briard: %v\n", err)
+		return 1
+	}
+	payload, err := json.Marshal(api.StorageMove{Folder: folder, Confirm: *yes})
+	if err != nil {
+		fmt.Fprintf(stderr, "briard: %v\n", err)
+		return 1
+	}
+	if *yes {
+		fmt.Fprint(stdout, "moving the disks (`briard storage move cancel` ends it while a disk is being copied)\n")
+	}
+	o, err := submit(ctx, *sock, api.Directive{Kind: api.DirectiveStorageMove, Payload: string(payload)})
+	if err != nil {
+		fmt.Fprintf(stderr, "briard: %v\n", err)
+		return 1
+	}
+	if o.State != api.OutcomeDone {
+		fmt.Fprintf(stderr, "not moved: %s\n", o.Detail)
+		return 1
+	}
+	if !*yes && strings.HasPrefix(o.Detail, "this would") {
+		fmt.Fprintf(stderr, "briard storage move: %s.\nRe-run with -yes to do it.\n", o.Detail)
 		return 2
 	}
 	fmt.Fprintln(stdout, o.Detail)

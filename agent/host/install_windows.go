@@ -805,3 +805,11 @@ func startMenuEntry(tray string) error {
 	}
 	return writeShortcut(lnk, tray, "--open", filepath.Dir(tray), tray, "Start Briard and open its page", AppID)
 }
+
+// restrictDiskFolder makes a folder `briard storage move` puts disks in as the install tree's
+// own: SYSTEM and Administrators alone, inherited by every file made in it. The state disk is not
+// encrypted, so a folder a household made, on a drive Users can read, is closed before anything
+// is written into it. The folder is one the move made, or an empty one (storagemove.go).
+func restrictDiskFolder(ctx context.Context, dir string) error {
+	return run(ctx, "icacls", dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/Q")
+}

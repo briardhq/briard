@@ -95,7 +95,7 @@ func (cfg Config) applyDoctor(ctx context.Context, d api.Directive, r guestReade
 	f := doctorFacts{
 		Diskless:  cfg.Diskless,
 		Peers:     max(len(cfg.Resource.Peers)-1, 0),
-		DataDisk:  cfg.DataDisk,
+		DataDisk:  cfg.dataDisk(),
 		FlockName: cfg.FlockName,
 		Now:       time.Now(),
 	}

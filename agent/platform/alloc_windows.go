@@ -1,6 +1,10 @@
 package platform
 
 import (
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/windows"
 	"io"
 	"os"
 )
@@ -37,3 +41,20 @@ func setNoCOW(string) error { return nil }
 // "not in qcow2 format" (measured on the shipped bundle). Guest flushes are honoured in writeback
 // too, so what this costs is the host's second copy of the bytes, not durability.
 const diskCache = "writeback"
+
+// RemoteFS reports whether path is on a network share (a UNC path, or a drive Windows says is
+// remote): a disk there stalls the VM whenever the network does. false when it cannot be read.
+func RemoteFS(path string) bool {
+	if strings.HasPrefix(path, `\\`) {
+		return true
+	}
+	vol := filepath.VolumeName(path)
+	if vol == "" {
+		return false
+	}
+	root, err := windows.UTF16PtrFromString(vol + `\`)
+	if err != nil {
+		return false
+	}
+	return windows.GetDriveType(root) == windows.DRIVE_REMOTE
+}

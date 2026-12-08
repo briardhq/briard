@@ -100,6 +100,7 @@ var (
 		api.DirectiveConfigSet:        true,
 		api.DirectiveBackupFolder:     true, // a read, then config.env written: one at a time, as config-set
 		api.DirectiveStorageResize:    true, // the data volume grown under the running guest (storageresize.go)
+		api.DirectiveStorageMove:      true, // the disks copied and switched under the running guest (storagemove.go)
 		api.DirectivePair:             true,
 		api.DirectiveUnpair:           true,
 		api.DirectiveRescue:           true,

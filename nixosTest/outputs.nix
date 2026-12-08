@@ -223,6 +223,7 @@ let
   '';
   agentBringup = import ./agent-bringup.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; };
   agentMemoryGrow = import ./agent-memory-grow.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # the host grows a guest that runs short, and takes the memory back
+  agentStorageMove = import ./agent-storage-move.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # the disks moved to another drive under the running guest, cancelled and finished
   agentVolumeResize = import ./agent-volume-resize.nix { inherit pkgs guestDisk netWrap dressBase; agent = agentPkg; }; # the data volume grown and shrunk online, by the command and by the node itself, and resumed across a restart
   # The disk's sibling: an install that needs more than a fresh state disk holds grows it first,
   # and an upgrade that commits drops the image it moved off. The fixture declares sizes no 1 GiB
@@ -547,6 +548,7 @@ in
       agent-bringup = agentBringup;
       agent-memory-grow = agentMemoryGrow; # a guest short of memory is grown a DIMM by its host, and gives it back once it has room
       agent-disk-grow = agentDiskGrow; # an install the state disk cannot hold grows it first, or is refused when the host cannot pay
+      agent-storage-move = agentStorageMove; # the disks moved to another drive by `briard storage move` under the running, writing guest: a cancel, the move, a fresh start on them
       agent-volume-resize = agentVolumeResize; # the data volume grown and shrunk through every real layer under the running guest: by `briard storage resize`, and by the node itself
       agent-readopt = agentReadopt; # an agent restart re-adopts the running guest
       agent-install-undo = agentInstallUndo; # an install killed inside its gate is undone at the next start

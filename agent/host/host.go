@@ -414,6 +414,9 @@ type Config struct {
 	// resize is the data volume's resize in flight, and what cancels it (storageresize.go).
 	// Machinery like acts; nil-safe. Set by Run.
 	resize *resizer
+	// move is the disks' move in flight, and the record a restart left (storagemove.go). Like
+	// resize; nil-safe. Set by Run.
+	move *mover
 	// healthy is the last tick's st.Healthy, which the status directive answers from (local.go).
 	// Machinery like beat; nil-safe. Set by Run, written by the observe loop only.
 	healthy *atomic.Bool
@@ -437,6 +440,11 @@ type Config struct {
 	// turns the backup off and on (backup.go) -- and atomic, because the store reads it from its
 	// own goroutine. Read through backupFolder().
 	backupLive *atomic.Pointer[string]
+	// disksLive is DataDisk and StateDisk as they stand now -- `briard storage move` changes them
+	// at runtime (storagemove.go), and every launch, resize and read after it must name the new
+	// files -- atomic for backupLive's reason. Read through dataDisk() and stateDisk(); nil (every
+	// unit test, every Config outside Run) reads the fields themselves.
+	disksLive *atomic.Pointer[diskPaths]
 	// backupKick asks the scheduler for a run now, outside the nightly window: set by an adoption,
 	// so the page shows the adopted folder working within minutes rather than at 02:00, and by
 	// `briard backup`.
@@ -587,6 +595,8 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	backupDir := cfg.BackupDir
 	cfg.backupLive = &atomic.Pointer[string]{}
 	cfg.backupLive.Store(&backupDir)
+	cfg.disksLive = &atomic.Pointer[diskPaths]{}
+	cfg.disksLive.Store(&diskPaths{data: cfg.DataDisk, state: cfg.StateDisk})
 	cfg.backupKick = &atomic.Bool{}
 	cfg.backupEnded = &atomic.Pointer[dashboard.BackupEnd]{}
 	cfg.backupCandidate = &atomic.Pointer[string]{}
@@ -726,6 +736,9 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	// A resize of the data volume a restart interrupted (storageresize.go): read before the first
 	// bring-up, which asks it whether the disk it is about to launch over is part-way grown.
 	cfg.resize = newResizer(cfg.stateDir(), logf)
+	// A move of a disk a restart interrupted (storagemove.go): what it left is tidied once the VM
+	// runs.
+	cfg.move = newMover(cfg.stateDir(), logf)
 	// The flock's lease, on a substrate where the host holds it (lease.go): before bring-up, which
 	// asks it for the address to push.
 	cfg.lease = cfg.newVIPLeaser()
@@ -995,8 +1008,8 @@ func (cfg Config) baseGuestSpec() platform.QEMUSpec {
 		MaxMemoryMB:   guestMemoryCeilingMB(reportcard.MemTotalMB()),
 		Cores:         cfg.Cores,
 		DiskImage:     cfg.GuestImage,
-		DataDisk:      cfg.DataDisk,
-		StateDisk:     cfg.StateDisk,
+		DataDisk:      cfg.dataDisk(),
+		StateDisk:     cfg.stateDisk(),
 		MachineUUID:   deriveUUID(cfg.Node),
 		ControlSock:   cfg.ControlSock,
 		AdminPortSock: cfg.AdminPortSock,
@@ -1594,6 +1607,11 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			cfg.beat.Beat()
 			cfg.resumeResize(ctx, r, n, logf)
 		}
+		// What a move of a disk a restart interrupted left, deleted once the VM runs (tidyMove).
+		if known && cfg.move.due(time.Now()) {
+			cfg.beat.Beat()
+			cfg.tidyMove(ctx, logf)
+		}
 		// The clock sample, once an interval per app, on the node that holds the
 		// volume. Cheap on every other cycle: a time comparison and nothing else.
 		cfg.beat.Beat()
@@ -1795,11 +1813,11 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		// Each installed app, from this cycle's report: no read of its own.
 		sa.observe(ctx, n, cfg.Node, st.Apps, known, cl.Serving(), time.Now(), logf)
 
-		if cfg.StateDisk != "" {
-			da.observe(ctx, n, cfg.Node, cfg.StateDisk, time.Now(), logf) // one statfs every diskReadEvery
+		if cfg.stateDisk() != "" {
+			da.observe(ctx, n, cfg.Node, cfg.stateDisk(), time.Now(), logf) // one statfs every diskReadEvery
 		}
-		if cfg.DataDisk != "" {
-			sm.observe(ctx, n, cfg.Node, cfg.DataDisk, time.Now(), logf) // a background smartctl every smartReadEvery
+		if cfg.dataDisk() != "" {
+			sm.observe(ctx, n, cfg.Node, cfg.dataDisk(), time.Now(), logf) // a background smartctl every smartReadEvery
 		}
 		if rep != nil {
 			// The report runs off the loop, like every cloud call: a goroutine sends it and
@@ -1955,6 +1973,9 @@ var localOnlyKinds = map[string]bool{
 	// ...and resizes its own data volume, on its own disk, and ends that
 	api.DirectiveStorageResize:       true,
 	api.DirectiveStorageResizeCancel: true,
+	// ...and moves its own disks to another folder on its own machine, and ends that
+	api.DirectiveStorageMove:       true,
+	api.DirectiveStorageMoveCancel: true,
 }
 
 // dispatch routes one directive to the subsystem that can act on it, and is the single place
@@ -1989,6 +2010,12 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, o origin, r gue
 	}
 	if d.Kind == api.DirectiveStorageResizeCancel {
 		return cfg.applyStorageResizeCancel(d, logf)
+	}
+	if d.Kind == api.DirectiveStorageMove {
+		return cfg.applyStorageMove(ctx, d, logf)
+	}
+	if d.Kind == api.DirectiveStorageMoveCancel {
+		return cfg.applyStorageMoveCancel(d, logf)
 	}
 	if d.Kind == api.DirectiveStop {
 		return cfg.applyStop(d, logf)

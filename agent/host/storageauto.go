@@ -126,7 +126,7 @@ func autoThresholds(target int64) (low, high int64) {
 func (cfg Config) autoResize(ctx context.Context, r guestReader, u *filesTickScheduler, b *backupScheduler, a *autoResizer, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
 	rz := cfg.resize
 	// A replicated volume's size is every member's, and is not resized on one machine.
-	if !serving || rz == nil || rz.path == "" || cfg.DataDisk == "" || cfg.Resource.DiskfulPeers() >= 2 {
+	if !serving || rz == nil || rz.path == "" || cfg.dataDisk() == "" || cfg.Resource.DiskfulPeers() >= 2 {
 		return
 	}
 	if u.room == nil || now.Sub(u.roomAt) > autoRoomAge || a.waiting(now) || cfg.acts.inFlight() {
@@ -170,7 +170,7 @@ func (cfg Config) autoGrow(ctx context.Context, r guestReader, a *autoResizer, r
 	if !ok || !g.SupportsVolumeGrow() {
 		return
 	}
-	from, err := rz.fileLen(cfg.DataDisk)
+	from, err := rz.fileLen(cfg.dataDisk())
 	if err != nil {
 		a.wait(now.Add(autoRetry))
 		logf("resize: the data volume's disk could not be read (%v); it is looked at again in %s", err, autoRetry)
@@ -178,7 +178,7 @@ func (cfg Config) autoGrow(ctx context.Context, r guestReader, a *autoResizer, r
 	}
 	// A free space that cannot be read (0) gives nothing: nobody is here to be refused by the
 	// fill, and a grow nobody asked for is made only on a reading that says there is room.
-	dir := filepath.Dir(cfg.DataDisk)
+	dir := filepath.Dir(cfg.dataDisk())
 	hostFree := rz.free(dir)
 	fits := (hostFree - autoHostReserve) >> 30 << 30
 	step = min(step, fits)
@@ -227,7 +227,7 @@ func (cfg Config) autoShrink(ctx context.Context, r guestReader, b *backupSchedu
 		return
 	}
 	rz := cfg.resize
-	from, err := rz.fileLen(cfg.DataDisk)
+	from, err := rz.fileLen(cfg.dataDisk())
 	if err != nil {
 		a.wait(now.Add(autoRetry))
 		logf("resize: the data volume's disk could not be read (%v); it is looked at again in %s", err, autoRetry)
@@ -276,7 +276,7 @@ func (cfg Config) autoShrink(ctx context.Context, r guestReader, b *backupSchedu
 // a command's resize has its answer, and no event.
 func (cfg Config) resizedByItself(ctx context.Context, rec resizeRecord, n notify.Notifier, logf func(string, ...any)) {
 	if rec.Own {
-		fireAlert(ctx, n, logf, storageResized(cfg.Node, rec, cfg.resize.free(filepath.Dir(cfg.DataDisk))))
+		fireAlert(ctx, n, logf, storageResized(cfg.Node, rec, cfg.resize.free(filepath.Dir(cfg.dataDisk()))))
 	}
 }
 

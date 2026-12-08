@@ -398,23 +398,23 @@ var installOnlyKeys = map[string]bool{
 // bundle is the per-OS block naming the qemu this install laid down (and, on Linux, the launch
 // wrapper): the one part of the file whose shape differs by OS.
 func (r installRoots) writeConfig(ctx context.Context, bundle string, say func(string, ...any)) error {
+	path := filepath.Join(r.prefix, "config.env")
+	kept := keptSettings(path)
 	var b strings.Builder
 	fmt.Fprintf(&b, `# briard node configuration, written by `+"`briard-agent install`"+`. KEY=value, one per line; blank lines and
 # '#' comments are ignored, whitespace either side of the '=' is trimmed, and NOTHING else is
 # parsed -- no quoting, no expansion, no export. Every value is a path, a device name, an
 # address or a duration. What each key MEANS, and what it defaults to when absent, is
 # agent/host/config.go -- not this file, and not the installer that wrote it.
-# The bundle and the disks THIS INSTALL laid down. Paths to files it created or staged, so they
-# are facts about this host rather than defaults -- and their absence is a decision too, which is
+# The bundle THIS INSTALL laid down, and the disks: where a first install made them, or where
+# "briard storage move" put them since. Paths to files, so they are facts about this host rather than defaults -- and their absence is a decision too, which is
 # why the agent defaults none of them: an empty one is how a harness says it has no such disk.
 %sGUEST_IMAGE=%s
 DATA_DISK=%s
 STATE_DISK=%s
-`, bundle, r.imagePath(), r.dataDisk(), r.stateDisk())
-	path := filepath.Join(r.prefix, "config.env")
-	kept := keptSettings(path)
+`, bundle, r.imagePath(), keptDisk(kept, "DATA_DISK", r.dataDisk()), keptDisk(kept, "STATE_DISK", r.stateDisk()))
 	for _, k := range configSetKeys {
-		if v, ok := kept[k]; ok {
+		if v, ok := kept[k]; ok && k != "DATA_DISK" && k != "STATE_DISK" {
 			fmt.Fprintf(&b, "%s=%s\n", k, v)
 		}
 	}
@@ -453,6 +453,15 @@ STATE_DISK=%s
 		return err
 	}
 	return os.Chmod(path, 0o600)
+}
+
+// keptDisk is where a disk is: where the config.env this install replaces says, when it names it
+// (`briard storage move` put it elsewhere), else where this install lays its disks.
+func keptDisk(kept map[string]string, key, laid string) string {
+	if v := kept[key]; v != "" {
+		return v
+	}
+	return laid
 }
 
 // keptSettings reads the `config set` keys from the config.env an install is about to replace,
