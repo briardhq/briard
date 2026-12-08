@@ -14,7 +14,9 @@
 #     writer counts on across both pauses;
 #   - config.env names the new files, and a node started afresh from it (the guest powered off
 #     and launched again) comes up on them: the probe file reads back the same and a scrub of the
-#     volume finds nothing, so no block was torn by the copy or the switch.
+#     volume finds nothing, so no block was torn by the copy or the switch;
+#   - a start whose drive is unmounted waits, saying which disk and where, and makes nothing in
+#     the empty mount point it finds; mounted again, the node comes up on its disks.
 #
 # The target drive is a second disk with a filesystem of its own, as a household's other drive
 # is, and holds a lost+found: a folder with things of its own, so the move makes Briard in it.
@@ -203,6 +205,7 @@ pkgs.testers.runNixOSTest {
     host.fail(f"test -e {state}/move.json")
     assert host.succeed(f"stat -c %a {to}").strip() == "700", "the folder the move made is open to others"
     host.succeed("curl -fsS http://192.168.1.100/healthz")
+    print(host.succeed(f"journalctl -u briard-agent --since='{since}' -o cat | grep 'paused for'"))
     guest("touch /run/stop-writer", wait=10)
 
     # === A node started afresh from config.env comes up on the moved disks, whole. ===
@@ -224,5 +227,25 @@ pkgs.testers.runNixOSTest {
     print(out)
     assert f"{probe}_/var/lib/briard/move-probe" in out, f"the probe file changed across the move (was {probe}):\n{out}"
     assert "SCRUB=0_ERRS=0_" in out, f"the scrub or the device's error counters:\n{out}"
+
+    # === A drive not there at a start: the start waits and makes nothing, and goes on once it is
+    # back. Unmounted, the drive leaves its empty mount point: a start that made the disk it did
+    # not find would make it there, and the guest would format it while the real one waits on the
+    # unmounted drive. ===
+    host.succeed("systemctl stop briard-agent")
+    host.succeed("systemctl stop briard-guest.service")
+    host.wait_until_fails("systemctl is-active briard-guest.service", timeout=300)
+    host.succeed(f"umount {big}")
+    since = now()
+    start_agent()
+    host.wait_until_succeeds(f"journalctl -u briard-agent --since='{since}' | grep -q 'cannot find its data disk at {to}/data.img'", timeout=120)
+    host.sleep(15)
+    host.fail(f"test -e {to}")
+    host.fail("systemctl is-active briard-guest.service")
+    host.succeed(f"mount /dev/vdb {big}")
+    host.wait_until_succeeds(f"journalctl -u briard-agent --since='{since}' | grep -q 'the data disk is back at {to}/data.img'", timeout=60)
+    wait_serving(since)
+    out = guest("echo SUM=$(sha256sum /var/lib/briard/move-probe | cut -c1-64)", wait=15)
+    assert f"SUM={probe}" in out, f"the probe file after the drive came back:\n{out}"
   '';
 }

@@ -536,10 +536,12 @@ func (cfg Config) switchDisk(ctx context.Context, vm moveVM, dk moveDisk, target
 	if err := vm.Pause(ctx); err != nil {
 		return undo(fmt.Errorf("pausing the VM: %w", err))
 	}
+	paused := time.Now()
 	resume := func() {
 		if err := vm.Resume(ctx); err != nil {
 			logf("move: running the VM on: %v", err)
 		}
+		logf("move: the VM was paused for %s", time.Since(paused).Round(time.Millisecond))
 	}
 	st, err := vm.Mirror(ctx, dk.drive)
 	if err != nil || !st.Ready || !st.Synced || st.Done != st.Total {

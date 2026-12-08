@@ -92,6 +92,12 @@ func (cfg Config) removeDisks(logf func(string, ...any)) error {
 				logf("deleted %s", q)
 			}
 		}
+		// A folder `briard storage move` put the disk in goes too, once nothing is left in it:
+		// a remove of a folder that holds anything fails, and is not an error here. The state
+		// directory is the uninstall's own to remove.
+		if d := filepath.Dir(p); !sameDir(d, cfg.stateDir()) && os.Remove(d) == nil {
+			logf("deleted %s", d)
+		}
 	}
 	return errors.Join(errs...)
 }

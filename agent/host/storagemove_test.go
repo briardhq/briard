@@ -469,3 +469,38 @@ func TestTidyMoveDeletesByWhatConfigEnvNames(t *testing.T) {
 		}
 	}
 }
+
+// `briard uninstall -delete-data` removes the disks where config.env says they are, the data
+// disk's header backup with it, and a folder a move put them in once nothing else is in it; a
+// folder holding something else stays, and so does the state directory, which is the
+// uninstall's own to remove.
+func TestRemoveDisksFollowsAMove(t *testing.T) {
+	root := t.TempDir()
+	state, moved, shared := filepath.Join(root, "state"), filepath.Join(root, "big", "Briard"), filepath.Join(root, "shared")
+	for _, d := range []string{state, moved, shared} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := []string{filepath.Join(moved, "data.img"), filepath.Join(moved, luksHeaderName), filepath.Join(shared, "state.img"),
+		filepath.Join(shared, "photo.jpg"), filepath.Join(state, "identity")}
+	for _, f := range files {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := Config{AssignmentCache: filepath.Join(state, "assignment.json"), DataDisk: files[0], StateDisk: files[2]}
+	if err := cfg.removeDisks(t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{files[0], files[1], files[2], moved} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is left: %v", gone, err)
+		}
+	}
+	for _, kept := range []string{files[3], files[4], shared, state} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Errorf("%s was removed: %v", kept, err)
+		}
+	}
+}
