@@ -104,10 +104,10 @@ type mover struct {
 	next      time.Time          // no tidy before this
 
 	// What the move does to the machine, here so a test can stand in for them.
-	vm     moveVM                           // nil: the VM this agent runs
-	free   func(dir string) int64           // the free bytes of the drive dir is on; 0 when unreadable
-	remote func(dir string) bool            // platform.RemoteFS
-	alloc  func(path string, n int64) error // platform.AllocateThick
+	vm     moveVM                                                // nil: the VM this agent runs
+	free   func(dir string) int64                                // the free bytes of the drive dir is on; 0 when unreadable
+	remote func(dir string) bool                                 // platform.RemoteFS
+	alloc  func(ctx context.Context, path string, n int64) error // platform.AllocateThick
 	closed func(ctx context.Context, dir string) error
 	logf   func(string, ...any)
 }
@@ -489,20 +489,30 @@ func (cfg Config) moveOne(ctx context.Context, vm moveVM, dk moveDisk, target st
 		return "", fmt.Errorf("the %s disk stays at %s: %w", dk.name, dk.path, why)
 	}
 	logf("move: copying the %s disk (%s) from %s to %s", dk.name, gb(fi.Size()), dk.path, target)
-	if err := m.alloc(target, fi.Size()); err != nil {
+	// Why the copy ended once cctx did: a cancel, or the agent's own stop.
+	ended := func() error {
+		if ctx.Err() == nil {
+			return errMoveCancelled
+		}
+		return fmt.Errorf("interrupted: %w", context.Cause(ctx))
+	}
+	if err := m.alloc(cctx, target, fi.Size()); err != nil {
+		if cctx.Err() != nil {
+			return undo(ended())
+		}
 		return undo(fmt.Errorf("making its copy: %w", err))
 	}
 	if err := vm.MirrorDisk(cctx, dk.drive, target); err != nil {
+		if cctx.Err() != nil {
+			return undo(ended())
+		}
 		return undo(err)
 	}
 	said := time.Now()
 	for {
 		select {
 		case <-cctx.Done():
-			if ctx.Err() == nil {
-				return undo(errMoveCancelled)
-			}
-			return undo(fmt.Errorf("interrupted: %w", context.Cause(ctx)))
+			return undo(ended())
 		case <-time.After(movePoll):
 		}
 		cfg.beat.Beat()

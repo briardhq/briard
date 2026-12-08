@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,7 +37,11 @@ import (
 // anything is already at path. A stat cannot separate "absent" from "present but unstat-able", and
 // a rename would replace either. The Lstat before the allocation only saves the work when the
 // volume is plainly there; it decides nothing destructive.
-func AllocateThick(path string, size int64) error {
+//
+// ctx ends an allocation that writes its bytes between two of its writes, its ".partial"
+// discarded: on a slow drive the zeros of a large disk take minutes, and a move cancelled
+// while they are written ends then, not once the last one is.
+func AllocateThick(ctx context.Context, path string, size int64) error {
 	partial := path + ".partial"
 	if _, err := os.Lstat(path); err == nil {
 		// This node already has its volume; it is the guest's, not ours. A ".partial" beside it is
@@ -54,7 +59,7 @@ func AllocateThick(path string, size int64) error {
 	if err != nil {
 		return fmt.Errorf("platform: creating %s: %w", partial, err)
 	}
-	err = allocate(f, 0, size)
+	err = allocate(ctx, f, 0, size)
 	if err == nil {
 		err = f.Sync() // the reservation is durable before the name that vouches for it exists
 	}
@@ -63,6 +68,9 @@ func AllocateThick(path string, size int64) error {
 	}
 	if err != nil {
 		_ = os.Remove(partial)
+		if ctx.Err() != nil {
+			return fmt.Errorf("platform: allocating %s: %w", partial, ctx.Err())
+		}
 		return fmt.Errorf("platform: allocating %d bytes at %s: %w (out of disk?)", size, partial, err)
 	}
 	if err := os.Link(partial, path); err != nil && !os.IsExist(err) {
@@ -98,7 +106,7 @@ func ExtendThick(path string, size int64) error {
 	if fi.Size() >= size {
 		return nil
 	}
-	if err := allocate(f, fi.Size(), size); err != nil {
+	if err := allocate(context.Background(), f, fi.Size(), size); err != nil {
 		_ = f.Truncate(fi.Size())
 		return fmt.Errorf("platform: growing %s from %d to %d bytes: %w (out of disk?)", path, fi.Size(), size, err)
 	}
@@ -120,10 +128,13 @@ func SetNoCOW(dir string) error {
 
 // zeroReader is an endless source of zero bytes -- io.CopyN's buffer does the chunking, so the
 // write-the-bytes allocation (the Linux fallback, the Windows arm) streams rather than holding
-// the volume in memory.
-type zeroReader struct{}
+// the volume in memory. It ends with ctx, between two of the buffer's reads.
+type zeroReader struct{ ctx context.Context }
 
-func (zeroReader) Read(p []byte) (int, error) {
+func (z zeroReader) Read(p []byte) (int, error) {
+	if err := z.ctx.Err(); err != nil {
+		return 0, err
+	}
 	for i := range p {
 		p[i] = 0
 	}

@@ -17,7 +17,7 @@ import (
 func TestAllocateThickReservesTheSpace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.img")
 	const size = 8 << 20 // 8 MiB: enough to be several blocks, small enough to be instant
-	if err := AllocateThick(path, size); err != nil {
+	if err := AllocateThick(t.Context(), path, size); err != nil {
 		t.Fatalf("AllocateThick: %v", err)
 	}
 	fi, err := os.Stat(path)
@@ -46,7 +46,7 @@ func TestAllocateThickNeverOverwrites(t *testing.T) {
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := AllocateThick(path, 8<<20); err != nil {
+	if err := AllocateThick(t.Context(), path, 8<<20); err != nil {
 		t.Fatalf("AllocateThick over an existing volume: %v, want it to leave the disk alone", err)
 	}
 	// Compared by size first. An overwrite makes this file the whole allocation, and a %q of eight
@@ -70,7 +70,7 @@ func TestAllocateThickDiscardsAnInterruptedAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	const size = 8 << 20
-	if err := AllocateThick(path, size); err != nil {
+	if err := AllocateThick(t.Context(), path, size); err != nil {
 		t.Fatalf("AllocateThick after an interrupted allocation: %v", err)
 	}
 	fi, err := os.Stat(path)
@@ -93,7 +93,7 @@ func TestAllocateThickDropsTheSecondNameOfAMadeVolume(t *testing.T) {
 	if err := os.Link(path, path+".partial"); err != nil {
 		t.Fatal(err)
 	}
-	if err := AllocateThick(path, 8<<20); err != nil {
+	if err := AllocateThick(t.Context(), path, 8<<20); err != nil {
 		t.Fatalf("AllocateThick: %v", err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != string(body) {
@@ -109,7 +109,7 @@ func TestAllocateThickDropsTheSecondNameOfAMadeVolume(t *testing.T) {
 func TestExtendThickReservesTheNewRangeAndKeepsTheOld(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.img")
 	const before, after = 4 << 20, 12 << 20
-	if err := AllocateThick(path, before); err != nil {
+	if err := AllocateThick(t.Context(), path, before); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
@@ -146,7 +146,7 @@ func TestExtendThickNeverShrinksOrCreates(t *testing.T) {
 	if err := ExtendThick(path, 1<<20); err == nil {
 		t.Error("ExtendThick created a disk that did not exist")
 	}
-	if err := AllocateThick(path, 8<<20); err != nil {
+	if err := AllocateThick(t.Context(), path, 8<<20); err != nil {
 		t.Fatal(err)
 	}
 	if err := ExtendThick(path, 4<<20); err != nil {

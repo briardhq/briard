@@ -152,7 +152,7 @@ func newMoveRig(t *testing.T) *moveRig {
 	cfg.move.vm = vm
 	cfg.move.free = func(string) int64 { return 100 << 30 }
 	cfg.move.remote = func(string) bool { return false }
-	cfg.move.alloc = func(path string, n int64) error { return os.WriteFile(path, make([]byte, n), 0o600) }
+	cfg.move.alloc = func(_ context.Context, path string, n int64) error { return os.WriteFile(path, make([]byte, n), 0o600) }
 	cfg.move.closed = func(context.Context, string) error { return nil }
 	return &moveRig{cfg: cfg, vm: vm, state: state, cfgEnv: cfgEnv, root: root}
 }
@@ -361,6 +361,54 @@ func TestStorageMoveCancel(t *testing.T) {
 	}
 	if o := r.cfg.applyStorageMoveCancel(api.Directive{}, t.Logf); o.State != api.OutcomeFailed {
 		t.Errorf("a cancel with no move: %+v", o)
+	}
+}
+
+// A cancel while the copy's file is still being reserved (Windows writes its zeros, minutes for a
+// large disk on a slow drive) ends the reservation then: the move answers cancelled, the half-made
+// copy is gone, and no copy was ever started.
+func TestStorageMoveCancelDuringTheReservation(t *testing.T) {
+	r := newMoveRig(t)
+	reserving := make(chan struct{})
+	r.cfg.move.alloc = func(ctx context.Context, path string, n int64) error {
+		close(reserving)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	to := filepath.Join(r.root, "big")
+	done := make(chan api.DirectiveOutcome, 1)
+	go func() { done <- r.move(t, to, true) }()
+	select {
+	case <-reserving:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reservation never began")
+	}
+	if o := r.cfg.applyStorageMoveCancel(api.Directive{}, t.Logf); o.State != api.OutcomeDone {
+		t.Fatalf("the cancel: %+v", o)
+	}
+	var o api.DirectiveOutcome
+	select {
+	case o = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the move did not end on the cancel")
+	}
+	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "cancelled") {
+		t.Errorf("a move cancelled in its reservation answered %+v", o)
+	}
+	r.vm.mu.Lock()
+	started := len(r.vm.targets)
+	r.vm.mu.Unlock()
+	if started != 0 {
+		t.Errorf("a copy was started after the cancel")
+	}
+	if _, err := os.Lstat(filepath.Join(to, "data.img")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy is still there: %v", err)
+	}
+	if r.key(t, "DATA_DISK") != filepath.Join(r.state, "data.img") {
+		t.Error("a cancelled move changed where the data disk is")
+	}
+	if _, ok := r.cfg.move.pending(); ok {
+		t.Error("a record is left after a cancel")
 	}
 }
 

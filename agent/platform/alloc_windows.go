@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"context"
 	"golang.org/x/sys/windows"
 	"io"
 	"os"
@@ -23,11 +24,11 @@ import (
 // So this writes the zeros once, before the guest exists: the answer the Linux arm falls back to on
 // a filesystem without fallocate. A first install calls it beside its download, where nothing
 // waits on it (earlyFill, in agent/host); at the agent's own first start, the household does.
-func allocate(f *os.File, from, size int64) error {
+func allocate(ctx context.Context, f *os.File, from, size int64) error {
 	if _, err := f.Seek(from, io.SeekStart); err != nil {
 		return err
 	}
-	if _, err := io.CopyN(f, zeroReader{}, size-from); err != nil {
+	if _, err := io.CopyN(f, zeroReader{ctx}, size-from); err != nil {
 		return err
 	}
 	return f.Sync()

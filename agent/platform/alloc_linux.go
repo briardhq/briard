@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"io"
 	"os"
 	"syscall"
@@ -18,7 +19,7 @@ import (
 // ⚠️ The fallback must actually write. Truncate would return instantly and leave a sparse file,
 // precisely the state AllocateThick exists to prevent: the space unreserved, and the failure
 // arriving later, under a replicated filesystem, as ENOSPC mid-write.
-func allocate(f *os.File, from, size int64) error {
+func allocate(ctx context.Context, f *os.File, from, size int64) error {
 	err := syscall.Fallocate(int(f.Fd()), 0, from, size-from)
 	if err == nil {
 		return nil
@@ -29,7 +30,7 @@ func allocate(f *os.File, from, size int64) error {
 	if _, err := f.Seek(from, io.SeekStart); err != nil {
 		return err
 	}
-	if _, err := io.CopyN(f, zeroReader{}, size-from); err != nil {
+	if _, err := io.CopyN(f, zeroReader{ctx}, size-from); err != nil {
 		return err
 	}
 	return f.Sync()

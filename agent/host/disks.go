@@ -201,7 +201,7 @@ func allocateLogged(what, path string, size int64, logf func(string, ...any)) er
 	if fresh {
 		logf("disks: making this node's %s, %s at %s", what, gb(size), path)
 	}
-	if err := platform.AllocateThick(path, size); err != nil {
+	if err := platform.AllocateThick(context.Background(), path, size); err != nil {
 		return fmt.Errorf("host: %w", err)
 	}
 	if fresh {

@@ -138,7 +138,7 @@ func (f *fakeGrower) StorageGrow(_ context.Context, size int64) error {
 // past its file would hand the guest bytes nobody paid for.
 func TestGrowStateDiskGrowsFileThenVMThenGuest(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.img")
-	if err := platform.AllocateThick(path, 4<<20); err != nil {
+	if err := platform.AllocateThick(t.Context(), path, 4<<20); err != nil {
 		t.Fatal(err)
 	}
 	g := &fakeGrower{free: 0}
