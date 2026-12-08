@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,26 +14,31 @@ import (
 
 // Thick means the space is reserved, not merely declared. A sparse file passes a size check and
 // fails months later as ENOSPC under a replicated filesystem, so the assertion is the blocks on
-// disk, not the size.
+// disk, not the size. A move's copy is reserved by AllocateForCopy, without its zeros where that
+// is possible, and is held to the same.
 func TestAllocateThickReservesTheSpace(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "data.img")
-	const size = 8 << 20 // 8 MiB: enough to be several blocks, small enough to be instant
-	if err := AllocateThick(t.Context(), path, size); err != nil {
-		t.Fatalf("AllocateThick: %v", err)
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Size() != size {
-		t.Errorf("size = %d, want %d", fi.Size(), size)
-	}
-	if perm := fi.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 { // no Unix modes on Windows
-		t.Errorf("mode = %04o, want 0600 -- the household's app data is root's business", perm)
-	}
-	if blocks := allocatedBytes(t, path); blocks < size {
-		t.Errorf("only %d bytes are actually allocated of %d -- the volume is SPARSE, which is the "+
-			"state this function exists to prevent", blocks, size)
+	for name, alloc := range map[string]func(context.Context, string, int64) error{"AllocateThick": AllocateThick, "AllocateForCopy": AllocateForCopy} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "data.img")
+			const size = 8 << 20 // 8 MiB: enough to be several blocks, small enough to be instant
+			if err := alloc(t.Context(), path, size); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			fi, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Size() != size {
+				t.Errorf("size = %d, want %d", fi.Size(), size)
+			}
+			if perm := fi.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 { // no Unix modes on Windows
+				t.Errorf("mode = %04o, want 0600 -- the household's app data is root's business", perm)
+			}
+			if blocks := allocatedBytes(t, path); blocks < size {
+				t.Errorf("only %d bytes are actually allocated of %d -- the volume is SPARSE, which is the "+
+					"state this function exists to prevent", blocks, size)
+			}
+		})
 	}
 }
 

@@ -42,6 +42,20 @@ import (
 // discarded: on a slow drive the zeros of a large disk take minutes, and a move cancelled
 // while they are written ends then, not once the last one is.
 func AllocateThick(ctx context.Context, path string, size int64) error {
+	return allocateThick(ctx, path, size, func(ctx context.Context, f *os.File) error { return allocate(ctx, f, 0, size) })
+}
+
+// AllocateForCopy is AllocateThick for a file whose every byte is written before anything reads
+// it: a disk's copy in a move, which QEMU fills whole before the VM is switched to it. Where the
+// only way to reserve without writing exposes what the drive's free clusters last held (Windows),
+// it reserves that way, since the copy's own writes replace all of it; elsewhere it is
+// AllocateThick. The copy is then told the file is not known to be zeros (copyTargetIsZero).
+func AllocateForCopy(ctx context.Context, path string, size int64) error {
+	beforeCopyOpen()
+	return allocateThick(ctx, path, size, func(ctx context.Context, f *os.File) error { return reserveForCopy(ctx, f, size) })
+}
+
+func allocateThick(ctx context.Context, path string, size int64, reserve func(context.Context, *os.File) error) error {
 	partial := path + ".partial"
 	if _, err := os.Lstat(path); err == nil {
 		// This node already has its volume; it is the guest's, not ours. A ".partial" beside it is
@@ -59,7 +73,7 @@ func AllocateThick(ctx context.Context, path string, size int64) error {
 	if err != nil {
 		return fmt.Errorf("platform: creating %s: %w", partial, err)
 	}
-	err = allocate(ctx, f, 0, size)
+	err = reserve(ctx, f)
 	if err == nil {
 		err = f.Sync() // the reservation is durable before the name that vouches for it exists
 	}

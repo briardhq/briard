@@ -3,6 +3,7 @@ package platform
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"context"
 	"golang.org/x/sys/windows"
@@ -33,6 +34,51 @@ func allocate(ctx context.Context, f *os.File, from, size int64) error {
 	}
 	return f.Sync()
 }
+
+// reserveForCopy reserves the bytes of a disk's copy without writing them: the trade allocate
+// refuses, made here because nothing reads the copy before QEMU has written every byte of it.
+// SetFileValidData moves the file's valid-data length to its end, so the clusters are the file's
+// and no write into them waits on NTFS zero-filling a gap; until the copy reaches them they read
+// as whatever the drive last held there, which the guest never sees (it reads the old file until
+// the switch, and a copy that does not finish is deleted) and which only SYSTEM and the
+// Administrators can read meanwhile. Where it is refused (the agent's token without the
+// privilege, a drive whose file system keeps no valid-data length), the zeros are written.
+func reserveForCopy(ctx context.Context, f *os.File, size int64) error {
+	if err := f.Truncate(size); err != nil {
+		return err
+	}
+	if manageVolume() == nil && windows.SetFileValidData(windows.Handle(f.Fd()), size) == nil {
+		return nil
+	}
+	return allocate(ctx, f, 0, size)
+}
+
+// copyTargetIsZero is what a disk's copy is told of the file reserveForCopy made: not zeros, so
+// QEMU writes every byte of it, the zeros too, whatever it later learns to skip.
+const copyTargetIsZero = false
+
+// beforeCopyOpen is what reserveForCopy needs before the copy's file is opened: NTFS takes the
+// privilege SetFileValidData asks for from the token as it was when the handle was opened, so a
+// handle opened before it was enabled is refused (measured: each agent process's first copy
+// wrote its zeros, and only that one).
+func beforeCopyOpen() { _ = manageVolume() }
+
+// manageVolume enables SE_MANAGE_VOLUME_NAME in the agent's token, once: SetFileValidData refuses
+// without it, and LocalSystem holds it disabled. An error here only means the zeros get written.
+var manageVolume = sync.OnceValue(func() error {
+	var tok windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &tok); err != nil {
+		return err
+	}
+	defer tok.Close()
+	var luid windows.LUID
+	if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr("SeManageVolumePrivilege"), &luid); err != nil {
+		return err
+	}
+	tp := windows.Tokenprivileges{PrivilegeCount: 1}
+	tp.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: windows.SE_PRIVILEGE_ENABLED}
+	return windows.AdjustTokenPrivileges(tok, false, &tp, 0, nil, nil)
+})
 
 // setNoCOW is the Windows arm of SetNoCOW: NTFS does not copy on write, so there is nothing to set.
 func setNoCOW(string) error { return nil }

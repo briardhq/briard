@@ -718,10 +718,12 @@ type DiskMirror struct {
 func mirrorJob(drive string) string { return "briard-move-" + drive }
 
 // MirrorDisk starts copying the drive (DataDriveID, StateDriveID) into target, an existing file
-// of the disk's size made thick by the caller. The copy is write-blocking: once it has caught up,
-// every guest write lands in both files before it is acknowledged, so the copy stays caught up
-// under any load and a pause can switch at once. target-is-zero, because a thick file the caller
-// made reads as zeros, so nothing is written to make it so. The new node keeps QEMU's default
+// of the disk's size reserved by the caller (AllocateForCopy). The copy is write-blocking: once
+// it has caught up, every guest write lands in both files before it is acknowledged, so the copy
+// stays caught up under any load and a pause can switch at once. target-is-zero is what
+// AllocateForCopy made (copyTargetIsZero): on Linux the file reads as zeros, so nothing is
+// written to make it so; on Windows it holds whatever the drive held, so every byte is written.
+// The new node keeps QEMU's default
 // discard=ignore, so no write of zeros ever punches a hole in the thick file, and the drive's
 // own cache mode (diskCache).
 func (g *Guest) MirrorDisk(ctx context.Context, drive, target string) error {
@@ -741,7 +743,7 @@ func (g *Guest) MirrorDisk(ctx context.Context, drive, target string) error {
 	}
 	if _, err := qmpExecute(ctx, g.QMPSock, "blockdev-mirror", map[string]any{
 		"job-id": mirrorJob(drive), "device": drive, "target": node, "sync": "full",
-		"copy-mode": "write-blocking", "target-is-zero": true, "auto-dismiss": false,
+		"copy-mode": "write-blocking", "target-is-zero": copyTargetIsZero, "auto-dismiss": false,
 	}); err != nil {
 		_, _ = qmpExecute(ctx, g.QMPSock, "blockdev-del", map[string]any{"node-name": node})
 		return fmt.Errorf("platform: starting the copy of %s into %s: %w", drive, target, err)

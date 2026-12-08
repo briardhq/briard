@@ -36,6 +36,19 @@ func allocate(ctx context.Context, f *os.File, from, size int64) error {
 	return f.Sync()
 }
 
+// reserveForCopy is allocate: fallocate reserves without writing and its extents read as zeros,
+// so nothing is exposed and the copy may skip what it knows is zero (copyTargetIsZero).
+func reserveForCopy(ctx context.Context, f *os.File, size int64) error {
+	return allocate(ctx, f, 0, size)
+}
+
+// copyTargetIsZero is what a disk's copy is told of the file reserveForCopy made: it reads as
+// zeros, so QEMU writes nothing to make it so and skips what the disk holds as zeros.
+const copyTargetIsZero = true
+
+// beforeCopyOpen has nothing to prepare: fallocate needs no privilege.
+func beforeCopyOpen() {}
+
 // The flag bits of FS_IOC_GETFLAGS / FS_IOC_SETFLAGS (linux/fs.h), for the one flag we set.
 const (
 	fsIocGetFlags = 0x80086601

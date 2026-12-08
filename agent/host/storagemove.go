@@ -107,7 +107,7 @@ type mover struct {
 	vm     moveVM                                                // nil: the VM this agent runs
 	free   func(dir string) int64                                // the free bytes of the drive dir is on; 0 when unreadable
 	remote func(dir string) bool                                 // platform.RemoteFS
-	alloc  func(ctx context.Context, path string, n int64) error // platform.AllocateThick
+	alloc  func(ctx context.Context, path string, n int64) error // platform.AllocateForCopy
 	closed func(ctx context.Context, dir string) error
 	logf   func(string, ...any)
 }
@@ -117,7 +117,7 @@ func newMover(stateDir string, logf func(string, ...any)) *mover {
 	m := &mover{
 		free:   func(dir string) int64 { return int64(reportcard.DiskFreeMB(dir)) << 20 },
 		remote: platform.RemoteFS,
-		alloc:  platform.AllocateThick,
+		alloc:  platform.AllocateForCopy,
 		closed: restrictDiskFolder,
 		logf:   logf,
 	}
@@ -496,12 +496,15 @@ func (cfg Config) moveOne(ctx context.Context, vm moveVM, dk moveDisk, target st
 		}
 		return fmt.Errorf("interrupted: %w", context.Cause(ctx))
 	}
+	reserving := time.Now()
 	if err := m.alloc(cctx, target, fi.Size()); err != nil {
 		if cctx.Err() != nil {
 			return undo(ended())
 		}
 		return undo(fmt.Errorf("making its copy: %w", err))
 	}
+	// Seconds where the drive's room is taken without writing it, minutes where its zeros are.
+	logf("move: the %s disk's copy is reserved (%s)", dk.name, time.Since(reserving).Round(100*time.Millisecond))
 	if err := vm.MirrorDisk(cctx, dk.drive, target); err != nil {
 		if cctx.Err() != nil {
 			return undo(ended())
