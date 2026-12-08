@@ -53,6 +53,8 @@ pkgs.testers.runNixOSTest {
     host.succeed("ln -s ${guestDisk}/nixos.qcow2 /tmp/guest.qcow2")
     # The size a node makes its data volume at: a smaller one is grown by the node itself.
     host.succeed("truncate -s 4G /tmp/data.img")
+    # The state disk at the size an install makes it: a start never makes a disk.
+    host.succeed("fallocate -l 1024M /tmp/state.img")
 
     # The product agent (host mode = plain `run`) boots the guest, drives the ordered bring-up
     # (data -> VIP, no app: the shipped disk runs none) and stays in its observe loop, so

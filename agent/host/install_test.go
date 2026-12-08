@@ -80,3 +80,74 @@ func TestInstallWaitReadsTheRefusal(t *testing.T) {
 		t.Errorf("refusedLine on a healthy journal = %q", got)
 	}
 }
+
+// The install makes the disks on a first install only: no config.env and no identity in the
+// state directory. An install over a node -- config.env there, or only the identity an
+// uninstall kept the data of -- makes none, so a disk it finds missing is the start's refusal,
+// never a blank one. A fill that fails is the install's failure, and undo takes back what it made.
+func TestFillEarlyOnlyOnAFirstInstall(t *testing.T) {
+	t.Setenv("BRIARD_DATA_SIZE", "1G")
+	notFirst := map[string]func(r installRoots) error{
+		"config.env there": func(r installRoots) error {
+			return os.WriteFile(filepath.Join(r.prefix, "config.env"), nil, 0o600)
+		},
+		"an identity kept": func(r installRoots) error {
+			return os.WriteFile(filepath.Join(r.state, nodeIDName), []byte("n1\n"), 0o600)
+		},
+	}
+	for name, mark := range notFirst {
+		r := testRoots(t)
+		for _, d := range []string{r.prefix, r.state} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := mark(r); err != nil {
+			t.Fatal(err)
+		}
+		if e := r.fillEarly(t.Logf); e != nil {
+			e.undo()
+			t.Errorf("%s: the install started a fill", name)
+		}
+		for _, p := range []string{r.dataDisk(), r.stateDisk()} {
+			if _, err := os.Lstat(p); err == nil {
+				t.Errorf("%s: %s was made", name, p)
+			}
+		}
+	}
+
+	r := testRoots(t)
+	if err := os.MkdirAll(r.state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := r.fillEarly(t.Logf)
+	if e == nil {
+		t.Fatal("a first install made no disks")
+	}
+	if err := e.wait(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{r.dataDisk(), r.stateDisk()} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("a first install did not make %s: %v", p, err)
+		}
+	}
+	e.undo()
+	for _, p := range []string{r.dataDisk(), r.stateDisk()} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("undo left %s", p)
+		}
+	}
+
+	// A fill that fails is the install's failure: a size nobody can read refuses.
+	t.Setenv("BRIARD_DATA_SIZE", "4.5 gigs")
+	r = testRoots(t)
+	if err := os.MkdirAll(r.state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e = r.fillEarly(t.Logf)
+	if err := e.wait(); err == nil {
+		t.Error("a fill that failed did not fail the install")
+	}
+	e.undo()
+}

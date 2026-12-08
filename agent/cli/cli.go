@@ -233,7 +233,8 @@ var commands = []command{
 			"powered off cleanly -- and removes its systemd or Windows services, network\n" +
 			"devices, /opt/briard (C:\\ProgramData\\briard on Windows) and this command. /var/lib/briard\n" +
 			"(state under that folder on Windows) -- the data volume and this machine's identity -- is\n" +
-			"KEPT, so installing again picks up where it left off.\n\n" +
+			"KEPT, with the config.env that says where its disks are, so installing again picks up\n" +
+			"where it left off.\n\n" +
 			"-delete-data deletes it as well, which cannot be undone. Without -yes it only says what it\n" +
 			"would do. Needs root; on Windows it asks for an administrator's rights through UAC, and\n" +
 			"a restart finishes it.",

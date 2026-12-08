@@ -56,6 +56,8 @@ pkgs.testers.runNixOSTest {
     host.succeed("ln -s ${guestDisk}/nixos.qcow2 /tmp/guest.qcow2")
     # The size a node makes its data volume at: a smaller one is grown by the node itself.
     host.succeed("truncate -s 4G /tmp/data.img")
+    # The state disk at the size an install makes it: a start never makes a disk.
+    host.succeed("fallocate -l 1024M /tmp/state.img")
 
     # The guest bundle tree the install lays on every node: the image bakes no reverse proxy, so
     # an undressed guest cannot serve. Copied out of the store, as the host writes `guest.good`

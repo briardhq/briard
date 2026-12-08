@@ -12,6 +12,7 @@ import (
 
 	"briard.io/agent/platform"
 	"briard.io/agent/reportcard"
+	"briard.io/shared/api"
 	"briard.io/shared/notify"
 )
 
@@ -178,27 +179,57 @@ func TestProvisionDisksMakesTheStateDiskThick(t *testing.T) {
 	}
 }
 
-// The join's three ways out: the fill's own result once it ends, a clean stop when the agent is
-// asked to stop while it runs, and a fault -- never a clean exit -- when it runs past its budget.
-func TestJoinFillEnds(t *testing.T) {
-	failed := errors.New("out of disk")
-	ended := &diskFill{done: make(chan struct{}), err: failed, by: time.Now().Add(time.Hour)}
-	close(ended.done)
-	if err := (Config{}).joinFill(context.Background(), nil, ended, t.Logf); !errors.Is(err, failed) {
-		t.Errorf("an ended fill: %v, want its own error", err)
+// A start never makes a disk: one that is missing holds the start, answering the door with the
+// disk and the way out, and the start carries on by itself once the disk is back. Nothing is
+// made at the path while it waits -- the empty mount point whose real filesystem comes back
+// later is the case this exists for.
+func TestAwaitDisksWaitsForAMissingDiskAndMakesNothing(t *testing.T) {
+	defer func(d time.Duration) { diskWait = d }(diskWait)
+	diskWait = 10 * time.Millisecond
+	dir := t.TempDir()
+	cfg := Config{DataDisk: filepath.Join(dir, "data.img"), StateDisk: filepath.Join(dir, "state.img")}
+	if err := os.WriteFile(cfg.DataDisk, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local := make(chan localRequest)
+	done := make(chan error, 1)
+	go func() { done <- cfg.awaitDisks(context.Background(), local, t.Logf) }()
+
+	resp := make(chan api.DirectiveOutcome, 1)
+	local <- localRequest{d: api.Directive{Kind: api.DirectiveStatus}, resp: resp}
+	o := <-resp
+	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "state disk at "+cfg.StateDisk) || !strings.Contains(o.Detail, "uninstall -delete-data") {
+		t.Errorf("the door answered %+v, want the missing state disk named and the way out", o)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the start went on without its state disk: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if _, err := os.Lstat(cfg.StateDisk); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("something was made at the missing disk's path while the start waited: %v", err)
+	}
+	if err := os.WriteFile(cfg.StateDisk, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("the disk came back and the wait ended in %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the disk came back and the start still waits")
 	}
 
-	running := &diskFill{done: make(chan struct{}), by: time.Now().Add(time.Hour)}
+	// Every disk there: no wait at all. A stop while waiting: the stop.
+	if err := cfg.awaitDisks(context.Background(), nil, t.Logf); err != nil {
+		t.Errorf("both disks there: %v", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := (Config{}).joinFill(ctx, nil, running, t.Logf); !errors.Is(err, context.Canceled) {
-		t.Errorf("a stop during the fill: %v, want the stop", err)
-	}
-
-	overrun := &diskFill{done: make(chan struct{}), by: time.Now().Add(-time.Second)}
-	err := (Config{}).joinFill(context.Background(), nil, overrun, t.Logf)
-	if err == nil || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "not made within") {
-		t.Errorf("a fill past its budget: %v, want the fault that names it", err)
+	gone := Config{DataDisk: filepath.Join(dir, "elsewhere", "data.img")}
+	if err := gone.awaitDisks(ctx, nil, t.Logf); !errors.Is(err, context.Canceled) {
+		t.Errorf("a stop while waiting: %v, want the stop", err)
 	}
 }
 

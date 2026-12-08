@@ -46,6 +46,8 @@ pkgs.testers.runNixOSTest {
     host.succeed("ln -s ${guestDisk}/nixos.qcow2 /tmp/guest.qcow2")
     # The size a node makes its data volume at: a smaller one is grown by the node itself.
     host.succeed("truncate -s 4G /tmp/data.img")
+    # The state disk at the size an install makes it: a start never makes a disk.
+    host.succeed("fallocate -l 1024M /tmp/state.img")
     host.succeed("mkdir -p /opt/briard/agent && cp -r ${dressBase}/. /opt/briard/agent/ && chmod -R u+w /opt/briard/agent")
     # The fixture's signed catalog, served from a copy as the lab serves its own: publishing a
     # version replaces what is served (every version is signed by one key).
@@ -82,7 +84,7 @@ pkgs.testers.runNixOSTest {
         b, unit = host.succeed("stat -c '%b %B' /tmp/state.img").split()
         return int(b) * int(unit)
 
-    # Thick from the start: the agent made it at 1 GiB with every byte reserved.
+    # Thick from the start: made at 1 GiB with every byte reserved, as an install makes it.
     size0 = size()
     assert size0 == gib, f"the state disk was made at {size0} bytes, not 1 GiB"
     assert allocated() >= size0, f"the fresh state disk is sparse: {allocated()} of {size0} bytes allocated"

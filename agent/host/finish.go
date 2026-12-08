@@ -25,10 +25,8 @@ import (
 //     watches does not run bugs already fixed. A no-op when this agent is already current; when
 //     it is not, the update replaces this agent, and the next one starts here again.
 //  2. the install's own image lay-down (layDownImage), against the manifest of the agent now
-//     installed: the vm release it names, fetched and verified, and nothing else -- with the fill
-//     of this node's disks beside it (startFill), the first start's other long operation. The fill
-//     starts once the update has said this agent is current, so it is always the current agent's
-//     code and no update ends it half-way; a node with nothing to fetch starts it alone.
+//     installed: the vm release it names, fetched and verified, and nothing else. The disks are
+//     not here: the install made them, and a start never does (awaitDisks).
 //
 // It runs before anything this node is (its identity, its cloud registration) because none of it
 // is keyed to them, and because the Store's exe is resubmitted only when the floor moves: what a
@@ -76,40 +74,36 @@ var finishDone = notify.Alert{Key: finishAlertKey, Kind: notify.Resolved,
 	Title: "Briard: the install is finished", Body: "the VM image is in place, and Briard is starting."}
 
 // finishInstall is the first start's half of the install: a stat on a node whose image is there.
-// It returns once the image is laid down, with the disks' fill started (joinFill waits for it), or
-// with ctx's error when the agent is stopped -- by the update it started, among others.
-func (cfg Config) finishInstall(ctx context.Context, local <-chan localRequest, n notify.Notifier, logf func(string, ...any)) (*diskFill, error) {
+// It returns once the image is laid down, or with ctx's error when the agent is stopped -- by the
+// update it started, among others.
+func (cfg Config) finishInstall(ctx context.Context, local <-chan localRequest, n notify.Notifier, logf func(string, ...any)) error {
 	if cfg.GuestImage == "" {
-		return cfg.startFill(logf), nil
+		return nil
 	}
 	if _, err := os.Stat(cfg.GuestImage); !errors.Is(err, fs.ErrNotExist) {
 		if err == nil {
 			fireAlert(ctx, n, logf, finishDone)
 		}
-		return cfg.startFill(logf), nil
+		return nil
 	}
 	logf("install: no guest image at %s; finishing the install -- the self-update to stable, then the image", cfg.GuestImage)
 	wait, cause := finishHold(selfupdate.New(cfg.UpdateBase, cfg.UpdateRunDir), time.Now())
-	var fill *diskFill // started once: a retry of the fetch finds it running, or done
 	for {
 		if wait > 0 {
 			if err := cfg.finishHoldOff(ctx, local, n, wait, cause, logf); err != nil {
-				return fill, err
+				return err
 			}
 		}
 		err := cfg.finishStep(ctx, local, updateVerdictBound, "updating briard before its first start", cfg.awaitStableUpdate, logf)
 		if err == nil {
-			if fill == nil {
-				fill = cfg.startFill(logf)
-			}
 			err = cfg.finishStep(ctx, local, imageFetchBound, "fetching the VM image", cfg.fetchImage, logf)
 		}
 		if err == nil {
 			fireAlert(ctx, n, logf, finishDone)
-			return fill, nil
+			return nil
 		}
 		if ctx.Err() != nil {
-			return fill, ctx.Err()
+			return ctx.Err()
 		}
 		wait, cause = retryAfter(err), err
 	}

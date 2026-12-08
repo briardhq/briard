@@ -93,9 +93,6 @@ func (r installRoots) layDownOS(ctx context.Context, hostSrc string, say func(st
 	return nil
 }
 
-// fillAtInstall: no. fallocate reserves the disks at the agent's first start in milliseconds.
-const fillAtInstall = false
-
 // The file names the Linux arm ships under.
 const (
 	agentExe      = "briard-agent"

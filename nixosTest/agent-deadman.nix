@@ -103,6 +103,8 @@ pkgs.testers.runNixOSTest {
     host.succeed("ln -s ${guestDisk}/nixos.qcow2 /tmp/guest.qcow2")
     # The size a node makes its data volume at: a smaller one is grown by the node itself.
     host.succeed("truncate -s 4G /tmp/data.img")
+    # The state disk at the size an install makes it: a start never makes a disk.
+    host.succeed("fallocate -l 1024M /tmp/state.img")
     # The bundle tree an install lays (briard-agent install), copied out of the store because the
     # host writes `guest.good` beside it.
     host.succeed("mkdir -p /opt/briard/agent && cp -r ${dressBase}/. /opt/briard/agent/ && chmod -R u+w /opt/briard/agent")

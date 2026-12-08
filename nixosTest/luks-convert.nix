@@ -99,7 +99,7 @@ pkgs.testers.runNixOSTest {
     { lib, ... }:
     {
       imports = [ node ];
-      # The data disk the seam unit claims, resized from the lib.nix 256 MiB (the agent makes
+      # The data disk the seam unit claims, resized from the lib.nix 256 MiB (an install makes
       # 4 GiB by default, DATA_SIZE, and a 256 MiB move would measure nothing), with a qdev id,
       # which `device_del` names to retire it, and a serial, which makes
       # `/dev/disk/by-id/virtio-plain0` stable rather than a shifting `/dev/vd?` letter.

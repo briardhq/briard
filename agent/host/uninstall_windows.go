@@ -36,7 +36,8 @@ import (
 //     apps;
 //   - the tray, running in its owner's session, its Run and RunOnce values in that account's hive,
 //     and the all-users Start menu entry that runs it;
-//   - state\ under it, the pet -- kept unless the operator asks for it to go.
+//   - state\ under it, the pet, and config.env beside it, which says where its disks are -- kept
+//     unless the operator asks for them to go.
 //
 // The tap-windows6 driver package goes only when install.ps1 installed it (state\tap-installed)
 // and no other TAP adapter is left using it (removeTapDriver). The Hypervisor Platform stays:
@@ -215,7 +216,7 @@ func (cfg Config) removeFiles(deleteData bool, logf func(string, ...any)) error 
 	var left []string
 	for _, e := range entries {
 		p := filepath.Join(prefixDir, e.Name())
-		if !deleteData && strings.EqualFold(p, keep) {
+		if !deleteData && (strings.EqualFold(p, keep) || strings.EqualFold(p, defaultConfigFile)) {
 			continue
 		}
 		if os.RemoveAll(p) != nil {

@@ -637,7 +637,7 @@ pkgs.testers.runNixOSTest {
     # to make too.
     computed = {
         "QEMU", "QEMU_DATADIR", "NET_WRAP_BIN",                     # staged here
-        "GUEST_IMAGE", "DATA_DISK", "STATE_DISK",                   # image laid here; disks the agent makes
+        "GUEST_IMAGE", "DATA_DISK", "STATE_DISK",                   # image laid here; disks the install makes
     }
     copied = {"CHANNEL_URL", "UPDATE_KEYRING", "CATALOG_URL"}  # exactly what channelEnv carried
     assert set(keys) == computed | copied, (
@@ -1837,12 +1837,15 @@ pkgs.testers.runNixOSTest {
     # ---- Uninstall keeps your data, and a reinstall resumes it --------------------------------
     # The default uninstall, run last because it ends the node -- one updated, restarted and
     # re-parented, as a real one is by removal time. Everything install.sh and the agent made must
-    # be gone except the pet dir; eth9 and eth2 lines are the test rename and second uplink.
+    # be gone except the pet dir and config.env, which says where its disks are; eth9 and eth2
+    # lines are the test rename and second uplink.
     uninstalled_at = host.succeed("date '+%Y-%m-%d %H:%M:%S'").strip()
     host.succeed("/usr/local/bin/briard uninstall -yes")
     residue = {e for e in footprint() - pristine
-               if e != "/var/lib/briard" and "eth9" not in e and "eth2" not in e}
+               if e not in ("/var/lib/briard", "/opt/briard") and "eth9" not in e and "eth2" not in e}
     assert not residue, f"uninstall left these behind: {sorted(residue)}"
+    kept_opt = host.succeed("ls -A /opt/briard").split()
+    assert kept_opt == ["config.env"], f"uninstall kept {kept_opt} under /opt/briard, want config.env alone"
     # Kept, and kept whole: the same volume, and the identity it is keyed to.
     assert fsid(host) == pre, "the data volume changed across an uninstall that was told to keep it"
     assert host.succeed("cat /var/lib/briard/flock-name").strip() == flock_name

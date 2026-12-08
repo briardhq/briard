@@ -254,7 +254,8 @@ func runUninstall(args []string) int {
 	}
 	if !*yes && !win {
 		keep := "Your DATA IS KEPT: " + dataTree + " stays, holding the data volume and this\n" +
-			"machine's identity, and installing again picks up where it left off.\n" +
+			"machine's identity, and so does the config.env in " + installTree + ", which says where its\n" +
+			"disks are, so installing again picks up where it left off.\n" +
 			"Add -delete-data to delete it as well; that cannot be undone.\n"
 		if *deleteData {
 			keep = "-delete-data DELETES " + dataTree + " as well: the data volume, every app's data\n" +

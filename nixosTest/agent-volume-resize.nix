@@ -89,7 +89,6 @@ pkgs.testers.runNixOSTest {
     host.succeed("date -s 'tomorrow 12:00'")
 
     def start_agent():
-        # The agent makes the data disk itself, thick, at DATA_SIZE.
         host.succeed(
             "systemd-run --unit=briard-agent --collect "
             "--setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin:/run/wrappers/bin "
@@ -225,6 +224,8 @@ pkgs.testers.runNixOSTest {
         host.succeed(f"mkdir -p $(dirname {record}) && echo '{rec}' > {record}")
         host.succeed(f"fallocate -l {at} /tmp/data.img")
 
+    # The disks as an install makes them, thick: a start never makes one.
+    host.succeed("fallocate -l 4G /tmp/data.img && fallocate -l 1024M /tmp/state.img")
     since = now()
     start_agent()
     wait_serving(since)

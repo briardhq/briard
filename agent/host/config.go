@@ -106,7 +106,7 @@ func loadConfigFile(path string) {
 }
 
 // defaultDataSize is the data volume's size when nothing names one: the agent's, and the installer's
-// when it makes the disks itself (fillAtInstall).
+// when it makes the disks (fillEarly).
 const defaultDataSize = "4G"
 
 // ConfigFromEnv builds a Config from the environment, with config.env as the default layer under

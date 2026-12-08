@@ -20,11 +20,6 @@ import (
 // operation that needs the space, never underneath a running guest.
 const stateDiskInitial = reportcard.StateDiskInitialMB << 20 // the report card's line, so its floor and this agree
 
-// provisionBudget bounds the first start's allocation of both disks: the default 4 GiB data volume
-// and the state disk, written as zeros where the host cannot reserve without writing, at the pace
-// of a slow spinning disk (~10 MB/s), with room to spare.
-const provisionBudget = 15 * time.Minute
-
 // stateDiskStep is what a grow rounds up to: whole GiB, so a node's disk sizes stay readable and
 // small installs do not each cost a resize.
 const stateDiskStep = 1 << 30
@@ -93,72 +88,79 @@ func (cfg Config) growStateDisk(ctx context.Context, g stateGrower, resize func(
 	return nil
 }
 
-// diskFill is the first start's making of this node's disks (provisionDisks), run off the loop:
-// started by finishInstall beside the image fetch, the other long operation of a first start and
-// independent of it, and joined by Run before bring-up (joinFill). done closes when it ends, err is
-// its result once done has, and by is the end of its budget.
-type diskFill struct {
-	done chan struct{}
-	err  error
-	by   time.Time
-}
+// diskWait is how often a start held for a missing disk looks for it again.
+var diskWait = 5 * time.Second
 
-// startFill starts the fill on this copy of cfg, so nothing the start goes on to set races it. A
-// node whose disks are all there -- every start but the first -- has nothing to write, so it runs
-// provisionDisks here, ended before the start goes on.
-func (cfg Config) startFill(logf func(string, ...any)) *diskFill {
-	f := &diskFill{done: make(chan struct{}), by: time.Now().Add(provisionBudget)}
-	fresh := false
+// missingDisk is the first of this node's disks that is not where config.env says, or "" when
+// every one it names is there. Stat, not Lstat: a name whose file cannot be reached is as missing
+// to qemu as no name at all, and answering it is never destructive here -- the only thing a
+// missing disk leads to is a wait.
+func (cfg Config) missingDisk() string {
 	for _, p := range []string{cfg.DataDisk, cfg.StateDisk} {
-		if _, err := os.Lstat(p); p != "" && errors.Is(err, os.ErrNotExist) {
-			fresh = true
+		if p == "" {
+			continue
+		}
+		if _, err := os.Stat(p); err != nil {
+			return p
 		}
 	}
-	if !fresh {
-		f.err = cfg.provisionDisks(logf)
-		close(f.done)
-		return f
-	}
-	go func() { f.err = cfg.provisionDisks(logf); close(f.done) }()
-	return f
+	return ""
 }
 
-// joinFill waits for the fill while the loop answers the door, so a stranger's `briard status`
-// during a slow disk gets the reason. A failed fill is fatal, as it is where it fails: a guest
-// launched with a `-drive` for a file nobody made is a boot that fails further from its cause.
+// awaitDisks holds the start until every disk config.env names is there, answering the door
+// with what is missing, and carries on by itself once it appears.
 //
-// The budget is a deadline here, not a watchdog lease: off the loop a lease would ping on the
-// loop's behalf while the start goes on without it, hiding a wedge in anything the start runs
-// beside the fill for as long as the budget. So the loop keeps beating, and a fill past its budget
-// ends the start with the error; the write takes no context, so nothing cuts it short, and the
-// next start discards the half-written file and writes it again (platform.AllocateThick). An ended
-// fill is its result whatever else is ready: a stop arriving with it does not make disks that were
-// made into ones that were not.
-func (cfg Config) joinFill(ctx context.Context, local <-chan localRequest, f *diskFill, logf func(string, ...any)) error {
-	select {
-	case <-f.done:
-		return f.err
-	default:
+// ⚠️ A start never makes a disk. The install makes them, on a first install only (fillEarly), the
+// one time they are expected not to be there. At any other time a missing disk is a drive that is
+// unplugged, a mount point whose filesystem is not mounted (its empty directory still there), a
+// drive letter that moved: a blank disk made in its place would be formatted and written by the
+// guest while the real one may come back, and two histories of one node have no good way back.
+// So the answer is a wait the household can end -- the drive reconnected -- or end for good with
+// a fresh node (`briard uninstall -delete-data`, then an install).
+func (cfg Config) awaitDisks(ctx context.Context, local <-chan localRequest, logf func(string, ...any)) error {
+	missing := cfg.missingDisk()
+	if missing == "" {
+		return nil
 	}
-	jctx, cancel := context.WithDeadline(ctx, f.by)
+	what := "data disk"
+	if missing == cfg.StateDisk {
+		what = "state disk"
+	}
+	why := fmt.Sprintf("briard cannot find its %s at %s: reconnect the drive it is on and briard carries on by itself, "+
+		"or start this node afresh with `briard uninstall -delete-data` and an install", what, missing)
+	logf("disks: %s", why)
+	found := make(chan struct{})
+	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if err := cfg.holdDoor(jctx, local, func() string { return "briard is making this node's disks" }, f.done, logf); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	go func() {
+		t := time.NewTicker(diskWait)
+		defer t.Stop()
+		for {
+			select {
+			case <-wctx.Done():
+				return
+			case <-t.C:
+				if cfg.missingDisk() == "" {
+					close(found)
+					return
+				}
+			}
 		}
-		return fmt.Errorf("host: this node's disks were not made within %s", provisionBudget)
+	}()
+	if err := cfg.holdDoor(ctx, local, func() string { return why }, found, logf); err != nil {
+		return err
 	}
-	return f.err
+	logf("disks: the %s is back at %s", what, missing)
+	return nil
 }
 
-// provisionDisks makes this node's pet volumes exist, once, before the guest is launched.
+// provisionDisks makes this node's disks: the install's, on a first install only (fillEarly), and
+// nothing else's.
 //
 // ⚠️ It provisions only what it was told about, and that predicate does real work, not defence:
 // an empty path is how a harness says "this node has no such disk", so a path invented here would
 // hand qemu a `-drive` for a file nobody made. As everywhere in the install layout, the installer
-// decides the layout and writes the paths down; the agent makes what those paths name. (On
-// Windows a first install starts this same making beside its download, earlyFill, and the
-// agent's first start finds the disks made.)
+// decides the layout and writes the paths down.
 //
 // Both disks are thick, and their directory is marked no-copy-on-write before either is made
 // (platform.SetNoCOW): on a btrfs host a reservation does not otherwise cover a later overwrite.

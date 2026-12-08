@@ -619,11 +619,9 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	// The install's unfinished half (finish.go), before anything this node is: an install that
 	// laid no guest image leaves the self-update and the image to this start, and the update is
 	// keyed to nothing of this node's, so everything a first start does past it is the current
-	// release's code rather than the installer's. It also starts the fill of this node's disks,
-	// joined before bring-up below. One stat when the image is there. A stop while it waits (by
-	// the update it started, among others) is clean.
-	fill, ferr := cfg.finishInstall(ctx, local, n, logf)
-	if ferr != nil {
+	// release's code rather than the installer's. One stat when the image is there. A stop while
+	// it waits (by the update it started, among others) is clean.
+	if ferr := cfg.finishInstall(ctx, local, n, logf); ferr != nil {
 		return nil
 	}
 	// Who this node is, minted once on a node that has never minted (identity.go). Before
@@ -716,14 +714,12 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	// numbered this node with. A first start has none on record until then, and a store started
 	// without them returns at once -- no backup for the agent's whole life.
 	go serveBackupStore(ctx, cfg.backupFolder, cfg.backupCandidateDir, cfg.hostNodeIP(), cfg.guestNodeIP(), logf)
-	// The disks this node runs on, joined before anything attaches them (disks.go): pet state only
-	// a first start makes, started by the install's finish beside the image fetch. Where the host
-	// cannot reserve without writing -- every Windows host, a filesystem without fallocate -- the
-	// fill is the one start step whose length is the disk's, so it runs off the loop, and the join
-	// answers the door until it ends.
-	if err := cfg.joinFill(ctx, local, fill, logf); err != nil {
+	// The disks this node runs on, there before anything attaches them (disks.go): the install
+	// made them, and a start never does. One missing holds the start here, answering the door,
+	// until its drive is back.
+	if err := cfg.awaitDisks(ctx, local, logf); err != nil {
 		if ctx.Err() != nil {
-			return nil // asked to stop while the disks were being made -- a clean shutdown
+			return nil // asked to stop while waiting for a disk -- a clean shutdown
 		}
 		return err
 	}

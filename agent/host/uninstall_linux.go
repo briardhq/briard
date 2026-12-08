@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"briard.io/agent/nic"
@@ -16,7 +17,8 @@ import (
 //   - the units: briard-agent, briard-update and its timer (layDownOS), and the two transient
 //     units the agent starts, the guest and the witness forwarder;
 //   - the host's side of the guest's L2 (nic.Converge): the taps, and the address on a user's bridge;
-//   - the files: /opt/briard, the `briard` link on $PATH, the tmpfs under /run, the guest console log;
+//   - the files: /opt/briard (but config.env when the data is kept), the `briard` link on $PATH, the
+//     tmpfs under /run, the guest console log;
 //   - /var/lib/briard, the pet -- kept unless the operator asks for it to go.
 
 // cliLink is where the install puts `briard` on $PATH: a symlink to the agent binary.
@@ -69,7 +71,20 @@ func (cfg Config) removeFiles(deleteData bool, _ func(string, ...any)) error {
 	if t, err := os.Readlink(cliLink); err == nil && strings.HasPrefix(t, prefixDir+"/") {
 		remove(cliLink)
 	}
-	remove(prefixDir)
+	if deleteData {
+		remove(prefixDir)
+		return errors.Join(errs...)
+	}
+	// Kept data keeps config.env, which says where its disks are (Uninstall).
+	entries, err := os.ReadDir(prefixDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	for _, e := range entries {
+		if e.Name() != filepath.Base(defaultConfigFile) {
+			remove(filepath.Join(prefixDir, e.Name()))
+		}
+	}
 	return errors.Join(errs...)
 }
 

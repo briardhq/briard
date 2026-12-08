@@ -12,8 +12,10 @@
 // release ever need to change it? Which device the guest's L2 hangs off, the substrate that
 // implies, the addresses this node numbers itself from, whether the tun driver is loaded: all
 // revisited at every start (the agent's tick), none laid here. Is it a decision about this
-// machine? The disks, the identifiers, the console's rotation: the agent's first start makes
-// them, so no installer of any OS writes them.
+// machine? The identifiers, the console's rotation: the agent's first start makes them, so no
+// installer of any OS writes them. The disks are the one exception, made here on a first install
+// only (fillEarly): a start never makes one, since a disk missing at a start is a drive that went
+// away, never a node that is new.
 //
 // It installs no app: a node is a node first (ready, replicating, able to fail over), then you
 // choose what runs on it. So the VIP answers with Briard's own page, and the health probe watches
@@ -23,8 +25,8 @@
 //
 //	/opt/briard     = cattle: signed self-updating binaries + qemu bundle + guest image, plus
 //	                  config.env. `rm -rf /opt/briard` + reinstall = a fresh host.
-//	/var/lib/briard = pet: the data volume, the state disk, this node's identifiers and the
-//	                  subnets it drew -- all of them the agent's to create and keep.
+//	/var/lib/briard = pet: the data volume and the state disk, which the install makes, and this
+//	                  node's identifiers and the subnets it drew, which the agent does.
 //	/run/briard     = tmpfs flags.
 //
 // BRIARD_ARTIFACTS=<dir> installs from a local, already-verified staging dir (the hermetic install
@@ -79,7 +81,7 @@ func Install(ctx context.Context, say, logf func(string, ...any)) (err error) {
 		}
 	}
 
-	// ---- the disks, beside the download (fillAtInstall) ----
+	// ---- the disks, beside the download, on a first install only ----
 	fill := r.fillEarly(logf)
 	defer func() {
 		if err != nil {
@@ -135,7 +137,9 @@ func Install(ctx context.Context, say, logf func(string, ...any)) (err error) {
 		}
 		os.Remove(filepath.Join(hostSrc, qemuBundleTar))
 	}
-	fill.wait(say)
+	if err := fill.wait(); err != nil {
+		return err
+	}
 
 	// ---- a node already running here stops first ----
 	// Only now, with everything fetched and verified: the household's apps are down for the
@@ -166,27 +170,30 @@ func Install(ctx context.Context, say, logf func(string, ...any)) (err error) {
 	return flushInstall(ctx, say)
 }
 
-// earlyFill is a first install's making of this node's disks beside the download (fillAtInstall): the
-// agent's own fill (Config.startFill), on the disks config.env will name, started before the agent
-// exists. made is the disks it is making for the first time, the ones an install that fails
-// removes again: a household that gives up on a failed install would otherwise keep gigabytes of
-// zeros that no Installed apps entry removes. A nil earlyFill is no fill, and every method is a
-// no-op on it.
+// earlyFill is a first install's making of this node's disks (provisionDisks), beside the
+// download, on the disks config.env will name, before the agent exists. The install is the one
+// place a disk is made: a start never makes one (awaitDisks). made is the disks it is making for
+// the first time, the ones an install that fails removes again: a household that gives up on a
+// failed install would otherwise keep gigabytes of zeros that no Installed apps entry removes. A
+// nil earlyFill is no fill, and every method is a no-op on it.
 type earlyFill struct {
-	f    *diskFill
+	done chan struct{}
+	err  error // the fill's result, once done is closed
 	made []string
 }
 
-// fillEarly starts the fill on a first install where fillAtInstall says so. First means no
-// config.env: an install over a node, whose agent may be making its own disks at this moment,
-// never starts a second writer on them. The size is the agent's: what the operator named
-// (BRIARD_DATA_SIZE, which writeConfig copies in), else its default.
+// fillEarly starts the fill on a first install. First means no config.env and no identity in the
+// state directory: an install over a node makes no disk, and one an uninstall kept the data of
+// (config.env stays with the state directory) or whose config.env went another way is a node
+// that is not new either, however its files look. The size is the agent's: what the operator
+// named (BRIARD_DATA_SIZE, which writeConfig copies in), else its default.
 //
-// The disks are made before the lay-down restricts the tree to SYSTEM and Administrators
-// (layDownOS), in a directory Users can read, and hold nothing but zeros until then; the
-// restriction's reset reaches them, as it does every file under the prefix.
+// On Windows the disks are made before the lay-down restricts the tree to SYSTEM and
+// Administrators (layDownOS), in a directory Users can read, and hold nothing but zeros until
+// then; the restriction's reset reaches them, as it does every file under the prefix. Elsewhere
+// the reservation is instant (fallocate), and the fill is over before the download has begun.
 func (r installRoots) fillEarly(logf func(string, ...any)) *earlyFill {
-	if !fillAtInstall || exists(filepath.Join(r.prefix, "config.env")) {
+	if exists(filepath.Join(r.prefix, "config.env")) || recordedIdentity(r.state).node != "" {
 		return nil
 	}
 	cfg := Config{DataDisk: r.dataDisk(), StateDisk: r.stateDisk(), DataSize: env("BRIARD_DATA_SIZE", defaultDataSize)}
@@ -199,19 +206,21 @@ func (r installRoots) fillEarly(logf func(string, ...any)) *earlyFill {
 	if len(made) == 0 {
 		return nil
 	}
-	return &earlyFill{f: cfg.startFill(logf), made: made}
+	e := &earlyFill{done: make(chan struct{}), made: made}
+	go func() { e.err = cfg.provisionDisks(logf); close(e.done) }()
+	return e
 }
 
-// wait ends the fill. Its failure is not the install's: the agent's first start makes what is
-// missing, and says why it cannot, as it does when nothing was made here.
-func (e *earlyFill) wait(say func(string, ...any)) {
+// wait ends the fill, and its failure is the install's: no start makes what it could not.
+func (e *earlyFill) wait() error {
 	if e == nil {
-		return
+		return nil
 	}
-	<-e.f.done
-	if e.f.err != nil {
-		say("this node's disks were not made here (%v); Briard makes them at its first start", e.f.err)
+	<-e.done
+	if e.err != nil {
+		return fmt.Errorf("making this node's disks: %w", e.err)
 	}
+	return nil
 }
 
 // undo removes the disks this fill made, once it has ended. Each was absent when this install
@@ -221,7 +230,7 @@ func (e *earlyFill) undo() {
 	if e == nil {
 		return
 	}
-	<-e.f.done
+	<-e.done
 	for _, p := range e.made {
 		os.Remove(p)
 	}

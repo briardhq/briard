@@ -22,7 +22,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Uninstall removes briard from this machine; deleteData also removes its pet state, the data
@@ -45,16 +48,50 @@ func (cfg Config) Uninstall(ctx context.Context, deleteData bool, logf func(stri
 	// Absolute and not a root: this is a recursive delete of a path read out of a config.
 	dir := cfg.stateDir()
 	del := deleteData && filepath.IsAbs(dir) && filepath.Dir(dir) != dir
+	if del {
+		errs = append(errs, cfg.removeDisks(logf))
+	}
 	errs = append(errs, cfg.removeFiles(del, logf))
 	if del {
 		logf("deleted %s: this machine's data volume and identity", dir)
 	} else if dir != "" {
-		logf("kept %s: your data and this machine's identity. Installing again picks them up; "+
-			deleteHint, dir, dir)
+		// config.env stays with the data: it says where the disks are, and an install that finds
+		// it is an install over this node, which makes no disk (fillEarly).
+		kept := dir
+		if !strings.HasPrefix(dir, prefixDir+string(filepath.Separator)) {
+			kept = dir + " " + prefixDir
+		}
+		logf("kept %s, with %s: your data, this machine's identity and where its disks are. "+
+			"Installing again picks them up; "+deleteHint, dir, defaultConfigFile, kept)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 	logf("briard is uninstalled")
 	return nil
+}
+
+// removeDisks deletes the disks config.env names, wherever they are, with the data disk's LUKS
+// header backup beside it: a disk need not be under the state directory the uninstall deletes.
+// The paths are the ones this node ran on, read out of its own config, so a config that names
+// none deletes nothing.
+func (cfg Config) removeDisks(logf func(string, ...any)) error {
+	var errs []error
+	for _, p := range []string{cfg.DataDisk, cfg.StateDisk} {
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		gone := []string{p}
+		if p == cfg.DataDisk {
+			gone = append(gone, filepath.Join(filepath.Dir(p), luksHeaderName))
+		}
+		for _, q := range gone {
+			if err := os.Remove(q); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			} else if err == nil {
+				logf("deleted %s", q)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
