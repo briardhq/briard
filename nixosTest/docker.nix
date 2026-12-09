@@ -5,8 +5,9 @@
 # engine, the real Arcane or the guest:
 #
 #   1. Arcane answers on the guest's loopback, where the reverse proxy is told it is, and
-#      nothing of the engine's or Arcane's listens on any other address: the pod shares the
-#      node's address, and the image's own entrypoint would put the Docker API on the LAN;
+#      nothing of the engine's or Arcane's listens on any other address, by TCP or UDP, at the
+#      start or once projects have run: the pod shares the node's address, and the image's own
+#      entrypoint would put the Docker API on the LAN;
 #   2. the engine runs as the product starts it: the overlay2 store under the unversioned tier,
 #      the volumes in the data tier, its networks carved from the range the node leaves it;
 #   3. a container's published port is reached from a machine on the household's LAN at the
@@ -65,6 +66,17 @@ pkgs.testers.runNixOSTest {
     def docker(cmd):
         return node1.succeed("podman exec briard-docker-engine docker " + cmd)
 
+    def only_on_the_loopback():
+        """Every socket, TCP and UDP, that Arcane, the engine or its containerd listens on is on the
+        guest's loopback; a published port is docker-proxy's, which is meant to be reached."""
+        listening = node1.succeed("ss -Hltunp")
+        print(listening)
+        for line in listening.splitlines():
+            local = line.split()[4]
+            if any(f'"{p}"' in line for p in ("arcane", "dockerd", "containerd")):
+                assert local.startswith("127.0.0.1:") or local.startswith("[::1]:"), f"Docker's app listens beyond the loopback: {line}"
+        assert not any(p in listening for p in (":2375 ", ":2376 ")), f"the Docker API is on a port:\n{listening}"
+
     start_all()
     node1.wait_for_unit("multi-user.target")
     node1.wait_for_unit("briard-test-fixture-install.service", timeout=600)
@@ -84,13 +96,7 @@ pkgs.testers.runNixOSTest {
         assert route["address"] == "127.0.0.1" and route["routes"][0]["to"].endswith(":3552"), f"Arcane is not routed on the loopback: {route}"
         node1.wait_until_succeeds("curl -fsS http://127.0.0.1:3552/api/health", timeout=300)
         node1.wait_until_succeeds("test -S /run/briard/docker/docker.sock", timeout=120)
-        listening = node1.succeed("ss -Hltnp")
-        print(listening)
-        for line in listening.splitlines():
-            local = line.split()[3]
-            if '"dockerd"' in line or '"arcane"' in line:
-                assert local.startswith("127.0.0.1:") or local.startswith("[::1]:"), f"Docker's app listens beyond the loopback: {line}"
-        assert not any(p in listening for p in (":2375 ", ":2376 ")), f"the Docker API is on a port:\n{listening}"
+        only_on_the_loopback()
         node1.fail(f"curl -fsS --max-time 5 http://{VIP}:3552/api/health")
 
     with subtest("2. The engine as the product starts it"):
@@ -122,6 +128,9 @@ pkgs.testers.runNixOSTest {
         docker("compose --project-directory /app/data/projects/demo up -d")
         node1.wait_until_succeeds(f"grep -qx here {DATA}/projects/demo/config/x", timeout=60)
         node1.wait_until_succeeds(f"grep -qx there {DATA}/volumes/demo_kept/_data/y", timeout=60)
+
+    with subtest("1, again: nothing beyond the loopback once projects have run"):
+        only_on_the_loopback()
 
     with subtest("6. A clean stop"):
         node1.succeed("systemctl stop briard-docker-pod.service")
