@@ -184,7 +184,9 @@ let
         for sub in m.succeed(f"cat {d}/subdirs").split():
             area = sub.rsplit("/", 1)[0]
             m.succeed(f"btrfs subvolume show {area} >/dev/null 2>&1 || (mkdir -p $(dirname {area}) && btrfs subvolume create {area})")
-            m.succeed(f"mkdir -p {sub}")
+            # A files-tier folder is made open, as the product's install makes it (guestagent
+            # ensureAppData; agent-install-undo checks the product's own).
+            m.succeed(f"mkdir -p -m 0777 {sub}" if sub.startswith("/var/lib/briard/files/") else f"mkdir -p {sub}")
         # The app name is the last element of its data root, taken from the renderer.
         name = dataroot.rstrip("/").split("/")[-1]
         src = f"{d}/manifest.json" if variant is None \

@@ -2397,7 +2397,15 @@ func ensureAppData(ctx context.Context, x Executor, run func(string, ...string) 
 		if err := makeArea(ctx, x, run, area); err != nil {
 			return err
 		}
-		if err := run("mkdir", "-p", area+"/"+d); err != nil {
+		// A files-tier folder is open to every user, as what the drive and Files make in it is
+		// (agent/files), so a container that is not root can write beside the household. Made so,
+		// never changed after: a folder that exists keeps its mode. The other tiers are each
+		// image's own business.
+		mkdir := []string{"-p", area + "/" + d}
+		if tier == manifest.TierFiles {
+			mkdir = []string{"-p", "-m", "0777", area + "/" + d}
+		}
+		if err := run("mkdir", mkdir...); err != nil {
 			return err
 		}
 	}

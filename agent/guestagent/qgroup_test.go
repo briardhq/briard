@@ -118,7 +118,7 @@ func TestAnInstallBearsItsAreasIntoTheTree(t *testing.T) {
 		{"btrfs", "subvolume", "create", "-i", data, "/var/lib/briard/unversioned/home-assistant"},
 		{"mkdir", "-p", "/var/lib/briard/cache/home-assistant/thumbs"},
 		{"mkdir", "-p", svc + "/config"},
-		{"mkdir", "-p", "/var/lib/briard/files/home-assistant/media"},
+		{"mkdir", "-p", "-m", "0777", "/var/lib/briard/files/home-assistant/media"}, // open to any user, the other tiers not
 		{"mkdir", "-p", "/var/lib/briard/unversioned/home-assistant/backups"},
 	} {
 		if runIndex(f, 0, want...) < 0 {

@@ -45,6 +45,9 @@ const (
 
 // DriveUser is the host's account, and driveUID the system user Samba maps it to. The user
 // exists only in the rendered passwd; the share forces every write to root, as Files writes.
+// What it makes new is open, a file 0666 and a folder 0777 (smb.conf's masks, Files' own
+// settings the same), so a container that is not root can change what the household put in a
+// folder it mounts: owners in the guest isolate nothing the container does not already.
 const (
 	DriveUser = "host"
 	driveUID  = 1001

@@ -20,14 +20,18 @@
 #      the account the agent then writes admits a real client and nothing else does, a write
 #      lands on the volume as Files' own do, a read-only tier refuses one, and the restored copy
 #      is what the share reads.
+#   8. owners in the files tier: what the drive and Files make there is open (a file 0666, a
+#      folder 0777), as the app's folder is, so a container of the app running as uid 1000
+#      changes it and writes beside it, and Files and the drive change what that container made.
+#      Navidrome is the app, its library a files-tier folder the household fills.
 #
 # node2 is the household's other machine: every browser request is made from it, to the VIP.
-{ pkgs, guestModule, fixture, filesFixture }:
+{ pkgs, guestModule, fixture, filesFixture, navidromeFixture }:
 
 let
   h = import ./lib.nix { inherit pkgs guestModule; };
   node = h.mkNode {
-    fixtures = [ fixture filesFixture ];
+    fixtures = [ fixture filesFixture navidromeFixture ];
     resource = h.mkResource [
       { name = "node1"; id = 0; }
       { name = "node2"; id = 1; }
@@ -37,6 +41,8 @@ let
   withClient = {
     imports = [ node ];
     environment.systemPackages = [ pkgs.samba ];
+    # Three apps on the primary: room for Navidrome beside Files and the dummy.
+    virtualisation.memorySize = 1536;
   };
 in
 pkgs.testers.runNixOSTest {
@@ -182,7 +188,8 @@ pkgs.testers.runNixOSTest {
 
     # (7) The drive, in a version of Files that runs one: the view as a share, on the address the
     # other machine reaches. The password is drawn here, as a host draws its own.
-    if "briard-files-samba.service" in fixture_units(primary, app="files"):
+    drive = "briard-files-samba.service" in fixture_units(primary, app="files")
+    if drive:
         pw = primary.succeed("head -c 24 /dev/urandom | base64 | tr -d '/+='").strip()
         def smb(cmd, password=None, proto="SMB3"):
             who = f"-U host%{password}" if password else "-N"
@@ -206,7 +213,7 @@ pkgs.testers.runNixOSTest {
         browser.succeed(smb("put /tmp/up.txt Dummy/app/from-the-drive.txt", pw))
         primary.succeed("grep -qx from-the-drive /var/lib/briard/data/dummy/app/from-the-drive.txt")
         mode = primary.succeed("stat -c '%U %a' /var/lib/briard/data/dummy/app/from-the-drive.txt").strip()
-        assert mode == "root 644", f"a file written through the drive is {mode}"
+        assert mode == "root 666", f"a file written through the drive is {mode}"
         print(browser.execute(smb("put /tmp/up.txt Dummy/media/from-the-drive.txt", pw))[1])
         primary.fail("test -e /var/lib/briard/files/dummy/media/from-the-drive.txt")
         # Nothing else is a way in: another password, no password, a protocol below SMB 3.
@@ -218,6 +225,46 @@ pkgs.testers.runNixOSTest {
             assert "NT_STATUS_" in out, f"not refused by the server:\n{out}"
         assert primary.succeed("systemctl show -p ActiveEnterTimestampMonotonic briard-files-samba.service").strip() == samba_started, \
             "Samba was restarted to take the account"
+
+    # (8) Owners in the files tier. The app's folder is made open, and so is what Files and the
+    # drive make in it; a container of the app running as uid 1000 changes each and writes beside
+    # it, and Files and the drive change what that container made. Navidrome's library is a
+    # files-tier folder the household fills, at /music in its container.
+    install_fixture(primary, app="navidrome")
+    for unit in fixture_units(primary, app="navidrome"):
+        primary.wait_for_unit(unit, timeout=300)
+    music = "/var/lib/briard/files/navidrome/music"
+    # PRECOND: made open by the rig's install, as the product's is (agent-install-undo).
+    assert primary.succeed(f"stat -c '%U %a' {music}").strip() == "root 777", "the app's files-tier folder is not open"
+    primary.wait_until_succeeds("podman exec briard-files-app test -d /srv/Navidrome/music", timeout=60)
+    hd = curl(files_host, "/api/resources?source=Apps&path=/Navidrome/music/from-files.txt", files_cookie, "-X POST --data-binary from-files")
+    assert status(hd) == 200, hd
+    hd = curl(files_host, "/api/resources?source=Apps&path=/Navidrome/music/folder-from-files&isDir=true", files_cookie, "-X POST")
+    assert status(hd) == 200, hd
+    made = ["from-files.txt", "folder-from-files"]
+    if drive:
+        browser.succeed(smb("put /tmp/up.txt Navidrome/music/from-the-drive.txt; mkdir Navidrome/music/folder-from-the-drive", pw))
+        made += ["from-the-drive.txt", "folder-from-the-drive"]
+    for f in made:
+        mode = primary.succeed(f"stat -c '%U %a' {music}/{f}").strip()
+        want = "root 777" if f.startswith("folder-") else "root 666"
+        assert mode == want, f"{f} was made {mode}, want {want}"
+
+    def as_1000(cmd):
+        return primary.succeed(f"podman exec --user 1000 briard-navidrome-app sh -c {shlex.quote(cmd)}")
+    for f in made:
+        as_1000(f"touch /music/{f}/by-1000" if f.startswith("folder-") else f"echo by-1000 >> /music/{f}")
+    as_1000("echo by-1000 > /music/from-a-container.txt")
+    assert primary.succeed(f"stat -c %u {music}/from-a-container.txt").strip() == "1000"
+
+    # The reverse: Files and the drive write over what the container made.
+    hd = curl(files_host, "/api/resources?source=Apps&path=/Navidrome/music/from-a-container.txt&override=true", files_cookie, "-X POST --data-binary edited-in-files")
+    assert status(hd) == 200, hd
+    primary.succeed(f"grep -qx edited-in-files {music}/from-a-container.txt")
+    if drive:
+        browser.succeed(smb("put /tmp/up.txt Navidrome/music/from-a-container.txt", pw))
+        primary.succeed(f"grep -qx from-the-drive {music}/from-a-container.txt")
+    print(f"### 8 open in the files tier: {made} changed by uid 1000, and its file by Files and the drive")
 
     # (6) The chain stops, and the view lets go: no bind under the view holds the volume.
     primary.succeed("systemctl stop briard-apps.service")

@@ -8,6 +8,11 @@ server:
   # One preview at a time: a preview decodes a whole image, and two at once is twice the peak.
   numImageProcessors: 1
   cacheDir: "/home/filebrowser/data/tmp"
+  # What the household makes new is open, as the drive's is (smb.conf's masks): a container that
+  # is not root can change it in a folder it mounts. A file saved over keeps its mode.
+  filesystem:
+    createFilePermission: "666"
+    createDirectoryPermission: "777"
   indexSqlConfig:
     cacheSizeMB: 4
   database:

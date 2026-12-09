@@ -253,6 +253,12 @@ pkgs.testers.runNixOSTest {
     assert groups[data_group][1] == [aggregate(1)], f"{data_group} is under {groups[data_group][1]}"
     assert groups[files_group][1] == [aggregate(2)], f"{files_group} is under {groups[files_group][1]}"
 
+    # The folders the agent's install made: the files tier's open to any user, so a container
+    # that is not root writes beside the household; the data tier's as mkdir makes it.
+    out = guest(f'echo M""ODES=$(stat -c %a /var/lib/briard/files/{svc}/media /var/lib/briard/data/{svc}/app | tr "\\n" " ")E')
+    modes = re.search(r"MODES=(\d+) (\d+) E", out)
+    assert modes and modes.groups() == ("777", "755"), f"the folders the install made, files then data:\n{out}"
+
     # === The files tier tick: the allocation rule's cap, the valve, the warning. ===
     # The real agent's tick, which runs at its start and every five minutes after; a restart is
     # how this rig asks for one now. The volume is 3 GB, so the rule leaves a cap a test can fill.

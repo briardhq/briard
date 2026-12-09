@@ -120,7 +120,7 @@ let
   # (undoFixture): the view, its modes, a restore underneath, a Version, and the way in.
   filesFixture = import ./catalog-fixture.nix { inherit pkgs catalog; app = "files"; };
   filesTest = import ./files.nix {
-    inherit pkgs guestModule filesFixture;
+    inherit pkgs guestModule filesFixture navidromeFixture;
     fixture = undoFixture;
   };
   # Mealie as a catalogued app, on a lone node: its settings from files, its first account taken
