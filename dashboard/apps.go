@@ -2,7 +2,7 @@ package main
 
 // What the dashboard knows about each app's accounts, one entry per app: whose account the gate
 // opens, and what a client on a phone signs in with. Each app's own knowledge is in its package
-// (agent/mealie, agent/navidrome, agent/freshrss, agent/hass); what is here is where the
+// (agent/mealie, agent/navidrome, agent/freshrss, agent/hass, agent/docker); what is here is where the
 // dashboard finds the app on this node, and the rule every app shares.
 //
 // The rule (userIn): the gate signs the user in as the account the app's own data names as its
@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"briard.io/agent/audiobookshelf"
+	"briard.io/agent/docker"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/hass"
@@ -54,7 +55,8 @@ type appEntry struct {
 // for Android and one for iPhone, each free and open source and from the list the app's own
 // project keeps, and that list for the rest. Navidrome's Android players are two: Symfonium, the
 // one its users recommend most (paid), and Tempus, free. Home Assistant's is its own companion
-// app, in each store. Mealie and Files are web apps.
+// app, in each store. Docker's is Arcane's own, Arcane Mobile, which Arcane's page links.
+// Mealie and Files are web apps.
 var appEntries map[string]appEntry
 
 // Filled at start: the entries name functions that read the table back.
@@ -109,6 +111,16 @@ func init() {
 			oidc: &oidcClient{
 				callbacks: audiobookshelf.Callbacks, secret: audiobookshelf.SecretPath,
 				open: audiobookshelf.OpenPath, user: audiobookshelfUser,
+			},
+		},
+		docker.Name: {
+			clients: &phoneClients{"Arcane Mobile", []phoneLink{
+				{"Android and iPhone", "https://getarcane.app/docs/settings/mobile-app"},
+			}, nil, false},
+			phone: dockerPhone,
+			oidc: &oidcClient{
+				callbacks: docker.Callbacks, secret: docker.SecretPath,
+				open: docker.OpenPath, user: dockerUser,
 			},
 		},
 	}
@@ -329,4 +341,69 @@ func audiobookshelfPhone(a *app, ctx context.Context, replace bool) (address, us
 	defer mu.Unlock()
 	user, password, err = m.SignIn(ctx, acct.Username, replace)
 	return address, user, password, err
+}
+
+// arcane is Docker's Arcane as the dashboard reaches it on this node.
+func (a *app) arcane(s routes.App) (docker.Arcane, error) {
+	base, err := appBase(s)
+	if err != nil {
+		return docker.Arcane{}, err
+	}
+	unit := quadlet.ContainerName(docker.Name, docker.ArcaneContainer) + ".service"
+	return docker.Arcane{
+		Base: base, Settings: docker.Dir, Data: docker.ArcaneDataDir, Words: typed(4),
+		Restart: func(ctx context.Context) error {
+			if out, err := exec.CommandContext(ctx, "systemctl", "restart", unit).CombinedOutput(); err != nil {
+				return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		},
+	}, nil
+}
+
+// dockerUser makes Arcane ready for a sign-in by the provider -- the provider as this node and
+// this boot have it, and its first admin claimed -- one check at a time. The account is the
+// record's: Arcane made its admin under that username, and finds it by its address.
+func dockerUser(a *app, ctx context.Context, s routes.App, acct account) (string, error) {
+	z, err := a.arcane(s)
+	if err != nil {
+		return "", err
+	}
+	mu := a.appLock(s.Name)
+	mu.Lock()
+	defer mu.Unlock()
+	return acct.Username, z.Ready(ctx, acct.Username, oidcEmail(acct.Username), docker.Provider{
+		Issuer:    oidcIssuer(s.Name),
+		Authorize: oidcEndpoint(a.authorizeBase(), s.Name, "authorize"),
+		Token:     oidcEndpoint(oidcPodBase, s.Name, "token"),
+		Userinfo:  oidcEndpoint(oidcPodBase, s.Name, "userinfo"),
+		Keys:      oidcEndpoint(oidcPodBase, s.Name, "jwks"),
+	})
+}
+
+// dockerPhone is what Arcane's phone app signs in with: the admin's username and four words,
+// Arcane's own password, set at its first Ready. Arcane asks for a password of four kinds of
+// character unless told otherwise; its entry tells it that words are enough.
+func dockerPhone(a *app, ctx context.Context, _ bool) (address, user, password string, err error) {
+	s, ok := routedApp(a.routesPath, docker.Name)
+	if !ok {
+		return "", "", "", errNotInstalled
+	}
+	address = a.phoneAddress(s)
+	acct, err := a.account()
+	if err != nil {
+		return address, "", "", err
+	}
+	if _, err := dockerUser(a, ctx, s, acct); err != nil {
+		return address, "", "", err
+	}
+	z, err := a.arcane(s)
+	if err != nil {
+		return address, "", "", err
+	}
+	mu := a.appLock(s.Name)
+	mu.Lock()
+	defer mu.Unlock()
+	password, err = z.SignIn(ctx, acct.Username)
+	return address, acct.Username, password, err
 }

@@ -17,7 +17,12 @@
 #   5. a project's relative bind lands beside its Compose file, in the data tier, and its named
 #      volume in the data tier too;
 #   6. a stop of the app is clean: the engine and Arcane both end with success, so the start
-#      member that follows says quiesced.
+#      member that follows says quiesced;
+#   7. the dashboard is Arcane's provider: Arcane takes the provider's addresses from the files
+#      the open writes, at the restart the open makes; the admin Arcane made at its start under
+#      the user's username is given four words and the address the provider gives the user, and
+#      the browser's sign-in, its code traded from the guest's network, lands on that admin and
+#      no second account; "On your phone" shows the admin and the words.
 { pkgs, guestModule, dockerFixture }:
 
 let
@@ -57,8 +62,9 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${h.fixtureHelpers}
-    import json, shlex
+    import json, re, shlex, urllib.parse
     VIP = "192.168.1.100"
+    APP = "briard-docker.local"
     DATA = "/var/lib/briard/data/docker"
     STORE = "/var/lib/briard/unversioned/docker/store"
     FILES = "/var/lib/briard/files/docker/files"
@@ -84,6 +90,31 @@ pkgs.testers.runNixOSTest {
     node1.succeed("briard-test-storage --seed")
     node1.succeed("systemctl start briard-chain.target")
     node1.wait_until_succeeds(f"curl -fsS http://{VIP}/healthz", timeout=180)
+
+    def through_proxy(path, cookie="", extra="", host=APP):
+        """One request through the reverse proxy, following nothing: (status, headers, body)."""
+        c = f"-H 'Cookie: {cookie}'" if cookie else ""
+        out = node1.succeed(f"curl -sS -D /tmp/h -o /tmp/b -H 'Host: {host}' {c} {extra} {shlex.quote('http://' + VIP + path)}; cat /tmp/h; echo ===; cat /tmp/b")
+        headers, _, body = out.partition("===\n")
+        return int(headers.splitlines()[0].split()[1]), headers, body
+
+    def header(headers, name):
+        return next(l.split(":", 1)[1].strip() for l in headers.splitlines() if l.lower().startswith(name.lower() + ":"))
+
+    def cookies(headers):
+        """Every cookie a response set, as the browser would send them back."""
+        return "; ".join(l.split(":", 1)[1].strip().split(";")[0] for l in headers.splitlines() if l.lower().startswith("set-cookie:"))
+
+    # The dashboard's session, as `briard open` leaves one, before the install: the open writes
+    # the user's record, and Arcane's first admin takes its name from it.
+    node1.wait_until_succeeds(f"test $(curl -s -o /dev/null -w '%{{http_code}}' -H 'Host: briard.local' http://{VIP}/) = 401", timeout=120)
+    issued = node1.succeed("date -u +%Y-%m-%dT%H:%M:%SZ").strip()
+    hand = json.dumps({"code": "c0ffee" * 10 + "0123", "name": "Kostas", "username": "kostas", "language": "en", "issued": issued})
+    node1.succeed("mkdir -p -m 0700 /run/briard/dashboard")
+    node1.succeed(f"printf %s {shlex.quote(hand)} > /run/briard/dashboard/handoff.json && chmod 0600 /run/briard/dashboard/handoff.json")
+    code, hd, _ = through_proxy("/?code=" + "c0ffee" * 10 + "0123", host="briard.local")
+    session = header(hd, "Set-Cookie").split(";")[0]
+    assert code == 303 and session.startswith("briard_session="), hd
 
     install_fixture(node1, app="docker")
     units = fixture_units(node1, app="docker")
@@ -131,6 +162,62 @@ pkgs.testers.runNixOSTest {
 
     with subtest("1, again: nothing beyond the loopback once projects have run"):
         only_on_the_loopback()
+
+    with subtest("7. Signed in by the dashboard, as the admin a phone signs in with"):
+        admin_file = f"{DATA}/arcane/initial-admin-password"
+        arcane_run = lambda: node1.succeed("systemctl show -p InvocationID --value briard-docker-arcane.service").strip()
+        # Arcane made its first admin at its start, under the user's username, with a password it drew.
+        node1.succeed(f"test -s {admin_file}")
+        code, _, _ = through_proxy("/open/docker", host="briard.local")
+        assert code == 401, f"a stranger's open answered {code}"
+        node1.succeed(f"test -s {admin_file}")
+        run = arcane_run()
+        code, hd, body = through_proxy("/open/docker", session, host="briard.local")
+        opened = urllib.parse.urlparse(header(hd, "Location"))
+        assert code == 303 and (opened.scheme, opened.netloc, opened.path) == ("http", APP, "/oidc/login"), f"open = {code} {hd} {body}"
+        # The open restarted Arcane on the provider's addresses, and claimed its admin: four words
+        # kept beside its database, the drawn password gone, the user's address at the provider.
+        assert arcane_run() != run, "Arcane was not restarted to read the provider's addresses"
+        assert node1.succeed("cat /run/briard/docker/oidc-authorize") == "http://briard.local/oidc/docker/authorize"
+        assert node1.succeed("cat /run/briard/docker/oidc-merge") == "true", "the merging is not on for the first sign-in"
+        assert node1.succeed("stat -c %u:%a /run/briard/docker/oidc-secret").strip() == "65532:400", "the secret is not Arcane's alone"
+        node1.succeed(f"test ! -e {admin_file}")
+        words = node1.succeed(f"cat {DATA}/arcane/briard-phone")
+        assert re.fullmatch(r"[a-z]+( [a-z]+){3}", words), f"the password is not four words: {words!r}"
+        login = lambda pw: through_proxy("/api/auth/login", extra="-X POST -H 'Content-Type: application/json' --data " + shlex.quote(json.dumps({"username": "kostas", "password": pw})))
+        code, _, body = login(words)
+        assert code == 200, f"the kept words did not sign in: {code} {body}"
+        admin = json.loads(body)["data"]["user"]
+        assert admin["email"] == "kostas@briard.invalid" and not admin.get("requiresPasswordChange"), f"the admin after the open: {admin}"
+        assert login("wrong words here too")[0] == 401
+
+        # The browser's sign-in, as Arcane's page makes it: Arcane sends it to authorize on the
+        # dashboard's name, the session gets a code, and Arcane trades it from the guest's network
+        # and lands on its admin, found by the address and linked.
+        json_post = lambda path, cookie, body: through_proxy(path, cookie, f"-X POST -H 'Origin: http://{APP}' -H 'Content-Type: application/json' --data " + shlex.quote(json.dumps(body)))
+        code, hd, body = json_post("/api/oidc/url", "", {"redirectUri": ""})
+        assert code == 200, f"Arcane's provider address: {code} {body}"
+        at = urllib.parse.urlparse(json.loads(body)["authUrl"])
+        assert (at.scheme, at.netloc, at.path) == ("http", "briard.local", "/oidc/docker/authorize"), f"sent to {at.geturl()}"
+        state = cookies(hd)
+        code, hd2, body = through_proxy(at.path + "?" + at.query, session, host="briard.local")
+        assert code == 302, f"authorize answered {code}: {body}"
+        back = urllib.parse.urlparse(header(hd2, "Location"))
+        assert (back.netloc, back.path) == (APP, "/auth/oidc/callback"), f"the code was sent to {back.geturl()}"
+        got = urllib.parse.parse_qs(back.query)
+        code, _, body = json_post("/api/oidc/callback", state, {"code": got["code"][0], "state": got["state"][0]})
+        assert code == 200, f"the callback answered {code}: {body}"
+        signed = json.loads(body)
+        assert signed["user"]["id"] == admin["id"], f"signed in as {signed['user']}, not the admin {admin}"
+        users = json.loads(through_proxy("/api/users", extra=f"-H 'Authorization: Bearer {signed['token']}'")[2])["data"]
+        assert [u["id"] for u in users] == [admin["id"]], f"a second account: {users}"
+
+        # A second open restarts nothing; "On your phone" shows the admin and the words.
+        run = arcane_run()
+        assert through_proxy("/open/docker", session, host="briard.local")[0] == 303 and arcane_run() == run, "a second open restarted Arcane"
+        code, _, body = through_proxy("/phone/docker", session, "-X POST -H 'HX-Request: true'", host="briard.local")
+        shown = re.findall(r'<p class="key"[^>]*>([^<]*)</p>', body)
+        assert code == 200 and shown == ["http://" + APP, "kostas", words], f"On your phone answered {code}: {shown} {body}"
 
     with subtest("6. A clean stop"):
         node1.succeed("systemctl stop briard-docker-pod.service")

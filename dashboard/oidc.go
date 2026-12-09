@@ -28,7 +28,9 @@ package main
 //
 // Who the user is: `sub` is the record's id, which no rename changes, and `preferred_username`
 // is the account the app's own data names as the user's (oidcClient.user), the record's
-// username for an app that has none yet.
+// username for an app that has none yet. `email` is made from that username (oidcEmail), never
+// the household's own address, and verified, being the provider's to say: an app that finds an
+// account by its address finds the one briard gave the same address.
 
 import (
 	"context"
@@ -107,6 +109,10 @@ func (a *app) authorizeBase() string { return a.copyBase() }
 // container for the host's side of its network, where the reverse proxy listens and forwards the
 // provider's path to the dashboard.
 const oidcPodBase = "http://host.containers.internal"
+
+// oidcEmail is the address the provider gives a username: in .invalid, the name reserved for
+// addresses that are never delivered (RFC 6761), so that mail an app sends to it goes nowhere.
+func oidcEmail(user string) string { return user + "@briard.invalid" }
 
 // oidcEndpoint is an app's endpoint under base.
 func oidcEndpoint(base, app, endpoint string) string { return base + oidcPath + app + "/" + endpoint }
@@ -360,7 +366,10 @@ func (a *app) oidcUserinfo(w http.ResponseWriter, r *http.Request, s routes.App)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]string{"sub": g.sub, "preferred_username": g.user, "name": g.name})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"sub": g.sub, "preferred_username": g.user, "name": g.name,
+		"email": oidcEmail(g.user), "email_verified": true,
+	})
 }
 
 // oidcKeys is the key set: the boot's one key.

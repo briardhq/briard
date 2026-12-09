@@ -420,21 +420,45 @@ func TestDockerEntryMatchesWhatTheProductAssumes(t *testing.T) {
 	if mt := at(engine, "/var/lib/docker/volumes"); mt.Tier != manifest.TierData {
 		t.Errorf("the engine's volumes are %v, want the data tier", mt)
 	}
-	if mt := at(arcane, docker.ArcaneData); mt.Tier != manifest.TierData {
-		t.Errorf("Arcane's database is %v, want the data tier at %s", mt, docker.ArcaneData)
+	if mt := at(arcane, docker.ArcaneData); mt.Tier != manifest.TierData || mt.Dir != docker.ArcaneDir {
+		t.Errorf("Arcane's database is %v, want the data tier's %s at %s", mt, docker.ArcaneDir, docker.ArcaneData)
 	}
 	projects := docker.ArcaneData + "/projects"
 	if a, e := at(arcane, projects), at(engine, projects); a.Tier != manifest.TierData || a != e {
 		t.Errorf("the projects directory is %v in Arcane and %v in the engine, want one data directory at %s in both", a, e, projects)
 	}
-	for k, want := range map[string]string{
-		"DOCKER_HOST":                "unix://" + docker.Socket,
-		"ARCANE_ENCRYPTION_KEY_FILE": docker.ArcaneData + "/" + docker.KeyFile,
-		"ARCANE_LISTEN":              "127.0.0.1",
-	} {
-		if got := arcane.Env[k]; got != want {
-			t.Errorf("Arcane's %s is %q, want %q", k, got, want)
+	// The sign-in: the provider's client, its settings in the files the dashboard writes, its
+	// first admin the user's and the provider's user an admin, found by address.
+	want := map[string]string{
+		"DOCKER_HOST":                     "unix://" + docker.Socket,
+		"ARCANE_ENCRYPTION_KEY_FILE":      docker.ArcaneData + "/" + docker.KeyFile,
+		"ARCANE_LISTEN":                   "127.0.0.1",
+		"ARCANE_OIDC_ENABLED":             "true",
+		"ARCANE_OIDC_CLIENT_ID":           docker.Name,
+		"ARCANE_OIDC_CLIENT_SECRET_FILE":  docker.SocketMount + strings.TrimPrefix(docker.SecretPath, docker.Dir),
+		"ARCANE_OIDC_GROUPS_CLAIM":        "preferred_username",
+		"ARCANE_OIDC_ROLE_MAPPINGS":       `[{"claimValue":"` + manifest.UserPlaceholder + `","roleId":"role_admin"}]`,
+		"ARCANE_OIDC_MERGE_ACCOUNTS_FILE": docker.SocketMount + "/" + docker.MergeFile,
+		"ARCANE_DEFAULT_ADMIN_USERNAME":   manifest.UserPlaceholder,
+		// Four words a phone is shown: no capital, no digit.
+		"ARCANE_AUTH_PASSWORD_REQUIRE_NUMBER":    "false",
+		"ARCANE_AUTH_PASSWORD_REQUIRE_UPPERCASE": "false",
+	}
+	envOf := map[string]string{
+		"oidc-issuer": "ARCANE_OIDC_ISSUER_URL_FILE", "oidc-authorize": "ARCANE_OIDC_AUTHORIZATION_ENDPOINT_FILE",
+		"oidc-token": "ARCANE_OIDC_TOKEN_ENDPOINT_FILE", "oidc-userinfo": "ARCANE_OIDC_USERINFO_ENDPOINT_FILE",
+		"oidc-keys": "ARCANE_OIDC_JWKS_ENDPOINT_FILE",
+	}
+	for file := range (docker.Provider{}).Files() {
+		want[envOf[file]] = docker.SocketMount + "/" + file
+	}
+	for k, w := range want {
+		if got := arcane.Env[k]; got != w {
+			t.Errorf("Arcane's %s is %q, want %q", k, got, w)
 		}
+	}
+	if _, ok := arcane.Env["ARCANE_DEFAULT_ADMIN_DISABLED"]; ok {
+		t.Error("Arcane's first admin is turned off; it is the one a phone signs in with")
 	}
 }
 

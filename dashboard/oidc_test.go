@@ -160,16 +160,18 @@ func TestTheProviderSignsATrustedBrowserIn(t *testing.T) {
 		t.Errorf("the ID token is already expired: %v", claims["exp"])
 	}
 
-	// Userinfo, by the access token: the record's id, and the account the app's own data names.
+	// Userinfo, by the access token: the record's id, the account the app's own data names, and
+	// an address made from it that is never delivered, verified.
 	req, _ := http.NewRequest("GET", r.srv.URL+oidcPath+shelf+"/userinfo", nil)
 	req.Header.Set("Authorization", "Bearer "+tok["access_token"].(string))
 	resp3, err := http.DefaultClient.Do(req)
 	must(t, err)
-	var who map[string]string
+	var who map[string]any
 	must(t, json.NewDecoder(resp3.Body).Decode(&who))
 	resp3.Body.Close()
-	if who["sub"] != acct.ID || who["preferred_username"] != "the-apps-admin" || who["name"] != acct.Name {
-		t.Errorf("userinfo = %v, want the record's id and name and the app's own admin", who)
+	if who["sub"] != acct.ID || who["preferred_username"] != "the-apps-admin" || who["name"] != acct.Name ||
+		who["email"] != "the-apps-admin@briard.invalid" || who["email_verified"] != true {
+		t.Errorf("userinfo = %v, want the record's id and name, the app's own admin and its address", who)
 	}
 
 	// The code was the one use.

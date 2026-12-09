@@ -67,7 +67,10 @@ func TestTheKeyIsMintedWhereNoneIs(t *testing.T) {
 	if !strings.HasPrefix(key, "hex:") || len(key) != 4+64 {
 		t.Fatalf("the key is %q, want hex: and 32 bytes", key)
 	}
-	for _, want := range []string{"chmod 0600 " + keyPath + ".new", "sync -f " + keyPath} {
+	if s := x.files[SecretPath]; len(s) != 64 {
+		t.Errorf("the provider's secret is %q, want 32 bytes in hex", s)
+	}
+	for _, want := range []string{"chmod 0600 " + keyPath + ".new", "sync -f " + keyPath, "chmod 0400 " + SecretPath + ".new", "chown " + arcaneUser + " " + SecretPath + ".new"} {
 		if !slices.Contains(x.runs, want) {
 			t.Errorf("Prepare did not run %q: %v", want, x.runs)
 		}
@@ -77,19 +80,19 @@ func TestTheKeyIsMintedWhereNoneIs(t *testing.T) {
 	}
 }
 
-// Every later Prepare keeps the key: a new one would leave every secret Arcane holds
-// unreadable.
+// Every later Prepare keeps the key and the provider's secret: a new key would leave every
+// secret Arcane holds unreadable, and a new secret would not be the one Arcane read.
 func TestTheKeyIsKept(t *testing.T) {
 	x := &fake{files: map[string]string{}}
 	if err := Prepare(context.Background(), x, entry()); err != nil {
 		t.Fatal(err)
 	}
-	first := x.files[keyPath]
+	first, secret := x.files[keyPath], x.files[SecretPath]
 	if err := Prepare(context.Background(), x, entry()); err != nil {
 		t.Fatal(err)
 	}
-	if x.files[keyPath] != first {
-		t.Error("a second Prepare replaced the key")
+	if x.files[keyPath] != first || x.files[SecretPath] != secret {
+		t.Error("a second Prepare replaced the key or the provider's secret, which Arcane read at its start")
 	}
 }
 

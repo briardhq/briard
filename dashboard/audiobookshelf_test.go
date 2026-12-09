@@ -182,7 +182,7 @@ func TestTheProviderNamesAudiobookshelfsOwnAdmin(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+tok["access_token"].(string))
 	resp3, err := http.DefaultClient.Do(req)
 	must(t, err)
-	var who map[string]string
+	var who map[string]any
 	must(t, json.NewDecoder(resp3.Body).Decode(&who))
 	resp3.Body.Close()
 	acct, _ := r.app.account()

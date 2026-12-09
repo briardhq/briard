@@ -18,8 +18,8 @@
 // a second socket the engine listens on.
 //
 // Arcane is ours, as FileBrowser is in Files: its settings come from its environment and are
-// closed in its page, and the one thing the product gives it beyond them is the key its
-// database is encrypted with.
+// closed in its page. The product gives it beyond them the key its database is encrypted with
+// and its sign-in: the dashboard is its provider (accounts.go).
 package docker
 
 import (
@@ -60,6 +60,21 @@ const (
 
 // HostSocket is the engine's socket as the guest sees it.
 const HostSocket = Dir + "/docker.sock"
+
+// SecretPath is the provider's secret for Arcane's client, the boot's: the dashboard reads it to
+// check a token request, and Arcane reads it at SocketMount, as arcaneUser and nobody else.
+const SecretPath = Dir + "/oidc-secret"
+
+// arcaneUser is the user Arcane runs as: its image starts as root and starts itself again as
+// this one, its default when no PUID is given, so a file it reads after that must be its own.
+const arcaneUser = "65532:65532"
+
+// OpenPath is where the dashboard sends a browser to open Arcane: its page that asks Arcane for
+// the provider's address and goes there at once. Callbacks are the paths, on its own names, the
+// provider's answer comes back to.
+const OpenPath = "/oidc/login"
+
+var Callbacks = []string{"/auth/oidc/callback"}
 
 // timezonePath is /etc/timezone for the engine, written by Prepare. The guest sets no time zone
 // of its own (it keeps UTC), and a Compose file that binds /etc/timezone or /etc/localtime has
@@ -108,11 +123,14 @@ const (
 // (checked there): this package cannot import that one, which imports the registry of apps.
 const DataRoot = "/var/lib/briard/data/" + Name
 
-// ArcaneData is where Arcane keeps its database, the directory its data mount names, and
-// KeyFile the key the database is encrypted with, beside it.
+// ArcaneData is where Arcane keeps its database, ArcaneDir the directory of the data area its
+// mount there names, ArcaneDataDir that directory on the guest, and KeyFile the key the
+// database is encrypted with, beside it.
 const (
-	ArcaneData = "/app/data"
-	KeyFile    = ".encryption-key"
+	ArcaneData    = "/app/data"
+	ArcaneDir     = "arcane"
+	ArcaneDataDir = DataRoot + "/" + ArcaneDir
+	KeyFile       = ".encryption-key"
 )
 
 // Executor is the guest-side command runner. ReadFile's error for a missing file is one
@@ -143,7 +161,10 @@ func Volumes(m manifest.Manifest, c manifest.Container) []string {
 	return nil
 }
 
-// Prepare writes what the binds name, and Arcane's key.
+// Prepare writes what the binds name, the provider's secret for Arcane, and Arcane's key.
+//
+// The secret is kept, never minted anew at each converge: Arcane read it at its start, and a
+// new one would leave it holding the old. /run ends it with the boot.
 //
 // The key is minted once and kept with the database it encrypts, in the data tier, so the two
 // go back together at an undo and are in the backup together: a key minted anew would leave
@@ -159,10 +180,17 @@ func Prepare(ctx context.Context, x Executor, m manifest.Manifest) error {
 	if err := appdir.Write(ctx, x, timezonePath, []byte("Etc/UTC\n"), "", "0644"); err != nil {
 		return fmt.Errorf("docker: the time zone: %w", err)
 	}
-	dir, ok := arcaneDataDir(m)
-	if !ok {
-		return fmt.Errorf("docker: the entry mounts no data at %s for Arcane", ArcaneData)
+	if secret, fresh, err := appdir.Secret(x, SecretPath, 32); err != nil {
+		return fmt.Errorf("docker: %w", err)
+	} else if fresh {
+		if err := appdir.Write(ctx, x, SecretPath, []byte(secret), arcaneUser, "0400"); err != nil {
+			return fmt.Errorf("docker: %w", err)
+		}
 	}
+	if !arcaneMounted(m) {
+		return fmt.Errorf("docker: the entry mounts no data directory %q at %s for Arcane", ArcaneDir, ArcaneData)
+	}
+	dir := ArcaneDataDir
 	key := dir + "/" + KeyFile
 	raw, err := x.ReadFile(key)
 	switch {
@@ -191,17 +219,18 @@ func Prepare(ctx context.Context, x Executor, m manifest.Manifest) error {
 	return nil
 }
 
-// arcaneDataDir is the directory of the app's data area that Arcane mounts at ArcaneData.
-func arcaneDataDir(m manifest.Manifest) (string, bool) {
+// arcaneMounted says the entry mounts the data area's ArcaneDir at ArcaneData in Arcane's
+// container, where the product and the dashboard look for Arcane's files.
+func arcaneMounted(m manifest.Manifest) bool {
 	for _, c := range m.Containers {
 		if c.Name != ArcaneContainer {
 			continue
 		}
 		for _, mt := range c.Mounts {
-			if mt.Tier == manifest.TierData && mt.Path == ArcaneData {
-				return DataRoot + "/" + mt.Dir, true
+			if mt.Tier == manifest.TierData && mt.Path == ArcaneData && mt.Dir == ArcaneDir {
+				return true
 			}
 		}
 	}
-	return "", false
+	return false
 }
