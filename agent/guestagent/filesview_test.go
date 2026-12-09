@@ -120,16 +120,33 @@ func homeAssistantAndFiles(t *testing.T) *viewWorld {
 }
 
 // Each app is a folder named as the household reads it, holding exactly the directories its
-// manifest mounts: data and unversioned read-write, the cache not at all, Files not itself.
+// manifest mounts in its data tier, read-write; the cache and unversioned (Home Assistant's
+// backups) not at all; Files not itself.
 func TestTheViewIsEachAppsMountsUnderItsTitle(t *testing.T) {
 	w := homeAssistantAndFiles(t)
 	w.refresh(t)
-	want := []string{"Home Assistant/backups rw", "Home Assistant/config rw", "Mosquitto/data rw"}
+	want := []string{"Home Assistant/config rw", "Mosquitto/data rw"}
 	if got := w.view(); !slices.Equal(got, want) {
 		t.Fatalf("the view is %v, want %v", got, want)
 	}
 	if !w.f.ran("mount", "-o", "bind", "/var/lib/briard/data/home-assistant/config", files.ViewDir+"/Home Assistant/config") {
 		t.Errorf("Home Assistant's config was not bound from its data area: %v", w.f.runs)
+	}
+}
+
+// A folder of the unversioned tier that an earlier agent bound is taken away at the next refresh,
+// and the rest of the view is left as it was.
+func TestAnUnversionedFolderBoundBeforeIsUnbound(t *testing.T) {
+	w := homeAssistantAndFiles(t)
+	w.refresh(t)
+	old := files.ViewDir + "/Home Assistant/backups"
+	w.mounts[old] = w.id["/var/lib/briard/unversioned/home-assistant/backups"]
+	acts := w.refresh(t)
+	if !slices.Equal(acts, []string{"umount -l " + old}) {
+		t.Errorf("the refresh did %v, want the unversioned folder unbound and nothing else", acts)
+	}
+	if want := []string{"Home Assistant/config rw", "Mosquitto/data rw"}; !slices.Equal(w.view(), want) {
+		t.Errorf("the view is %v, want %v", w.view(), want)
 	}
 }
 

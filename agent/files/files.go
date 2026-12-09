@@ -7,12 +7,13 @@
 // to hold this, as it is for Home Assistant's control channel and mosquitto's config.
 //
 // What it sees is a view, not the tiers. The guest agent keeps /run/briard/files-view as one
-// folder per app holding the directories that app's manifest mounts outside its cache tier, each a
-// bind of the real one (agent/guestagent/filesview.go), and Files mounts that tree once with slave
-// propagation, so a bind the agent makes or replaces later reaches the running container. Binding
-// each app directory into Files' own unit instead would go stale the moment a restore swapped the
-// area underneath it (the bind keeps the old, deleted copy, and an edit made through it vanishes),
-// so the binds are the agent's to keep true, and Files never restarts for another app's sake.
+// folder per app holding the directories that app's manifest mounts in its data and files tiers,
+// each a bind of the real one (agent/guestagent/filesview.go), and Files mounts that tree once
+// with slave propagation, so a bind the agent makes or replaces later reaches the running
+// container. Binding each app directory into Files' own unit instead would go stale the moment a
+// restore swapped the area underneath it (the bind keeps the old, deleted copy, and an edit made
+// through it vanishes), so the binds are the agent's to keep true, and Files never restarts for
+// another app's sake.
 //
 // Signed in by the dashboard: the reverse proxy lets a browser through to Files only with the
 // dashboard's own session, then signs the user in with a short-lived token made with KeyPath's

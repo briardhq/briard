@@ -18,8 +18,8 @@ server:
   database:
     activity:
       disabled: true
-  # One source, the view: a folder per app holding the directories its manifest mounts outside its
-  # cache tier, bound there by the guest agent (agent/guestagent). The app sees real directories,
+  # One source, the view: a folder per app holding the directories its manifest mounts in its data
+  # and files tiers, bound there by the guest agent (agent/guestagent). The app sees real directories,
   # so every one of them lists, opens and edits as what it is.
   sources:
     - path: "/srv"

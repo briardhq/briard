@@ -5,8 +5,9 @@
 #
 #   1. the view reaches the running container: the guest agent binds an app's directories under
 #      /run/briard/files-view after Files started, and slave propagation carries them in;
-#   2. the tiers keep their modes: data and unversioned are the household's to edit, files and
-#      its Versions read-only -- refused by the kernel, through the real app;
+#   2. the tiers keep their modes: data is the household's to edit, files and its Versions
+#      read-only -- refused by the kernel, through the real app -- and unversioned is not shown,
+#      a folder of it that an earlier agent bound taken away by the next converge;
 #   3. a restore underneath is seen at once, without Files restarting: the area is swapped as a
 #      restore swaps it, converge binds the new one, and Files reads the restored copy (a stale
 #      bind is where an edit would otherwise vanish);
@@ -96,7 +97,15 @@ pkgs.testers.runNixOSTest {
     primary.succeed("echo media > /var/lib/briard/files/dummy/media/song.txt")
     primary.wait_until_succeeds("podman exec briard-files-app cat /srv/Dummy/app/hello.txt | grep -qx hello", timeout=60)
     listing = primary.succeed("podman exec briard-files-app ls -1 /srv/Dummy").split()
-    assert sorted(listing) == ["app", "keep", "media"], f"the view of Dummy is {listing}, want its data, unversioned and files directories and no cache"
+    assert sorted(listing) == ["app", "media"], f"the view of Dummy is {listing}, want its data and files directories, no unversioned and no cache"
+    # A node updated from an agent that showed unversioned: its folder bound as that agent bound
+    # it, seen in the running container, and gone from there after the converge an update runs.
+    primary.succeed(f"mkdir -p {VIEW}/Dummy/keep && mount -o bind /var/lib/briard/unversioned/dummy/keep {VIEW}/Dummy/keep")
+    primary.wait_until_succeeds("podman exec briard-files-app cat /srv/Dummy/keep/kept.txt | grep -qx kept", timeout=60)
+    primary.succeed("briard-guest-agent --converge")
+    primary.fail(f"grep -q ' {VIEW}/Dummy/keep ' /proc/self/mountinfo")
+    listing = primary.succeed("podman exec briard-files-app ls -1 /srv/Dummy").split()
+    assert sorted(listing) == ["app", "media"], f"after the converge the view of Dummy is {listing}"
     primary.succeed("podman exec briard-files-app touch /srv/Dummy/app/written-by-files")
     primary.succeed("test -e /var/lib/briard/data/dummy/app/written-by-files")
     primary.fail("podman exec briard-files-app touch /srv/Dummy/media/written-by-files")

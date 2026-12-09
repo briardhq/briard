@@ -1,12 +1,14 @@
 package guestagent
 
 // Files' view: one folder per installed app under files.ViewDir, holding the directories that
-// app's manifest mounts, each a bind of the real one, plus that app's Versions under names a
-// person reads. Files (agent/files) mounts the root once, with slave propagation, so the binds
-// made here reach the running container and it never restarts for another app's sake. The data
-// and unversioned tiers are bound read-write, the household's to edit; files and its Versions
-// read-only, but for a files-tier folder the household fills and its app only reads (agent/apps:
-// HouseholdWrites); the cache not at all, being the app's to throw away.
+// app's manifest mounts in the data and files tiers, each a bind of the real one, plus that app's
+// Versions under names a person reads. Files (agent/files) mounts the root once, with slave
+// propagation, so the binds made here reach the running container and it never restarts for
+// another app's sake. The data tier is bound read-write, the household's to edit, with History to
+// undo a slip; files and its Versions read-only, but for a files-tier folder the household fills
+// and its app only reads (agent/apps: HouseholdWrites). The cache and unversioned not at all: the
+// cache is the app's to throw away, and unversioned has no way back from a slip, nor anything a
+// person comes for (an app's own backups, which its own page hands out).
 //
 // A bind is kept true by asking, not by hooking every act that replaces an area. A bind holds the
 // directory it was made from, so after a restore swaps an app's area it shows the old, deleted
@@ -120,7 +122,7 @@ func filesViewWanted(ctx context.Context, x Executor) (map[string]viewBind, erro
 		}
 		used[folder] = true
 		var filesDirs []string
-		for _, tier := range []string{manifest.TierData, manifest.TierUnversioned, manifest.TierFiles} {
+		for _, tier := range []string{manifest.TierData, manifest.TierFiles} {
 			for _, d := range tierDirs(m, tier) {
 				p := path.Join(files.ViewDir, folder, d)
 				if _, taken := want[p]; taken {
