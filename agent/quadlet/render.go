@@ -239,6 +239,19 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 		if cp := apps.Capabilities(m, c); cp != "" {
 			lines = append(lines, "AddCapability="+cp)
 		}
+		// A container engine of its own (agent/docker): what it needs to make containers, and a
+		// read-only root so that what it writes lands only in its mounts. podman's own tmpfs
+		// over /run, /tmp and /var/tmp comes with ReadOnly=. The default seccomp profile stays,
+		// and so does the absence of --privileged: no device of the guest is in it.
+		if apps.Engine(m, c) {
+			lines = append(lines, "ReadOnly=true", "AddCapability=ALL", "Unmask=ALL")
+		}
+		if cmd := apps.Command(m, c); cmd != "" {
+			lines = append(lines, "Exec="+cmd)
+		}
+		if s := apps.StopTimeout(m, c); s > 0 {
+			lines = append(lines, fmt.Sprintf("StopTimeout=%d", s))
+		}
 		for _, k := range sortedKeys(c.Env) {
 			lines = append(lines, envLine(k, c.Env[k]))
 		}

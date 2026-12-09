@@ -1,0 +1,207 @@
+// Package docker is the product-side knowledge Briard holds about one catalogued app: a Docker
+// engine, nested in a podman container, with Arcane beside it as its viewer. A household runs any
+// container or Compose project there, the ones the catalog lacks.
+//
+// The engine asks more of the guest than any other app: every capability, the paths podman
+// masks unmasked, and a command of its own. None of it can come from the manifest, whose schema
+// withholds host binds and privilege on purpose so that a catalog entry cannot ask for the
+// guest; it comes from here, keyed on the catalog name, as every app's binds do. It is against
+// accidents, not malice: a household's container can reach the guest through this one, as it
+// could reach any Docker host it runs on.
+//
+// The engine's root is read-only. What it can write is its mounts: the store (the images and
+// the containers' layers), unversioned; the volumes and the projects directory, in the data
+// tier; /files, the household's. A bind of any other absolute path then fails when the container
+// is created, in Docker's own words, rather than landing in the engine's own layer and being
+// lost at its next update. Three binds a Compose file commonly asks for are given so that they
+// succeed: the time zone files, which the image lacks, and the Docker socket at its usual path,
+// a second socket the engine listens on.
+//
+// Arcane is ours, as FileBrowser is in Files: its settings come from its environment and are
+// closed in its page, and the one thing the product gives it beyond them is the key its
+// database is encrypted with.
+package docker
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+
+	"briard.io/agent/appdir"
+	"briard.io/shared/manifest"
+)
+
+// Name is the app's catalog slug. Everything in this package is keyed on it.
+const Name = "docker"
+
+// The app's two containers, as the catalog entry names them. The engine is listed first: it is
+// the first that mounts the data, so it takes the app's start member and Arcane starts after it.
+const (
+	EngineContainer = "engine"
+	ArcaneContainer = "arcane"
+)
+
+// Dir is the product's directory for the app on the guest, under /run so every boot derives it
+// again. It holds the engine's socket and the time zone file, and it is bound into the engine
+// and Arcane at SocketMount, where the socket is the one both, and the guest agent, reach the
+// engine by. A directory and not the socket file: the socket does not exist until the engine
+// has started, and podman makes a missing bind source a directory.
+const Dir = "/run/briard/docker"
+
+// SocketMount is where Dir appears in both containers, and Socket the engine's socket there.
+const (
+	SocketMount = "/run/briard"
+	Socket      = SocketMount + "/docker.sock"
+)
+
+// HostSocket is the engine's socket as the guest sees it.
+const HostSocket = Dir + "/docker.sock"
+
+// timezonePath is /etc/timezone for the engine, written by Prepare. The guest sets no time zone
+// of its own (it keeps UTC), and a Compose file that binds /etc/timezone or /etc/localtime has
+// to find a file there: on a read-only root a missing bind source fails the container. The
+// localtime is the guest's own zone file for UTC.
+const (
+	timezonePath = Dir + "/timezone"
+	localtime    = "/etc/zoneinfo/UTC"
+)
+
+// AddressPool is the range the engine carves its networks from, a /24 each. 172.16.0.0/12 is
+// the range the node's own draw leaves to Docker (agent/subnet), and naming it keeps the engine
+// off its fallback, 192.168.0.0/16, the range a household's LAN is most often on: the pod shares
+// the guest's network, so a Docker network there would hide part of the LAN from the guest.
+const AddressPool = "172.16.0.0/12"
+
+// EngineCommand is the engine's command line. Given whole because the image's entrypoint, given
+// none, also listens on TCP on every interface, which under host networking is the household's
+// LAN. Two sockets: the one Arcane and the guest agent share, and the usual path inside the
+// engine, which a container that binds /var/run/docker.sock is given. The classic overlay2
+// store, named: Docker 29 would otherwise keep its images in containerd's store, and on a btrfs
+// filesystem its classic drivers pick btrfs, a subvolume per layer.
+func EngineCommand() string {
+	return strings.Join([]string{
+		"dockerd",
+		"--host=unix://" + Socket,
+		"--host=unix:///var/run/docker.sock",
+		"--storage-driver=overlay2",
+		"--feature=containerd-snapshotter=false",
+		"--default-address-pool=base=" + AddressPool + ",size=24",
+		fmt.Sprintf("--shutdown-timeout=%d", shutdownSeconds),
+	}, " ")
+}
+
+// shutdownSeconds is how long the engine waits, at its own stop, for its containers to stop;
+// each is given its own stop timeout first (10 s unless its Compose file says otherwise), and
+// one whose process ignores SIGTERM takes all of it. StopSeconds is how long podman waits for
+// the engine before it kills it, longer, so that a stop of the app is a clean stop of the engine
+// and its member says quiesced.
+const (
+	shutdownSeconds = 20
+	StopSeconds     = 30
+)
+
+// DataRoot is the app's data area on the guest, the same path agent/quadlet derives for it
+// (checked there): this package cannot import that one, which imports the registry of apps.
+const DataRoot = "/var/lib/briard/data/" + Name
+
+// ArcaneData is where Arcane keeps its database, the directory its data mount names, and
+// KeyFile the key the database is encrypted with, beside it.
+const (
+	ArcaneData = "/app/data"
+	KeyFile    = ".encryption-key"
+)
+
+// Executor is the guest-side command runner. ReadFile's error for a missing file is one
+// os.IsNotExist recognises.
+type Executor interface {
+	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+	WriteFile(path string, data []byte) error
+	ReadFile(path string) ([]byte, error)
+}
+
+// Volumes are the binds each container needs beyond its own mounts: the socket's directory for
+// both, and the time zone files for the engine.
+func Volumes(m manifest.Manifest, c manifest.Container) []string {
+	if m.Name != Name {
+		return nil
+	}
+	switch c.Name {
+	case EngineContainer:
+		return []string{
+			Dir + ":" + SocketMount,
+			localtime + ":/etc/localtime:ro",
+			timezonePath + ":/etc/timezone:ro",
+		}
+	case ArcaneContainer:
+		// Read-write: connect(2) needs write permission on the socket.
+		return []string{Dir + ":" + SocketMount}
+	}
+	return nil
+}
+
+// Prepare writes what the binds name, and Arcane's key.
+//
+// The key is minted once and kept with the database it encrypts, in the data tier, so the two
+// go back together at an undo and are in the backup together: a key minted anew would leave
+// every secret Arcane holds unreadable. So a new one is written only where the file is
+// positively absent; a key that cannot be read stops the app rather than being replaced.
+func Prepare(ctx context.Context, x Executor, m manifest.Manifest) error {
+	if m.Name != Name {
+		return nil
+	}
+	if _, err := x.Run(ctx, "mkdir", "-p", Dir); err != nil {
+		return fmt.Errorf("docker: %s: %w", Dir, err)
+	}
+	if err := appdir.Write(ctx, x, timezonePath, []byte("Etc/UTC\n"), "", "0644"); err != nil {
+		return fmt.Errorf("docker: the time zone: %w", err)
+	}
+	dir, ok := arcaneDataDir(m)
+	if !ok {
+		return fmt.Errorf("docker: the entry mounts no data at %s for Arcane", ArcaneData)
+	}
+	key := dir + "/" + KeyFile
+	raw, err := x.ReadFile(key)
+	switch {
+	case err == nil:
+		if k := strings.TrimSpace(string(raw)); !strings.HasPrefix(k, "hex:") || len(k) != 4+64 {
+			return fmt.Errorf("docker: Arcane's key at %s is not one this product wrote; it is left as it is", key)
+		}
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("docker: read Arcane's key: %w", err)
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Errorf("docker: mint Arcane's key: %w", err)
+	}
+	if _, err := x.Run(ctx, "mkdir", "-p", dir); err != nil {
+		return fmt.Errorf("docker: %s: %w", dir, err)
+	}
+	if err := appdir.Write(ctx, x, key, []byte("hex:"+hex.EncodeToString(buf)), "", "0600"); err != nil {
+		return fmt.Errorf("docker: Arcane's key: %w", err)
+	}
+	// On the replicated volume: the key is the one copy, and a guest stop is a power cut.
+	if out, err := x.Run(ctx, "sync", "-f", key); err != nil {
+		return fmt.Errorf("docker: sync Arcane's key: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// arcaneDataDir is the directory of the app's data area that Arcane mounts at ArcaneData.
+func arcaneDataDir(m manifest.Manifest) (string, bool) {
+	for _, c := range m.Containers {
+		if c.Name != ArcaneContainer {
+			continue
+		}
+		for _, mt := range c.Mounts {
+			if mt.Tier == manifest.TierData && mt.Path == ArcaneData {
+				return DataRoot + "/" + mt.Dir, true
+			}
+		}
+	}
+	return "", false
+}

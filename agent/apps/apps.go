@@ -31,6 +31,7 @@ import (
 
 	"briard.io/agent/appdir"
 	"briard.io/agent/audiobookshelf"
+	"briard.io/agent/docker"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/hass"
@@ -150,6 +151,10 @@ type entry struct {
 	// user is who the primary container runs as (User), and capabilities what it gets beyond
 	// podman's default set (Capabilities).
 	user, capabilities string
+	// engine is the container that runs a container engine of its own (Engine), command its
+	// command line (Command), and stopSeconds how long it is given to stop (StopTimeout).
+	engine, command string
+	stopSeconds     int
 	// How the reverse proxy signs the user in. gate is the file of the secret it signs with
 	// (Gate), gateHeader the header an app takes the secret itself in (GateHeader),
 	// gateByAddress an app that checks no secret but the sender's address (GateByAddress); open
@@ -244,6 +249,15 @@ var known = map[string]entry{
 		gateByAddress:   true,
 		open:            navidrome.Open,
 		householdWrites: []string{navidrome.Music},
+	},
+	docker.Name: {
+		volumes: docker.Volumes,
+		prepare: func(ctx context.Context, x Executor, m manifest.Manifest, _ string) error {
+			return docker.Prepare(ctx, x, m)
+		},
+		engine:      docker.EngineContainer,
+		command:     docker.EngineCommand(),
+		stopSeconds: docker.StopSeconds,
 	},
 	freshrss.Name: {
 		volumes: freshrss.Volumes,
@@ -782,4 +796,32 @@ func mintInboundToken(ctx context.Context, x Executor, app string) error {
 // mount.
 func NeedsAppDir(m manifest.Manifest, c manifest.Container) bool {
 	return (known[m.Name].appDir && c.Primary) || WantsInbound(m, c)
+}
+
+// Engine reports whether a container runs a container engine of its own: Docker's, in the one
+// app that is Docker. Such a container is given what an engine needs and no other app's
+// container has: every capability and the paths podman masks unmasked, with no device and no
+// --privileged, and a read-only root, so that what the engine writes lands only in its mounts.
+// From the product, never the manifest, for Capabilities' reason.
+func Engine(m manifest.Manifest, c manifest.Container) bool {
+	e := known[m.Name]
+	return e.engine != "" && c.Name == e.engine
+}
+
+// Command is a container's command line, "" for its image's own. Only an engine's is given: the
+// image's own would listen where the product does not want it to (agent/docker).
+func Command(m manifest.Manifest, c manifest.Container) string {
+	if Engine(m, c) {
+		return known[m.Name].command
+	}
+	return ""
+}
+
+// StopTimeout is how many seconds podman gives a container to stop before it kills it, 0 for
+// podman's own 10. An engine's stop is its containers' stops too, each with a timeout of its own.
+func StopTimeout(m manifest.Manifest, c manifest.Container) int {
+	if Engine(m, c) {
+		return known[m.Name].stopSeconds
+	}
+	return 0
 }

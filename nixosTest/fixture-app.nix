@@ -72,6 +72,9 @@
   # and `env` as the manifest says them where it has any. Each is pinned as the primary is, by
   # its archive's digest. A variant may carry its own list; without one it runs the base's.
   extraContainers ? [ ],
+  # Containers before the primary, in the same shape: an entry lists first the container that
+  # holds the app's start (the first that mounts the data), which need not be the primary.
+  leadingContainers ? [ ],
   # Further versions of the same app, one per attribute, for a harness whose subject is a
   # version change rather than an install: `{ v1 = { version = "1.0.0"; }; bad = { version =
   # "0.0.0-bad"; env = { BRIARD_BROKEN = "1"; }; }; }`. Each is emitted under
@@ -147,6 +150,7 @@ let
       image = base;
       inherit version;
       env = env;
+      lead = leadingContainers;
       extra = extraContainers;
       mem = memJSON minMemoryMB peakMemoryMB;
     }
@@ -156,13 +160,14 @@ let
     image = variantImages.${label};
     inherit (v) version;
     env = v.env or { };
+    lead = v.leadingContainers or leadingContainers;
     extra = v.extraContainers or extraContainers;
     mem = memJSON (v.minMemoryMB or minMemoryMB) (v.peakMemoryMB or peakMemoryMB);
   }) variants;
   # Every archive a published version names, each once: the primary's and the further
   # containers', which versions usually share.
   archives = lib.unique (
-    lib.concatMap (p: [ "${p.image.tarball}" ] ++ map (k: "${k.imageFile}") p.extra) published
+    lib.concatMap (p: [ "${p.image.tarball}" ] ++ map (k: "${k.imageFile}") (p.lead ++ p.extra)) published
   );
   # A further container's fields beyond its name and image, as they follow in its manifest entry.
   extraFields =
@@ -238,13 +243,18 @@ let
     digest=$(skopeo --policy ${policy} --tmpdir "$TMPDIR" inspect docker-archive:${p.image.tarball} --format '{{.Digest}}')
     ref="${p.image.repo}@$digest"
     printf '%s' "$ref" > $out/${p.dir}/ref
+    lead=""
+    ${lib.concatMapStrings (k: ''
+      d=$(skopeo --policy ${policy} --tmpdir "$TMPDIR" inspect docker-archive:${k.imageFile} --format '{{.Digest}}')
+      lead="$lead"${lib.escapeShellArg ''{"name":"${k.name}","image":"${k.imageName}@''}"$d"${lib.escapeShellArg ''"${extraFields k}},''}
+    '') p.lead}
     extra=""
     ${lib.concatMapStrings (k: ''
       d=$(skopeo --policy ${policy} --tmpdir "$TMPDIR" inspect docker-archive:${k.imageFile} --format '{{.Digest}}')
       extra="$extra",${lib.escapeShellArg ''{"name":"${k.name}","image":"${k.imageName}@''}"$d"${lib.escapeShellArg ''"${extraFields k}}''}
     '') p.extra}
     cat > $out/${p.dir}/manifest.json <<EOF
-    {"name":"${name}","version":"${p.version}","network":"${network}"${portsJSON ports},"containers":[{"name":"${container}","image":"$ref","mounts":${builtins.toJSON mounts},"primary":true,"port":${toString port},"healthPath":"${healthPath}"${envJSON p.env}}$extra]${p.mem}${sizeJSON}}
+    {"name":"${name}","version":"${p.version}","network":"${network}"${portsJSON ports},"containers":[$lead{"name":"${container}","image":"$ref","mounts":${builtins.toJSON mounts},"primary":true,"port":${toString port},"healthPath":"${healthPath}"${envJSON p.env}}$extra]${p.mem}${sizeJSON}}
     EOF
     # The heredoc is indented for readability; the manifest bytes are its identity, so strip the
     # indentation rather than ship it into the content hash.

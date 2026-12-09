@@ -1,6 +1,7 @@
 package quadlet
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	apps "briard.io/agent/apps"
+	"briard.io/agent/docker"
 	"briard.io/shared/manifest"
 )
 
@@ -725,5 +727,56 @@ func TestTheUsersNameComesFromAFileAtStart(t *testing.T) {
 	}
 	if strings.Index(unit, "EnvironmentFile=") < strings.Index(unit, "[Service]") {
 		t.Errorf("the file is named outside [Service], where quadlet reads it as a key of its own:\n%s", unit)
+	}
+}
+
+// TestAnEngineIsGivenWhatItNeedsAndNoOtherIs: Docker's engine gets every capability, the masked
+// paths, a read-only root and a command of the product's, and Arcane beside it gets none of
+// them; no container of any other app does either.
+func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
+	m := manifest.Manifest{
+		Name: docker.Name, Version: "1", Network: manifest.NetworkHost,
+		Containers: []manifest.Container{
+			{Name: docker.EngineContainer, Image: digestA, Mounts: []manifest.Mount{
+				{Tier: manifest.TierUnversioned, Dir: "store", Path: "/var/lib/docker"},
+				{Tier: manifest.TierData, Dir: "volumes", Path: "/var/lib/docker/volumes"},
+			}},
+			{Name: docker.ArcaneContainer, Image: digestB, Primary: true, Port: 3552, HealthPath: "/api/health",
+				Mounts: []manifest.Mount{{Tier: manifest.TierData, Dir: "arcane", Path: docker.ArcaneData}}},
+		},
+	}
+	r := mustRender(t, m)
+	engine := r.Files["briard-docker-engine.container"]
+	for _, want := range []string{
+		"ReadOnly=true\n", "AddCapability=ALL\n", "Unmask=ALL\n",
+		"Exec=" + docker.EngineCommand() + "\n",
+		fmt.Sprintf("StopTimeout=%d\n", docker.StopSeconds),
+		"Volume=" + docker.Dir + ":" + docker.SocketMount + "\n",
+		"Volume=/etc/zoneinfo/UTC:/etc/localtime:ro\n",
+	} {
+		if !strings.Contains(engine, want) {
+			t.Errorf("the engine lacks %q:\n%s", want, engine)
+		}
+	}
+	if strings.Contains(engine, "tcp://") || !strings.Contains(engine, "--host=unix:///var/run/docker.sock") {
+		t.Errorf("the engine listens somewhere other than its two sockets:\n%s", engine)
+	}
+	arcane := r.Files["briard-docker-arcane.container"]
+	for _, refused := range []string{"ReadOnly=", "AddCapability=", "Unmask=", "Exec=", "StopTimeout="} {
+		if strings.Contains(arcane, refused) {
+			t.Errorf("Arcane is given %q:\n%s", refused, arcane)
+		}
+	}
+	if !strings.Contains(arcane, "Volume="+docker.Dir+":"+docker.SocketMount+"\n") {
+		t.Errorf("Arcane cannot reach the engine's socket:\n%s", arcane)
+	}
+	for name, f := range mustRender(t, ha()).Files {
+		if strings.Contains(f, "Unmask=") || strings.Contains(f, "ReadOnly=") || strings.Contains(f, "AddCapability=ALL") {
+			t.Errorf("%s, of another app, is given an engine's privilege:\n%s", name, f)
+		}
+	}
+	// The package names the data area this one derives: it cannot import it.
+	if docker.DataRoot != DataRoot(docker.Name) {
+		t.Errorf("agent/docker writes Arcane's key under %s; the app's data area is %s", docker.DataRoot, DataRoot(docker.Name))
 	}
 }

@@ -23,6 +23,7 @@ import (
 
 	"briard.io/agent/apps"
 	"briard.io/agent/audiobookshelf"
+	"briard.io/agent/docker"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/hass"
@@ -378,6 +379,65 @@ func TestAudiobookshelfEntryMatchesWhatTheProductAssumes(t *testing.T) {
 // deployment shape should be visible, not inferred from an absence. It also catches an entry that
 // means host networking and says nothing: silence moves Home Assistant onto a private network and
 // takes the mDNS/SSDP discovery it exists for with it.
+// Docker is two containers on the guest's network: the engine first, the first that mounts the
+// data, so it takes the app's start member and Arcane starts after it; Arcane the primary, on
+// the guest's loopback alone, since the pod shares the node's address. What the product writes
+// and binds (agent/docker) and what the entry names have to agree: the socket Arcane is told to
+// use, the key it is told to read, the data area the key is written in. The store is
+// unversioned and the volumes are in the data tier, nested in it; the projects directory is at
+// one path in both containers, since the engine resolves a project's relative binds where
+// Arcane wrote them. A briard that predates the engine would start it with the image's own
+// command, which listens on TCP, so the entry names the oldest that can.
+func TestDockerEntryMatchesWhatTheProductAssumes(t *testing.T) {
+	m, _, err := manifest.Parse(current(t, docker.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.HostNetwork() || len(m.Ports) != 0 {
+		t.Errorf("Docker wants the guest's network and publishes nothing: network %q, ports %v", m.Network, m.Ports)
+	}
+	if m.MinBriard == "" {
+		t.Error("Docker names no minBriard")
+	}
+	if len(m.Containers) != 2 || m.Containers[0].Name != docker.EngineContainer || m.Containers[1].Name != docker.ArcaneContainer {
+		t.Fatalf("Docker's containers are %v, want the engine then Arcane", m.Containers)
+	}
+	engine, arcane := m.Containers[0], m.Containers[1]
+	if engine.Primary || !arcane.Primary || !engine.UsesTier(manifest.TierData) {
+		t.Error("Arcane is the primary, and the engine holds the start, mounting the data")
+	}
+	at := func(c manifest.Container, path string) manifest.Mount {
+		for _, mt := range c.Mounts {
+			if mt.Path == path {
+				return mt
+			}
+		}
+		return manifest.Mount{}
+	}
+	if mt := at(engine, "/var/lib/docker"); mt.Tier != manifest.TierUnversioned {
+		t.Errorf("the engine's store is %v, want the unversioned tier", mt)
+	}
+	if mt := at(engine, "/var/lib/docker/volumes"); mt.Tier != manifest.TierData {
+		t.Errorf("the engine's volumes are %v, want the data tier", mt)
+	}
+	if mt := at(arcane, docker.ArcaneData); mt.Tier != manifest.TierData {
+		t.Errorf("Arcane's database is %v, want the data tier at %s", mt, docker.ArcaneData)
+	}
+	projects := docker.ArcaneData + "/projects"
+	if a, e := at(arcane, projects), at(engine, projects); a.Tier != manifest.TierData || a != e {
+		t.Errorf("the projects directory is %v in Arcane and %v in the engine, want one data directory at %s in both", a, e, projects)
+	}
+	for k, want := range map[string]string{
+		"DOCKER_HOST":                "unix://" + docker.Socket,
+		"ARCANE_ENCRYPTION_KEY_FILE": docker.ArcaneData + "/" + docker.KeyFile,
+		"ARCANE_LISTEN":              "127.0.0.1",
+	} {
+		if got := arcane.Env[k]; got != want {
+			t.Errorf("Arcane's %s is %q, want %q", k, got, want)
+		}
+	}
+}
+
 func TestEveryEntryDeclaresItsNetworking(t *testing.T) {
 	for _, path := range versionFiles(t) {
 		raw, err := os.ReadFile(path)

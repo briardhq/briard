@@ -39,6 +39,8 @@ func TestAppIsTheWord(t *testing.T) {
 		// Third-party words: systemctl's unit type, pion/mdns's ServiceInstance field, and the plain
 		// sense of an online service in what a catalog entry says its app does.
 		regexp.MustCompile(`--type=service|^\s*Service:\s+s\.typ,|streaming services|apps and services`),
+		// Docker Compose's top-level key, in a Compose file or in one a test writes as a string.
+		regexp.MustCompile(`(?:^|["'])\s*services:(?:\\n|\s*$)`),
 		// The word itself, named as a word in emphasis, where a glossary states the rule.
 		regexp.MustCompile(`\*\*?service\*\*?`),
 		// Ordinary English: a service as availability, kept or lost.
