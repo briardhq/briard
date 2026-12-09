@@ -18,11 +18,13 @@
 #      volume in the data tier too;
 #   6. a stop of the app is clean: the engine and Arcane both end with success, so the start
 #      member that follows says quiesced;
-#   7. the dashboard is Arcane's provider: Arcane takes the provider's addresses from the files
-#      the open writes, at the restart the open makes; the admin Arcane made at its start under
-#      the user's username is given four words and the address the provider gives the user, and
-#      the browser's sign-in, its code traded from the guest's network, lands on that admin and
-#      no second account; "On your phone" shows the admin and the words.
+#   7. the dashboard is Arcane's provider: the open writes the provider into Arcane's settings
+#      with the admin's key, restarting nothing; the admin Arcane made at its start under the
+#      user's username is given four words and the address the provider gives the user, and the
+#      browser's sign-in, its code traded from the guest's network, lands on that admin and no
+#      second account; the settings the entry sets are refused to the household, the merging it
+#      may change the next open puts back, and the provider outlives Arcane's restart; "On your
+#      phone" shows the admin and the words.
 { pkgs, guestModule, dockerFixture }:
 
 let
@@ -175,12 +177,24 @@ pkgs.testers.runNixOSTest {
         code, hd, body = through_proxy("/open/docker", session, host="briard.local")
         opened = urllib.parse.urlparse(header(hd, "Location"))
         assert code == 303 and (opened.scheme, opened.netloc, opened.path) == ("http", APP, "/oidc/login"), f"open = {code} {hd} {body}"
-        # The open restarted Arcane on the provider's addresses, and claimed its admin: four words
-        # kept beside its database, the drawn password gone, the user's address at the provider.
-        assert arcane_run() != run, "Arcane was not restarted to read the provider's addresses"
-        assert node1.succeed("cat /run/briard/docker/oidc-authorize") == "http://briard.local/oidc/docker/authorize"
-        assert node1.succeed("cat /run/briard/docker/oidc-merge") == "true", "the merging is not on for the first sign-in"
-        assert node1.succeed("stat -c %u:%a /run/briard/docker/oidc-secret").strip() == "65532:400", "the secret is not Arcane's alone"
+        # The open wrote the provider into Arcane's settings with the admin's key, restarting
+        # nothing, and claimed its admin: four words kept beside its database, the drawn password
+        # gone, the user's address at the provider.
+        assert arcane_run() == run, "the open restarted Arcane"
+        for f in ("oidc-secret", "api-key"):
+            assert node1.succeed(f"stat -c %u:%a /run/briard/docker/{f}").strip() == "65532:400", f"{f} is not Arcane's alone"
+        key = node1.succeed("cat /run/briard/docker/api-key").strip()
+        assert key.startswith("arc_"), "the key is not in Arcane's form"
+        with_key = f"-H 'X-Api-Key: {key}'"
+        def settings():
+            code, _, body = through_proxy("/api/settings/authentication", extra=with_key)
+            assert code == 200, f"Arcane's sign-in settings: {code} {body}"
+            return {s["key"]: s for s in json.loads(body)["settings"]}
+        now = settings()
+        assert now["oidcAuthorizationEndpoint"]["value"] == "http://briard.local/oidc/docker/authorize", now["oidcAuthorizationEndpoint"]
+        assert now["oidcMergeAccounts"]["value"] == "true", "the merging is not on for the first sign-in"
+        for k in ("oidcScopes", "authLocalEnabled", "oidcClientSecret"):
+            assert now[k]["source"] == "env", f"{k} is not the entry's: {now[k]}"
         node1.succeed(f"test ! -e {admin_file}")
         words = node1.succeed(f"cat {DATA}/arcane/briard-phone")
         assert re.fullmatch(r"[a-z]+( [a-z]+){3}", words), f"the password is not four words: {words!r}"
@@ -212,9 +226,27 @@ pkgs.testers.runNixOSTest {
         users = json.loads(through_proxy("/api/users", extra=f"-H 'Authorization: Bearer {signed['token']}'")[2])["data"]
         assert [u["id"] for u in users] == [admin["id"]], f"a second account: {users}"
 
-        # A second open restarts nothing; "On your phone" shows the admin and the words.
-        run = arcane_run()
-        assert through_proxy("/open/docker", session, host="briard.local")[0] == 303 and arcane_run() == run, "a second open restarted Arcane"
+        # The household's settings page is open, beyond what the entry sets: what the product
+        # relies on is refused, and so is a provider's address without the client's secret, which
+        # only the product holds. The merging, which it can change, the next open puts back.
+        bearer = f"-H 'Authorization: Bearer {signed['token']}'"
+        patch = lambda body: through_proxy("/api/settings/authentication", extra=f"{bearer} -X PATCH -H 'Origin: http://{APP}' -H 'Content-Type: application/json' --data " + shlex.quote(json.dumps(body)))
+        for body in ({"authLocalEnabled": "false"}, {"oidcAuthorizationEndpoint": "http://elsewhere/authorize"}):
+            code, _, answer = patch(body)
+            assert code == 400, f"the household's {body} answered {code}: {answer}"
+        code, _, answer = patch({"oidcMergeAccounts": "false"})
+        assert code == 200, f"the household's merging answered {code}: {answer}"
+        assert through_proxy("/open/docker", session, host="briard.local")[0] == 303
+        assert settings()["oidcMergeAccounts"]["value"] == "true", "the open did not put the merging back"
+
+        # Arcane keeps the provider in its database: after its restart, as after a boot, a
+        # browser that comes to it straight is sent to the provider, no open first.
+        node1.succeed("systemctl restart briard-docker-arcane.service")
+        node1.wait_until_succeeds("curl -fsS http://127.0.0.1:3552/api/health", timeout=120)
+        code, _, body = json_post("/api/oidc/url", "", {"redirectUri": ""})
+        assert code == 200 and urllib.parse.urlparse(json.loads(body)["authUrl"]).path == "/oidc/docker/authorize", f"after a restart: {code} {body}"
+
+        # "On your phone" shows the admin and the words.
         code, _, body = through_proxy("/phone/docker", session, "-X POST -H 'HX-Request: true'", host="briard.local")
         shown = re.findall(r'<p class="key"[^>]*>([^<]*)</p>', body)
         assert code == 200 and shown == ["http://" + APP, "kostas", words], f"On your phone answered {code}: {shown} {body}"

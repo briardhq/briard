@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -427,35 +428,49 @@ func TestDockerEntryMatchesWhatTheProductAssumes(t *testing.T) {
 	if a, e := at(arcane, projects), at(engine, projects); a.Tier != manifest.TierData || a != e {
 		t.Errorf("the projects directory is %v in Arcane and %v in the engine, want one data directory at %s in both", a, e, projects)
 	}
-	// The sign-in: the provider's client, its settings in the files the dashboard writes, its
-	// first admin the user's and the provider's user an admin, found by address.
+	// The sign-in: the provider's client, the admin's key the dashboard writes the provider's
+	// settings with, its first admin the user's and the provider's user an admin, found by
+	// address. And locked, what the product relies on that Arcane's page would otherwise open:
+	// the password sign-in a phone uses, the scopes the provider's user is found by, and the
+	// folders, which are on the data area and, the projects', where the engine finds them too.
 	want := map[string]string{
-		"DOCKER_HOST":                     "unix://" + docker.Socket,
-		"ARCANE_ENCRYPTION_KEY_FILE":      docker.ArcaneData + "/" + docker.KeyFile,
-		"ARCANE_LISTEN":                   "127.0.0.1",
-		"ARCANE_OIDC_ENABLED":             "true",
-		"ARCANE_OIDC_CLIENT_ID":           docker.Name,
-		"ARCANE_OIDC_CLIENT_SECRET_FILE":  docker.SocketMount + strings.TrimPrefix(docker.SecretPath, docker.Dir),
-		"ARCANE_OIDC_GROUPS_CLAIM":        "preferred_username",
-		"ARCANE_OIDC_ROLE_MAPPINGS":       `[{"claimValue":"` + manifest.UserPlaceholder + `","roleId":"role_admin"}]`,
-		"ARCANE_OIDC_MERGE_ACCOUNTS_FILE": docker.SocketMount + "/" + docker.MergeFile,
-		"ARCANE_DEFAULT_ADMIN_USERNAME":   manifest.UserPlaceholder,
+		"DOCKER_HOST":                      "unix://" + docker.Socket,
+		"ARCANE_ENCRYPTION_KEY_FILE":       docker.ArcaneData + "/" + docker.KeyFile,
+		"ARCANE_LISTEN":                    "127.0.0.1",
+		"ARCANE_OIDC_ENABLED":              "true",
+		"ARCANE_OIDC_CLIENT_ID":            docker.Name,
+		"ARCANE_OIDC_CLIENT_SECRET_FILE":   docker.SocketMount + strings.TrimPrefix(docker.SecretPath, docker.Dir),
+		"ARCANE_OIDC_GROUPS_CLAIM":         "preferred_username",
+		"ARCANE_OIDC_ROLE_MAPPINGS":        `[{"claimValue":"` + manifest.UserPlaceholder + `","roleId":"role_admin"}]`,
+		"ARCANE_OIDC_SCOPES":               "openid email profile",
+		"ARCANE_ADMIN_STATIC_API_KEY_FILE": docker.SocketMount + strings.TrimPrefix(docker.KeyPath, docker.Dir),
+		"ARCANE_DEFAULT_ADMIN_USERNAME":    manifest.UserPlaceholder,
+		"ARCANE_AUTH_LOCAL_ENABLED":        "true",
 		// Four words a phone is shown: no capital, no digit.
 		"ARCANE_AUTH_PASSWORD_REQUIRE_NUMBER":    "false",
 		"ARCANE_AUTH_PASSWORD_REQUIRE_UPPERCASE": "false",
-	}
-	envOf := map[string]string{
-		"oidc-issuer": "ARCANE_OIDC_ISSUER_URL_FILE", "oidc-authorize": "ARCANE_OIDC_AUTHORIZATION_ENDPOINT_FILE",
-		"oidc-token": "ARCANE_OIDC_TOKEN_ENDPOINT_FILE", "oidc-userinfo": "ARCANE_OIDC_USERINFO_ENDPOINT_FILE",
-		"oidc-keys": "ARCANE_OIDC_JWKS_ENDPOINT_FILE",
-	}
-	for file := range (docker.Provider{}).Files() {
-		want[envOf[file]] = docker.SocketMount + "/" + file
+		"ARCANE_PROJECTS_DIRECTORY":              projects,
+		"ARCANE_PROJECTS_DIRECTORIES":            "[]",
+		"ARCANE_TEMPLATES_DIRECTORY":             docker.ArcaneData + "/templates",
+		"ARCANE_SWARM_STACK_SOURCES_DIRECTORY":   docker.ArcaneData + "/swarm/sources",
+		"ARCANE_BUILDS_DIRECTORY":                "/builds",
 	}
 	for k, w := range want {
 		if got := arcane.Env[k]; got != w {
 			t.Errorf("Arcane's %s is %q, want %q", k, got, w)
 		}
+	}
+	// What the dashboard writes is left open, or Arcane would refuse it; its page is open.
+	for key := range (docker.Provider{}).Settings() {
+		name := "ARCANE_" + strings.ToUpper(regexp.MustCompile(`([A-Z])`).ReplaceAllString(key, "_$1"))
+		for _, n := range []string{name, name + "_FILE", name + "__FILE"} {
+			if _, ok := arcane.Env[n]; ok && key != docker.SecretSetting {
+				t.Errorf("Arcane's %s is set, and the dashboard writes it", n)
+			}
+		}
+	}
+	if _, ok := arcane.Env["ARCANE_UI_CONFIGURATION_DISABLED"]; ok {
+		t.Error("Arcane's settings are closed in its page, and the dashboard writes the provider's there")
 	}
 	if _, ok := arcane.Env["ARCANE_DEFAULT_ADMIN_DISABLED"]; ok {
 		t.Error("Arcane's first admin is turned off; it is the one a phone signs in with")

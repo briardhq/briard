@@ -476,8 +476,8 @@ TimeoutStartSec=10
 	// every name it does not route here. A chain member for the reason the reverse proxy is one --
 	// its device registry lives on the volume, and only the primary has it -- under the same
 	// hold settings. It reads the routing table converge wrote and Home Assistant's
-	// control token, both on /run; it writes under /var/lib/briard/dashboard, and Arcane's settings
-	// and the phone's words beside its database, restarting Arcane to read the settings (agent/docker).
+	// control token, both on /run; it writes under /var/lib/briard/dashboard, and the phone's
+	// words beside Arcane's database (agent/docker).
 	u[dashboardUnit] = `[Unit]
 Description=Briard household dashboard (behind the reverse proxy)
 After=` + primaryStorageUnit + ` ` + appsUnit + `

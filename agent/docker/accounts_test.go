@@ -11,17 +11,24 @@ import (
 	"testing"
 )
 
-// fakeArcane is Arcane's API as Ready and SignIn use it: one admin, its password, its address.
+// fakeArcane is Arcane's API as Ready and SignIn use it: one admin, its password, its address,
+// and its sign-in settings.
 type fakeArcane struct {
 	password, email string
 	logins          []string // every password a sign-in was tried with
 	changed         bool
-	down            bool // its sign-in fails as a server that cannot be reached would
-	merge           bool // its account merging, as it read it at its last start
+	down            bool              // its sign-in fails as a server that cannot be reached would
+	settings        map[string]string // its sign-in settings as they were last written
 }
+
+// addresses are the settings Arcane changes only with the client's secret given too.
+var addresses = []string{"oidcIssuerUrl", "oidcAuthorizationEndpoint", "oidcTokenEndpoint", "oidcUserinfoEndpoint", "oidcJwksEndpoint"}
 
 func (f *fakeArcane) serve(t *testing.T) *httptest.Server {
 	t.Helper()
+	if f.settings == nil {
+		f.settings = map[string]string{}
+	}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		if r.Body != nil {
@@ -29,7 +36,6 @@ func (f *fakeArcane) serve(t *testing.T) *httptest.Server {
 		}
 		authed := r.Header.Get("Authorization") == "Bearer tok"
 		switch {
-		case r.URL.Path == "/api/health":
 		case f.down:
 			w.WriteHeader(http.StatusInternalServerError)
 		case r.URL.Path == "/api/auth/login":
@@ -45,10 +51,28 @@ func (f *fakeArcane) serve(t *testing.T) *httptest.Server {
 				return
 			}
 			f.password, f.changed = body["newPassword"], true
-		case r.URL.Path == "/api/users/u1" && r.Method == http.MethodPatch && authed && f.merge:
+		case r.URL.Path == "/api/users/u1" && r.Method == http.MethodPatch && authed && f.settings[merging] == "true":
 			w.WriteHeader(http.StatusForbidden) // its rule: no address changes while merging
 		case r.URL.Path == "/api/users/u1" && r.Method == http.MethodPatch && authed:
 			f.email = body["email"]
+		case r.URL.Path == "/api/settings/authentication" && r.Method == http.MethodPatch:
+			if r.Header.Get("X-Api-Key") != "arc_key" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			for _, k := range addresses {
+				if v, ok := body[k]; ok && v != f.settings[k] && body[SecretSetting] != "s3cret" {
+					w.WriteHeader(http.StatusBadRequest) // its rule: a changed address asks for the secret
+					return
+				}
+			}
+			if v, ok := body["oidcIssuerUrl"]; (ok && v == "") || (!ok && f.settings["oidcIssuerUrl"] == "") {
+				w.WriteHeader(http.StatusBadRequest) // its rule: the provider on, its issuer given
+				return
+			}
+			for k, v := range body {
+				f.settings[k] = v
+			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -57,24 +81,15 @@ func (f *fakeArcane) serve(t *testing.T) *httptest.Server {
 	return s
 }
 
-// newArcane is the fake reached as the dashboard reaches Arcane; a restart reads the merging
-// from its settings, as Arcane reads it at its start.
-func newArcane(t *testing.T, f *fakeArcane) (Arcane, *int) {
-	restarts := new(int)
-	z := Arcane{
-		Base: f.serve(t).URL, Settings: t.TempDir(), Data: t.TempDir(),
+// newArcane is the fake reached as the dashboard reaches Arcane.
+func newArcane(t *testing.T, f *fakeArcane) Arcane {
+	return Arcane{
+		Base: f.serve(t).URL, Key: "arc_key", Data: t.TempDir(),
 		Words: func() (string, error) { return "oak sun fig elm", nil },
 	}
-	z.Restart = func(context.Context) error {
-		*restarts++
-		raw, _ := os.ReadFile(filepath.Join(z.Settings, MergeFile))
-		f.merge = string(raw) == "true"
-		return nil
-	}
-	return z, restarts
 }
 
-var prov = Provider{Issuer: "i", Authorize: "http://briard.local/oidc/docker/authorize", Token: "t", Userinfo: "u", Keys: "k"}
+var prov = Provider{Issuer: "i", Authorize: "http://briard.local/oidc/docker/authorize", Token: "t", Userinfo: "u", Keys: "k", Secret: "s3cret"}
 
 func read(t *testing.T, path string) string {
 	t.Helper()
@@ -87,25 +102,38 @@ func read(t *testing.T, path string) string {
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
-func TestTheSettingsAreWrittenAndArcaneRestartedOnlyWhenTheyDiffer(t *testing.T) {
-	z, restarts := newArcane(t, &fakeArcane{})
+func TestTheProviderIsWrittenAtEveryReady(t *testing.T) {
+	f := &fakeArcane{}
+	z := newArcane(t, f)
 	ctx := context.Background()
-	for i, p := range []Provider{prov, prov, {Issuer: "i", Authorize: "https://x.briard.casa/oidc/docker/authorize", Token: "t", Userinfo: "u", Keys: "k"}} {
+	casa := prov
+	casa.Authorize = "https://x.briard.casa/oidc/docker/authorize"
+	for i, p := range []Provider{prov, casa} {
 		if err := z.Ready(ctx, "kostas", "kostas@briard.invalid", p); err != nil {
 			t.Fatalf("ready %d: %v", i, err)
 		}
-		if got := read(t, filepath.Join(z.Settings, "oidc-authorize")); got != p.Authorize {
-			t.Fatalf("ready %d: authorize = %q", i, got)
+		if f.settings["oidcAuthorizationEndpoint"] != p.Authorize || f.settings[merging] != "true" {
+			t.Fatalf("ready %d: settings %v", i, f.settings)
 		}
 	}
-	if *restarts != 2 {
-		t.Fatalf("restarted %d times, want 2: once for the first settings, once for the changed address", *restarts)
+	// The household changed one in Arcane's page: the next Ready puts it back.
+	f.settings["oidcTokenEndpoint"] = "theirs"
+	if err := z.Ready(ctx, "kostas", "kostas@briard.invalid", casa); err != nil || f.settings["oidcTokenEndpoint"] != "t" {
+		t.Fatalf("after the household's change: %v, token %q", err, f.settings["oidcTokenEndpoint"])
+	}
+}
+
+func TestAKeyArcaneRefusesIsAnError(t *testing.T) {
+	z := newArcane(t, &fakeArcane{})
+	z.Key = "arc_old"
+	if err := z.Ready(context.Background(), "kostas", "kostas@briard.invalid", prov); err == nil {
+		t.Fatal("settings Arcane refused were taken for written")
 	}
 }
 
 func TestTheFirstAdminIsClaimed(t *testing.T) {
 	f := &fakeArcane{password: "drawn", email: defaultEmail}
-	z, restarts := newArcane(t, f)
+	z := newArcane(t, f)
 	os.WriteFile(filepath.Join(z.Data, initialFile), []byte("drawn\n"), 0o600)
 	if err := z.Ready(context.Background(), "kostas", "kostas@briard.invalid", prov); err != nil {
 		t.Fatal(err)
@@ -114,8 +142,8 @@ func TestTheFirstAdminIsClaimed(t *testing.T) {
 		t.Fatalf("after the claim: password %q, address %q", f.password, f.email)
 	}
 	// Claimed with the merging off, which allows the address; then on, for the first sign-in.
-	if !f.merge || *restarts != 2 {
-		t.Fatalf("after the claim: merging %v, %d restarts, want on after 2", f.merge, *restarts)
+	if f.settings[merging] != "true" {
+		t.Fatalf("after the claim: merging %q, want on", f.settings[merging])
 	}
 	if got := read(t, filepath.Join(z.Data, wordsFile)); got != f.password {
 		t.Fatalf("kept %q, set %q", got, f.password)
@@ -130,10 +158,23 @@ func TestTheFirstAdminIsClaimed(t *testing.T) {
 	}
 }
 
+func TestTheClaimTurnsTheMergingOffToGiveTheAddress(t *testing.T) {
+	// The merging is on before the claim: the settings were written first, or by the household.
+	f := &fakeArcane{password: "drawn", email: defaultEmail, settings: map[string]string{merging: "true"}}
+	z := newArcane(t, f)
+	os.WriteFile(filepath.Join(z.Data, initialFile), []byte("drawn\n"), 0o600)
+	if err := z.Ready(context.Background(), "kostas", "kostas@briard.invalid", prov); err != nil {
+		t.Fatal(err)
+	}
+	if f.email != "kostas@briard.invalid" || f.settings[merging] != "true" {
+		t.Fatalf("address %q, merging %q", f.email, f.settings[merging])
+	}
+}
+
 func TestAClaimCutShortIsFinished(t *testing.T) {
 	// The words were kept and set, and the address never was.
 	f := &fakeArcane{password: "oak sun fig elm", email: defaultEmail}
-	z, _ := newArcane(t, f)
+	z := newArcane(t, f)
 	os.WriteFile(filepath.Join(z.Data, initialFile), []byte("drawn\n"), 0o600)
 	os.WriteFile(filepath.Join(z.Data, wordsFile), []byte("oak sun fig elm"), 0o600)
 	if err := z.Ready(context.Background(), "kostas", "kostas@briard.invalid", prov); err != nil {
@@ -147,7 +188,7 @@ func TestAClaimCutShortIsFinished(t *testing.T) {
 func TestKeptWordsNotYetSetAreSet(t *testing.T) {
 	// The words were kept, and the change never reached Arcane.
 	f := &fakeArcane{password: "drawn", email: defaultEmail}
-	z, _ := newArcane(t, f)
+	z := newArcane(t, f)
 	z.Words = func() (string, error) { t.Fatal("new words were drawn over kept ones"); return "", nil }
 	os.WriteFile(filepath.Join(z.Data, initialFile), []byte("drawn\n"), 0o600)
 	os.WriteFile(filepath.Join(z.Data, wordsFile), []byte("ash bee cod dew"), 0o600)
@@ -161,7 +202,7 @@ func TestKeptWordsNotYetSetAreSet(t *testing.T) {
 
 func TestAnAddressTheHouseholdSetIsKept(t *testing.T) {
 	f := &fakeArcane{password: "oak sun fig elm", email: "me@example.com"}
-	z, _ := newArcane(t, f)
+	z := newArcane(t, f)
 	os.WriteFile(filepath.Join(z.Data, initialFile), []byte("drawn\n"), 0o600)
 	os.WriteFile(filepath.Join(z.Data, wordsFile), []byte("oak sun fig elm"), 0o600)
 	if err := z.Ready(context.Background(), "kostas", "kostas@briard.invalid", prov); err != nil {
@@ -175,7 +216,7 @@ func TestAnAddressTheHouseholdSetIsKept(t *testing.T) {
 func TestARefusedDrawnPasswordIsRemoved(t *testing.T) {
 	// Neither password signs in: the household changed it. Nothing is set, the drawn one goes.
 	f := &fakeArcane{password: "theirs", email: defaultEmail}
-	z, _ := newArcane(t, f)
+	z := newArcane(t, f)
 	os.WriteFile(filepath.Join(z.Data, initialFile), []byte("drawn\n"), 0o600)
 	if err := z.Ready(context.Background(), "kostas", "kostas@briard.invalid", prov); err != nil {
 		t.Fatal(err)
@@ -188,7 +229,7 @@ func TestARefusedDrawnPasswordIsRemoved(t *testing.T) {
 func TestADrawnPasswordNotTriedIsKept(t *testing.T) {
 	// Arcane could not answer: no answer is a refusal, and the drawn password stays.
 	f := &fakeArcane{password: "drawn", email: defaultEmail, down: true}
-	z, _ := newArcane(t, f)
+	z := newArcane(t, f)
 	os.WriteFile(filepath.Join(z.Data, initialFile), []byte("drawn\n"), 0o600)
 	if err := z.Ready(context.Background(), "kostas", "kostas@briard.invalid", prov); err == nil {
 		t.Fatal("a sign-in that failed was taken for done")
@@ -200,7 +241,7 @@ func TestADrawnPasswordNotTriedIsKept(t *testing.T) {
 
 func TestThePhoneIsShownTheWordsOnlyWhileTheySignIn(t *testing.T) {
 	f := &fakeArcane{password: "oak sun fig elm"}
-	z, _ := newArcane(t, f)
+	z := newArcane(t, f)
 	ctx := context.Background()
 	if pw, err := z.SignIn(ctx, "kostas"); pw != "" || err != nil {
 		t.Fatalf("no words kept: %q, %v", pw, err)

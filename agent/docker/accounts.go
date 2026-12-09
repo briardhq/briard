@@ -2,11 +2,13 @@ package docker
 
 // Arcane's sign-in, as the dashboard makes it ready and reads it.
 //
-// A browser is signed in by the dashboard as provider. Arcane takes its settings at its start
-// only, from files in Dir, which it reads at SocketMount: the provider's addresses, one of which
-// a browser loads and so changes with the household's name, and the client's secret, the boot's
-// (Prepare). So Ready writes the addresses where they differ from what is there and restarts
-// Arcane, and then waits for it to answer.
+// A browser is signed in by the dashboard as provider. What Arcane is told of the provider is
+// the settings its entry leaves open, written through its API with its admin's key (KeyPath) at
+// every Ready, which Arcane takes at once and keeps in its database: the provider's addresses,
+// one of which a browser loads and so changes with the household's name, and its account
+// merging. The household, Arcane's admin, can change them in its page too, and the next Ready
+// writes them back. Arcane refuses a change of the provider's addresses unless the client's
+// secret is given with it, so it is: the one its entry gives it, which Arcane leaves as it is.
 //
 // Its first admin is Arcane's own, made at its first start under the user's own username, with
 // a password Arcane draws and writes beside its database (initialFile), to be changed at the
@@ -19,12 +21,12 @@ package docker
 // refused it, or once its words are replaced.
 //
 // Arcane finds an account by its address only with its account merging on, and with it on
-// refuses any change of an address, so the merging is a setting too (MergeFile): off while the
-// file Arcane drew is there, on once the admin is claimed. The first Ready restarts Arcane
-// twice.
+// refuses any change of an address: so the claim turns it off before it gives the address, and
+// the settings turn it on after.
 //
 // It rests on things of Arcane's own that an update could move: the file's name, the address
-// it gives an admin, the merging's two rules, and the API's paths and shapes.
+// it gives an admin, the merging's two rules, the secret asked with an address, and the API's
+// paths and shapes.
 
 import (
 	"bytes"
@@ -37,7 +39,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -55,96 +56,60 @@ const (
 const defaultEmail = "admin@localhost"
 
 // Provider is what Arcane is told of the provider. Authorize is the one address a browser
-// loads; Token, Userinfo and Keys are asked by Arcane itself.
+// loads; Token, Userinfo and Keys are asked by Arcane itself. Secret is the client's, which
+// Arcane asks for with any change of an address.
 type Provider struct {
-	Issuer, Authorize, Token, Userinfo, Keys string
+	Issuer, Authorize, Token, Userinfo, Keys, Secret string
 }
 
-// Files is the provider by the file each address is in, under Dir, which Arcane is told by its
-// entry.
-func (p Provider) Files() map[string]string {
+// Settings is the provider as Arcane's settings, with its account merging on: what Ready writes,
+// and so what Arcane's entry must leave open, its secret apart.
+func (p Provider) Settings() map[string]string {
 	return map[string]string{
-		"oidc-issuer": p.Issuer, "oidc-authorize": p.Authorize, "oidc-token": p.Token,
-		"oidc-userinfo": p.Userinfo, "oidc-keys": p.Keys,
+		"oidcIssuerUrl": p.Issuer, "oidcAuthorizationEndpoint": p.Authorize, "oidcTokenEndpoint": p.Token,
+		"oidcUserinfoEndpoint": p.Userinfo, "oidcJwksEndpoint": p.Keys, SecretSetting: p.Secret,
+		merging: "true",
 	}
 }
 
-// MergeFile is the file under Dir that says whether Arcane merges an account the provider signs
-// in with an account of the same address.
-const MergeFile = "oidc-merge"
+// SecretSetting is the client's secret among Arcane's settings, the one its entry gives it.
+const SecretSetting = "oidcClientSecret"
+
+// merging is Arcane's setting that merges an account the provider signs in with into an account
+// of the same address.
+const merging = "oidcMergeAccounts"
 
 // ErrNotBriards is the admin's password no longer being the words briard set: someone changed
 // it in Arcane, and only they know it.
 var ErrNotBriards = errors.New("the admin's password in Arcane is no longer the one briard set, so it is the one you set there")
 
-// Arcane is Arcane as the dashboard reaches it: at Base, its address on this guest; its settings
-// in Settings (Dir) and its data in Data (ArcaneDataDir); Restart restarts its container, and
-// Words makes a password a person types.
+// Arcane is Arcane as the dashboard reaches it: at Base, its address on this guest, with Key,
+// its admin's API key; its data in Data (ArcaneDataDir); Words makes a password a person types.
 type Arcane struct {
-	Base, Settings, Data string
-	Restart              func(ctx context.Context) error
-	Words                func() (string, error)
+	Base, Key, Data string
+	Words           func() (string, error)
 }
 
-// Ready makes Arcane ready for a sign-in by the provider: the provider's addresses in its
-// settings, and its first admin, username's, given the password a phone is shown and email, the
-// address the provider gives the user.
+// Ready makes Arcane ready for a sign-in by the provider: its first admin, username's, given the
+// password a phone is shown and email, the address the provider gives the user; and the
+// provider in its settings.
 func (z Arcane) Ready(ctx context.Context, username, email string, p Provider) error {
-	_, err := os.Stat(filepath.Join(z.Data, initialFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("read the password Arcane drew: %w", err)
-	}
-	drawn := err == nil
-	if err := z.settle(ctx, p, !drawn); err != nil {
+	if err := z.claim(ctx, username, email, p); err != nil {
 		return err
 	}
-	if !drawn {
-		return nil
-	}
-	if err := z.claim(ctx, username, email); err != nil {
-		return err
-	}
-	return z.settle(ctx, p, true)
+	return z.set(ctx, p.Settings())
 }
 
-// settle writes the provider's addresses and the merging where any differs from what is there,
-// and restarts Arcane to read them.
-func (z Arcane) settle(ctx context.Context, p Provider, merge bool) error {
-	want := p.Files()
-	want[MergeFile] = strconv.FormatBool(merge)
-	same := true
-	for name, v := range want {
-		got, err := os.ReadFile(filepath.Join(z.Settings, name))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("read Arcane's settings: %w", err)
-		}
-		same = same && err == nil && string(got) == v
+// set writes settings of Arcane's sign-in. Arcane keeps a value equal to the one it has as it is.
+func (z Arcane) set(ctx context.Context, settings map[string]string) error {
+	if err := z.call(ctx, http.MethodPatch, "/api/settings/authentication", http.Header{"X-Api-Key": {z.Key}}, settings, nil); err != nil {
+		return fmt.Errorf("write Arcane's sign-in settings: %w", err)
 	}
-	if same {
-		return nil
-	}
-	for name, v := range want {
-		if err := os.WriteFile(filepath.Join(z.Settings, name), []byte(v), 0o644); err != nil {
-			return fmt.Errorf("write Arcane's settings: %w", err)
-		}
-	}
-	if err := z.Restart(ctx); err != nil {
-		return fmt.Errorf("restart Arcane: %w", err)
-	}
-	for {
-		if z.call(ctx, http.MethodGet, "/api/health", "", nil, nil) == nil {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("Arcane did not answer after its restart: %w", ctx.Err())
-		case <-time.After(time.Second):
-		}
-	}
+	return nil
 }
 
 // claim makes the admin Arcane made briard's to show, while the password Arcane drew is there.
-func (z Arcane) claim(ctx context.Context, username, email string) error {
+func (z Arcane) claim(ctx context.Context, username, email string, p Provider) error {
 	initial, err := os.ReadFile(filepath.Join(z.Data, initialFile))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -168,7 +133,7 @@ func (z Arcane) claim(ctx context.Context, username, email string) error {
 			}
 		}
 		body := map[string]string{"currentPassword": strings.TrimSpace(string(initial)), "newPassword": words}
-		if err := z.call(ctx, http.MethodPost, "/api/auth/password", s.Token, body, nil); err != nil {
+		if err := z.call(ctx, http.MethodPost, "/api/auth/password", s.bearer(), body, nil); err != nil {
 			return fmt.Errorf("set your password in Arcane: %w", err)
 		}
 		fallthrough
@@ -180,7 +145,13 @@ func (z Arcane) claim(ctx context.Context, username, email string) error {
 			return err
 		}
 		if s.User.Email == defaultEmail {
-			if err := z.call(ctx, http.MethodPatch, "/api/users/"+s.User.ID, s.Token, map[string]string{"email": email}, nil); err != nil {
+			// With the provider: Arcane refuses a write that leaves its sign-in without one.
+			off := p.Settings()
+			off[merging] = "false"
+			if err := z.set(ctx, off); err != nil {
+				return err
+			}
+			if err := z.call(ctx, http.MethodPatch, "/api/users/"+s.User.ID, s.bearer(), map[string]string{"email": email}, nil); err != nil {
 				return fmt.Errorf("give your account in Arcane your address: %w", err)
 			}
 		}
@@ -230,12 +201,15 @@ type session struct {
 	} `json:"user"`
 }
 
+// bearer is the header a request signed in as s carries.
+func (s session) bearer() http.Header { return http.Header{"Authorization": {"Bearer " + s.Token}} }
+
 // login signs in to Arcane with a username and password.
 func (z Arcane) login(ctx context.Context, username, password string) (session, error) {
 	var out struct {
 		Data session `json:"data"`
 	}
-	err := z.call(ctx, http.MethodPost, "/api/auth/login", "", map[string]string{"username": username, "password": password}, &out)
+	err := z.call(ctx, http.MethodPost, "/api/auth/login", nil, map[string]string{"username": username, "password": password}, &out)
 	if err == nil && (out.Data.Token == "" || out.Data.User.ID == "") {
 		err = errors.New("Arcane's sign-in answered no token")
 	}
@@ -245,9 +219,9 @@ func (z Arcane) login(ctx context.Context, username, password string) (session, 
 // errRefused is Arcane answering that the caller is not signed in, or may not.
 var errRefused = errors.New("Arcane refused the sign-in")
 
-// call is one request to Arcane's API: a JSON body when there is one, a bearer when there is
-// one, and the answer decoded into out when it is asked for.
-func (z Arcane) call(ctx context.Context, method, path, bearer string, body, out any) error {
+// call is one request to Arcane's API: a JSON body when there is one, the headers that sign it
+// in, and the answer decoded into out when it is asked for.
+func (z Arcane) call(ctx context.Context, method, path string, auth http.Header, body, out any) error {
 	var send io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -263,8 +237,8 @@ func (z Arcane) call(ctx context.Context, method, path, bearer string, body, out
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
+	for k, v := range auth {
+		req.Header[k] = v
 	}
 	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {

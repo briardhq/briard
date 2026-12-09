@@ -349,16 +349,11 @@ func (a *app) arcane(s routes.App) (docker.Arcane, error) {
 	if err != nil {
 		return docker.Arcane{}, err
 	}
-	unit := quadlet.ContainerName(docker.Name, docker.ArcaneContainer) + ".service"
-	return docker.Arcane{
-		Base: base, Settings: docker.Dir, Data: docker.ArcaneDataDir, Words: typed(4),
-		Restart: func(ctx context.Context) error {
-			if out, err := exec.CommandContext(ctx, "systemctl", "restart", unit).CombinedOutput(); err != nil {
-				return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
-			}
-			return nil
-		},
-	}, nil
+	key, err := os.ReadFile(docker.KeyPath)
+	if err != nil {
+		return docker.Arcane{}, fmt.Errorf("read the key to Arcane's API: %w", err)
+	}
+	return docker.Arcane{Base: base, Key: strings.TrimSpace(string(key)), Data: docker.ArcaneDataDir, Words: typed(4)}, nil
 }
 
 // dockerUser makes Arcane ready for a sign-in by the provider -- the provider as this node and
@@ -369,6 +364,10 @@ func dockerUser(a *app, ctx context.Context, s routes.App, acct account) (string
 	if err != nil {
 		return "", err
 	}
+	secret, err := os.ReadFile(appEntries[s.Name].oidc.secret)
+	if err != nil {
+		return "", fmt.Errorf("read the provider's secret for Arcane: %w", err)
+	}
 	mu := a.appLock(s.Name)
 	mu.Lock()
 	defer mu.Unlock()
@@ -378,6 +377,7 @@ func dockerUser(a *app, ctx context.Context, s routes.App, acct account) (string
 		Token:     oidcEndpoint(oidcPodBase, s.Name, "token"),
 		Userinfo:  oidcEndpoint(oidcPodBase, s.Name, "userinfo"),
 		Keys:      oidcEndpoint(oidcPodBase, s.Name, "jwks"),
+		Secret:    strings.TrimSpace(string(secret)),
 	})
 }
 

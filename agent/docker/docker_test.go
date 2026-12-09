@@ -70,7 +70,10 @@ func TestTheKeyIsMintedWhereNoneIs(t *testing.T) {
 	if s := x.files[SecretPath]; len(s) != 64 {
 		t.Errorf("the provider's secret is %q, want 32 bytes in hex", s)
 	}
-	for _, want := range []string{"chmod 0600 " + keyPath + ".new", "sync -f " + keyPath, "chmod 0400 " + SecretPath + ".new", "chown " + arcaneUser + " " + SecretPath + ".new"} {
+	if k := x.files[KeyPath]; !strings.HasPrefix(k, apiKeyPrefix) || len(k) != len(apiKeyPrefix)+64 {
+		t.Errorf("the key to Arcane's API is %q, want %s and 32 bytes in hex", k, apiKeyPrefix)
+	}
+	for _, want := range []string{"chmod 0600 " + keyPath + ".new", "sync -f " + keyPath, "chmod 0400 " + SecretPath + ".new", "chown " + arcaneUser + " " + SecretPath + ".new", "chmod 0400 " + KeyPath + ".new", "chown " + arcaneUser + " " + KeyPath + ".new"} {
 		if !slices.Contains(x.runs, want) {
 			t.Errorf("Prepare did not run %q: %v", want, x.runs)
 		}
@@ -80,19 +83,20 @@ func TestTheKeyIsMintedWhereNoneIs(t *testing.T) {
 	}
 }
 
-// Every later Prepare keeps the key and the provider's secret: a new key would leave every
-// secret Arcane holds unreadable, and a new secret would not be the one Arcane read.
+// Every later Prepare keeps the key, the provider's secret and the key to Arcane's API: a new key
+// would leave every secret Arcane holds unreadable, and a new secret or API key would not be the
+// one Arcane read.
 func TestTheKeyIsKept(t *testing.T) {
 	x := &fake{files: map[string]string{}}
 	if err := Prepare(context.Background(), x, entry()); err != nil {
 		t.Fatal(err)
 	}
-	first, secret := x.files[keyPath], x.files[SecretPath]
+	first, secret, api := x.files[keyPath], x.files[SecretPath], x.files[KeyPath]
 	if err := Prepare(context.Background(), x, entry()); err != nil {
 		t.Fatal(err)
 	}
-	if x.files[keyPath] != first || x.files[SecretPath] != secret {
-		t.Error("a second Prepare replaced the key or the provider's secret, which Arcane read at its start")
+	if x.files[keyPath] != first || x.files[SecretPath] != secret || x.files[KeyPath] != api {
+		t.Error("a second Prepare replaced the key, the provider's secret or the key to the API, which Arcane read at its start")
 	}
 }
 

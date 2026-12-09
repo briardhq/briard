@@ -3,11 +3,11 @@
     "catalog": {
       "flake": false,
       "locked": {
-        "lastModified": 1796836798,
-        "narHash": "sha256-/7A2uLdwBsPNF7jK1Aa1vnucqmLt6SybNh5o4HYWzbE=",
+        "lastModified": 1796844725,
+        "narHash": "sha256-uFM2wUvEAv9mLx9ulJ28LiEepc6E13App4a7dqpDK5s=",
         "owner": "briardhq",
         "repo": "catalog",
-        "rev": "aa1440925d42123b3fdb278568ffd9e024c2bf5f",
+        "rev": "f25d3f45bd59d413c698312420a80c5ce2df2f88",
         "type": "github"
       },
       "original": {

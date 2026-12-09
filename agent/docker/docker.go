@@ -17,9 +17,11 @@
 // succeed: the time zone files, which the image lacks, and the Docker socket at its usual path,
 // a second socket the engine listens on.
 //
-// Arcane is ours, as FileBrowser is in Files: its settings come from its environment and are
-// closed in its page. The product gives it beyond them the key its database is encrypted with
-// and its sign-in: the dashboard is its provider (accounts.go).
+// Arcane is ours, as FileBrowser is in Files: its entry sets in its environment every setting
+// the product relies on, which Arcane then locks in its page, and leaves the rest to the
+// household, Arcane's admin. The product gives it beyond them the key its database is encrypted
+// with, and its sign-in: the dashboard is its provider, and writes the provider's settings
+// through Arcane's API with the admin's key (accounts.go).
 package docker
 
 import (
@@ -64,6 +66,14 @@ const HostSocket = Dir + "/docker.sock"
 // SecretPath is the provider's secret for Arcane's client, the boot's: the dashboard reads it to
 // check a token request, and Arcane reads it at SocketMount, as arcaneUser and nobody else.
 const SecretPath = Dir + "/oidc-secret"
+
+// KeyPath is the key to Arcane's API, the boot's: Arcane gives it at its every start to the admin
+// it made, and the dashboard writes Arcane's sign-in settings with it. Arcane takes a key only in
+// its own form, apiKeyPrefix and then the key.
+const (
+	KeyPath      = Dir + "/api-key"
+	apiKeyPrefix = "arc_"
+)
 
 // arcaneUser is the user Arcane runs as: its image starts as root and starts itself again as
 // this one, its default when no PUID is given, so a file it reads after that must be its own.
@@ -161,10 +171,11 @@ func Volumes(m manifest.Manifest, c manifest.Container) []string {
 	return nil
 }
 
-// Prepare writes what the binds name, the provider's secret for Arcane, and Arcane's key.
+// Prepare writes what the binds name, the provider's secret for Arcane and the key to its API,
+// and Arcane's key.
 //
-// The secret is kept, never minted anew at each converge: Arcane read it at its start, and a
-// new one would leave it holding the old. /run ends it with the boot.
+// The secret and the API's key are kept, never minted anew at each converge: Arcane read them at
+// its start, and a new one would leave it holding the old. /run ends them with the boot.
 //
 // The key is minted once and kept with the database it encrypts, in the data tier, so the two
 // go back together at an undo and are in the backup together: a key minted anew would leave
@@ -184,6 +195,13 @@ func Prepare(ctx context.Context, x Executor, m manifest.Manifest) error {
 		return fmt.Errorf("docker: %w", err)
 	} else if fresh {
 		if err := appdir.Write(ctx, x, SecretPath, []byte(secret), arcaneUser, "0400"); err != nil {
+			return fmt.Errorf("docker: %w", err)
+		}
+	}
+	if k, fresh, err := appdir.Secret(unprefixed{x}, KeyPath, 32); err != nil {
+		return fmt.Errorf("docker: %w", err)
+	} else if fresh {
+		if err := appdir.Write(ctx, x, KeyPath, []byte(apiKeyPrefix+k), arcaneUser, "0400"); err != nil {
 			return fmt.Errorf("docker: %w", err)
 		}
 	}
@@ -217,6 +235,14 @@ func Prepare(ctx context.Context, x Executor, m manifest.Manifest) error {
 		return fmt.Errorf("docker: sync Arcane's key: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// unprefixed reads a file as appdir.Secret reads a secret, without the prefix of Arcane's keys.
+type unprefixed struct{ Executor }
+
+func (u unprefixed) ReadFile(path string) ([]byte, error) {
+	raw, err := u.Executor.ReadFile(path)
+	return []byte(strings.TrimPrefix(strings.TrimSpace(string(raw)), apiKeyPrefix)), err
 }
 
 // arcaneMounted says the entry mounts the data area's ArcaneDir at ArcaneData in Arcane's
