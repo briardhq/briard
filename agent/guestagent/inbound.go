@@ -173,6 +173,9 @@ func startingMember(ctx context.Context, x Executor, app string, containerStart 
 		// A promotion after the other node died, or this node's own power cut: nothing shut the
 		// app down, and the member says so.
 		cons = consumeCleanStop(ctx, x, app)
+		if siblingWrites(ctx, x, app, raw) {
+			cons = quadlet.Crash
+		}
 	}
 	trigger := quadlet.TriggerStart
 	var ev *quadlet.Event
@@ -653,6 +656,32 @@ func consumeCleanStop(ctx context.Context, x Executor, app string) quadlet.Consi
 		log.Printf("ring %s: could not spend the clean-stop marker (%v); the next member may claim more than it should", app, err)
 	}
 	return quadlet.Quiesced
+}
+
+// siblingWrites answers whether another container of the app that mounts the data is running as
+// the holder starts (quadlet.Render gives the start hook to the first that mounts it and orders
+// the others after it). At the app's start none is; when the holder restarts alone its siblings
+// went on writing, so whatever its own stop flushed, the bytes are not still. A manifest that
+// does not parse says no, and the marker's answer stands.
+func siblingWrites(ctx context.Context, x Executor, app string, raw []byte) bool {
+	m, _, err := manifest.Parse(raw)
+	if err != nil {
+		return false
+	}
+	holder := true
+	for _, c := range m.Containers {
+		if !c.UsesTier(manifest.TierData) {
+			continue
+		}
+		if holder {
+			holder = false
+			continue
+		}
+		if _, err := x.Run(ctx, "systemctl", "is-active", "--quiet", quadlet.ContainerName(app, c.Name)+".service"); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // The backup restore: a household restoring one of Home Assistant's own backups, a different

@@ -469,6 +469,7 @@ in
       app-memory-limit = import ./app-memory-limit.nix { inherit pkgs guestModule; }; # a leak is OOM-killed inside its own app
       app-user-name = import ./app-user-name.nix { inherit pkgs guestModule; }; # an app named after the user takes the name at start, and never starts without one
       backup = import ./backup.nix { inherit pkgs fixture guestModule; }; # a ring member, through the real store, into a folder a person owns
+      app-start-member = import ./app-start-member.nix { inherit pkgs guestModule; }; # of two containers on the data, the first takes the start member
       # The exit assertion of the lone node running no DRBD: one bad sector under a data file
       # costs one file, and the node keeps serving (under DRBD on a lone node it measured as a
       # whole-volume outage). The flock's companion spike is in `debug` below.

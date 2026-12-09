@@ -191,15 +191,28 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 	out.Files[base+".pod"] = join(pod...)
 	out.Units = append(out.Units, base+"-pod.service")
 
-	for _, c := range m.Containers {
+	// The app's start member is one container's: the first that mounts the data takes it and
+	// leaves the stop marker, and the app's other containers start after it, so its member is
+	// taken with none of them running. podman's generator gives the pod's unit its containers
+	// with no order among them; the After= below orders them, passed through by quadlet as
+	// written, and it reverses at a stop, so the holder's ExecStopPost runs after its siblings
+	// are down. A catalog entry lists first the container whose stop leaves the data still.
+	// Another container that mounts the data takes no member: it would be a member of the same
+	// bytes, taken with the holder writing.
+	holder := slices.IndexFunc(m.Containers, func(c manifest.Container) bool { return c.UsesTier(manifest.TierData) })
+	for i, c := range m.Containers {
 		unit := base + "-" + c.Name
-		lines := []string{
-			"[Container]",
-			"ContainerName=" + unit,
-			"Image=" + c.Image,
-			"Pod=" + base + ".pod",
-			"Pull=never",
+		var lines []string
+		if holder >= 0 && i != holder {
+			lines = append(lines, "[Unit]", "After="+base+"-"+m.Containers[holder].Name+".service", "")
 		}
+		lines = append(lines,
+			"[Container]",
+			"ContainerName="+unit,
+			"Image="+c.Image,
+			"Pod="+base+".pod",
+			"Pull=never",
+		)
 		// Each mount is a plain directory of the app's area in its tier, never a subvolume of
 		// its own: data.restore runs `btrfs subvolume delete`, which refuses on a subvolume
 		// containing nested subvolumes, so rollback would break outright. Parent first, so a
@@ -269,14 +282,13 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 		}
 		// The ring's generic hook, for every catalogued app: a member of its data, taken while the
 		// container is stopped, at the one boundary visible from outside it (Home Assistant adds
-		// its internal restarts through the inbound channel, which only it can see). Only a
-		// container that mounts the data takes one, since an app's other containers share its area
-		// and would each take a member of the same bytes; the same start empties the app's cache if
-		// space is short (guestagent.TakeStartMember). ⚠️ The leading `-` is not optional: without
+		// its internal restarts through the inbound channel, which only it can see). Only the
+		// holder takes one (above); the same start empties the app's cache if space is short
+		// (guestagent.TakeStartMember). ⚠️ The leading `-` is not optional: without
 		// it a failed snapshot takes the household's app down, and a ring missing a member is
 		// nothing while an app that will not start is an outage. The binary also exits 0
 		// regardless; `-` alone hides the reason, and the agent's own journal line is what says it.
-		if c.UsesTier(manifest.TierData) {
+		if i == holder {
 			lines = append(lines, "ExecStartPre=-"+agentBin()+" --app-starting="+m.Name)
 			// The other half: a clean stop leaves a marker saying this app's data was flushed,
 			// which the next start reads to say what its member's bytes are; a node that dies

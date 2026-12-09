@@ -619,6 +619,42 @@ func TestDataContainerTakesARingMemberAtStart(t *testing.T) {
 	}
 }
 
+// TestTheFirstDataContainerHoldsTheStart: of two containers that mount the data, the first takes
+// the app's member and leaves its stop marker, and the others start after it. A hook on each
+// would take two members of the same bytes at every start, the second with the first running.
+func TestTheFirstDataContainerHoldsTheStart(t *testing.T) {
+	data := []manifest.Mount{{Tier: manifest.TierData, Dir: "app", Path: "/data"}}
+	m := manifest.Manifest{
+		Name: "docker", Version: "1",
+		Containers: []manifest.Container{
+			{Name: "view", Image: digestB, Primary: true, Port: 3552, HealthPath: "/"}, // no data: ordered, no hook
+			{Name: "engine", Image: digestA, Mounts: data},
+			{Name: "arcane", Image: digestB, Mounts: data},
+		},
+	}
+	r := mustRender(t, m)
+	engine := r.Files["briard-docker-engine.container"]
+	if !strings.Contains(engine, "--app-starting=docker\n") || !strings.Contains(engine, "--app-stopped=docker\n") {
+		t.Fatalf("the first container that mounts the data does not hold the start:\n%s", engine)
+	}
+	if strings.Contains(engine, "[Unit]") {
+		t.Errorf("the holder waits for something:\n%s", engine)
+	}
+	for _, name := range []string{"view", "arcane"} {
+		f := r.Files["briard-docker-"+name+".container"]
+		if strings.Contains(f, "--app-starting=") || strings.Contains(f, "--app-stopped=") {
+			t.Errorf("%s takes a member or leaves a marker:\n%s", name, f)
+		}
+		if !strings.HasPrefix(f, "[Unit]\nAfter=briard-docker-engine.service\n\n[Container]\n") {
+			t.Errorf("%s does not start after the holder:\n%s", name, f)
+		}
+	}
+	// An app of one container is as it was: nothing to order.
+	if f := mustRender(t, ha()).Files["briard-home-assistant-ha.container"]; !strings.HasPrefix(f, "[Container]\n") {
+		t.Errorf("a lone container is ordered after something:\n%s", f)
+	}
+}
+
 // TestThePodOutlivesItsContainers: with quadlet's default exit policy a crashed container
 // takes its pod down, systemd stops the container unit as the pod's dependent, and that stop
 // suppresses Restart=always -- a crashed Home Assistant would stay down. Every network shape gets

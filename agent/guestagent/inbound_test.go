@@ -153,6 +153,52 @@ func TestACleanStopMakesTheNextMemberQuiesced(t *testing.T) {
 	}
 }
 
+// TestAHolderRestartedAloneIsCrashConsistent: an app with two containers on its data, whose
+// first holds the start. Its clean stop alone leaves the marker, but the second went on
+// writing, so the member says crash and still spends the claim. At the app's own start the
+// second is not running yet (it starts after the holder), and the marker's answer stands.
+func TestAHolderRestartedAloneIsCrashConsistent(t *testing.T) {
+	for _, tc := range []struct {
+		running bool
+		want    quadlet.Consistency
+	}{{true, quadlet.Crash}, {false, quadlet.Quiesced}} {
+		f := restoreRig("")
+		f.files[manifestPath("home-assistant")] =
+			`{"name":"home-assistant","version":"1","containers":[` +
+				`{"name":"app","image":"ghcr.io/x/ha@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",` +
+				`"mounts":[{"tier":"data","dir":"app","path":"/config"}],"primary":true,"port":8123,"healthPath":"/"},` +
+				`{"name":"side","image":"ghcr.io/x/side@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",` +
+				`"mounts":[{"tier":"data","dir":"side","path":"/side"}]}]}`
+		var asked []string
+		inner := f.runFn
+		f.runFn = func(name string, args []string) ([]byte, error) {
+			if name == "systemctl" && len(args) > 0 && args[0] == "is-active" {
+				asked = append(asked, args[len(args)-1])
+				if tc.running {
+					return nil, nil
+				}
+				return nil, errors.New("exit status 3")
+			}
+			return inner(name, args)
+		}
+		if err := RecordAppStop(context.Background(), f, "home-assistant", "success"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := TakeStartMember(context.Background(), f, "home-assistant"); err != nil {
+			t.Fatal(err)
+		}
+		if _, meta := tookMember(t, f); meta.Consistency != tc.want {
+			t.Errorf("sibling running=%v: consistency = %q, want %q", tc.running, meta.Consistency, tc.want)
+		}
+		if !slices.Equal(asked, []string{"briard-home-assistant-side.service"}) {
+			t.Errorf("asked about %v, want the sibling alone", asked)
+		}
+		if _, ok := f.files[cleanStopPath("home-assistant")]; ok {
+			t.Errorf("sibling running=%v: the marker outlived the start", tc.running)
+		}
+	}
+}
+
 // TestAKilledStopClaimsNothing: systemd runs ExecStopPost whatever the result, so this path is
 // reached on a stop that timed out or was killed too -- and a claim written there would be the
 // field saying the opposite of the truth.
