@@ -753,6 +753,9 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 		fmt.Sprintf("StopTimeout=%d\n", docker.StopSeconds),
 		"Volume=" + docker.Dir + ":" + docker.SocketMount + "\n",
 		"Volume=/etc/zoneinfo/UTC:/etc/localtime:ro\n",
+		"ExecStartPre=-" + agentBin() + " --engine-starting=docker\n",
+		"ExecStartPost=-" + agentBin() + " --engine-started=docker\n",
+		"ExecStop=-" + agentBin() + " --engine-stopping=docker\n",
 	} {
 		if !strings.Contains(engine, want) {
 			t.Errorf("the engine lacks %q:\n%s", want, engine)
@@ -762,7 +765,7 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 		t.Errorf("the engine listens somewhere other than its two sockets:\n%s", engine)
 	}
 	arcane := r.Files["briard-docker-arcane.container"]
-	for _, refused := range []string{"ReadOnly=", "AddCapability=", "Unmask=", "Exec=", "StopTimeout="} {
+	for _, refused := range []string{"ReadOnly=", "AddCapability=", "Unmask=", "Exec=", "StopTimeout=", "--engine-"} {
 		if strings.Contains(arcane, refused) {
 			t.Errorf("Arcane is given %q:\n%s", refused, arcane)
 		}
@@ -778,5 +781,14 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 	// The package names the data area this one derives: it cannot import it.
 	if docker.DataRoot != DataRoot(docker.Name) {
 		t.Errorf("agent/docker writes Arcane's key under %s; the app's data area is %s", docker.DataRoot, DataRoot(docker.Name))
+	}
+	if docker.UnversionedRoot != Area(manifest.TierUnversioned, docker.Name) {
+		t.Errorf("agent/docker keeps the record's copy under %s; the app's unversioned area is %s", docker.UnversionedRoot, Area(manifest.TierUnversioned, docker.Name))
+	}
+	if docker.EngineName != ContainerName(docker.Name, docker.EngineContainer) || r.Files[docker.EngineName+".container"] == "" {
+		t.Errorf("agent/docker reaches the engine as %s, which is not its container", docker.EngineName)
+	}
+	if !slices.Contains(r.Units, docker.EngineUnit) {
+		t.Errorf("agent/docker asks after %s, which is not the engine's unit: %q", docker.EngineUnit, r.Units)
 	}
 }

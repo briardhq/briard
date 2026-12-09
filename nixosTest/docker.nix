@@ -24,7 +24,14 @@
 #      browser's sign-in, its code traded from the guest's network, lands on that admin and no
 #      second account; the settings the entry sets are refused to the household, the merging it
 #      may change the next open puts back, and the provider outlives Arcane's restart; "On your
-#      phone" shows the admin and the words.
+#      phone" shows the admin and the words;
+#   8. after an undo the engine is made to match what it ran at the sample: its own start of its
+#      containers is held, the tag a project names is put back on the sample's image (fetched
+#      again by digest from a registry, the store having lost it), the containers made since are
+#      removed, the projects that were up come up on the files put back with Arcane's global
+#      variables, the other containers that ran start, and a project that cannot come back is
+#      reported; a clean stop records what ran while the engine still runs, and the start after
+#      the reconcile is Docker's own.
 { pkgs, guestModule, dockerFixture }:
 
 let
@@ -43,6 +50,31 @@ let
     extraCommands = "mkdir -p www && echo from-docker > www/index.html";
     config.Cmd = [ "httpd" "-f" "-p" "80" "-h" "/www" ];
   };
+  # The same server under other names and pages, for the undo (8): two builds of one site, pushed
+  # in turn under one tag, and an image with no registry behind it.
+  page = name: tag: text: pkgs.dockerTools.buildImage {
+    inherit name tag;
+    fromImage = web; # its layer shared, so the engine stores busybox once
+    extraCommands = "mkdir -p www && echo ${text} > www/index.html";
+    config.Cmd = [ "httpd" "-f" "-p" "80" "-h" "/www" ];
+  };
+  # A project that serves the site and says the greeting Arcane's global variables give it, and
+  # pulls its tag at every deploy, as many Compose files ask.
+  siteCompose = pkgs.writeText "site.yaml" ''
+    services:
+      site:
+        image: 127.0.0.1:5000/site:live
+        pull_policy: always
+        ports: ["18081:80"]
+        environment:
+          GREETING: ''${GREETING}
+        command: sh -c 'echo $$GREETING > /www/greeting && exec httpd -f -p 80 -h /www'
+  '';
+  lostCompose = pkgs.writeText "lost.yaml" ''
+    services:
+      lost:
+        image: briard-test-lost:1
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "docker";
@@ -53,6 +85,17 @@ pkgs.testers.runNixOSTest {
       imports = [ node ];
       virtualisation.memorySize = 2048;
       environment.etc."briard-test/web.tar".source = web;
+      environment.etc."briard-test/site-one.tar".source = page "briard-test-site" "one" "one";
+      environment.etc."briard-test/site-two.tar".source = page "briard-test-site" "two" "two";
+      environment.etc."briard-test/lost.tar".source = page "briard-test-lost" "1" "lost";
+      environment.etc."briard-test/site.yaml".source = siteCompose;
+      environment.etc."briard-test/lost.yaml".source = lostCompose;
+      # A registry the engine reaches on the loopback, which Docker takes without TLS.
+      services.dockerRegistry = {
+        enable = true;
+        listenAddress = "127.0.0.1";
+        port = 5000;
+      };
     };
   # A household machine on the LAN, with nothing of briard's. Named to sort after node1, whose
   # node number lib.nix ties to its address.
@@ -250,6 +293,87 @@ pkgs.testers.runNixOSTest {
         code, _, body = through_proxy("/phone/docker", session, "-X POST -H 'HX-Request: true'", host="briard.local")
         shown = re.findall(r'<p class="key"[^>]*>([^<]*)</p>', body)
         assert code == 200 and shown == ["http://" + APP, "kostas", words], f"On your phone answered {code}: {shown} {body}"
+
+    with subtest("8. After an undo, the engine is made to match what it ran"):
+        REG = "127.0.0.1:5000"
+        PROJECTS = f"{DATA}/projects"
+        engine_log = lambda: node1.succeed("journalctl -o cat -u briard-docker-engine.service")
+        names = lambda: docker("ps --format '{{.Names}}'").split()
+        image_id = lambda ref: docker("image inspect --format '{{.Id}}' " + ref).strip()
+        node1.wait_for_unit("docker-registry.service")
+        for n in ("site-one", "site-two", "lost"):
+            node1.succeed(f"cp /etc/briard-test/{n}.tar {FILES}/{n}.tar")
+            docker(f"load -i /files/{n}.tar")
+            node1.succeed(f"rm {FILES}/{n}.tar")
+        for n in ("site", "lost"):
+            node1.succeed(f"mkdir -p {PROJECTS}/{n} && cp /etc/briard-test/{n}.yaml {PROJECTS}/{n}/compose.yaml")
+        # The sample's engine: the site's first build under its tag, a project on it with
+        # Arcane's greeting, a project on an image no registry has, a container made by hand
+        # with a restart policy, and those of 3 and 5 still running.
+        docker(f"tag briard-test-site:one {REG}/site:live")
+        docker(f"push {REG}/site:live")
+        one = image_id(f"{REG}/site:live")
+        node1.succeed(f"printf 'GREETING=hello\\n' > {PROJECTS}/.env.global")
+        deploy = lambda p: docker(f"compose --project-directory /app/data/projects/{p} --env-file /app/data/projects/.env.global up -d")
+        deploy("site")
+        deploy("lost")
+        docker("run -d --name hand --restart always briard-test-web:1")
+        pc.wait_until_succeeds(f"curl -fsS http://{VIP}:18081/ | grep -qx one", timeout=60)
+        pc.succeed(f"curl -fsS http://{VIP}:18081/greeting | grep -qx hello")
+        took = node1.succeed("briard-guest-agent --clock=docker 2>&1")
+        found = re.search(r"took (\S+)", took)
+        assert found, f"the clock sample said: {took}"
+        member = "/var/lib/briard/data/.snapshots/" + found.group(1)
+        record = json.loads(node1.succeed(f"cat {DATA}/record.json"))
+        node1.succeed(f"cmp {DATA}/record.json /var/lib/briard/unversioned/docker/record.json")
+        assert {p["name"] for p in record["projects"]} >= {"site", "lost", "demo"}, record["projects"]
+
+        # Since: the site's second build pushed under the same tag and deployed (its pull policy
+        # fetches it), the greeting changed, the first build gone from the store, the lost
+        # project's image gone with its project, and a container made.
+        docker(f"tag briard-test-site:two {REG}/site:live")
+        docker(f"push {REG}/site:live")
+        node1.succeed(f"printf 'GREETING=later\\n' > {PROJECTS}/.env.global")
+        deploy("site")
+        pc.wait_until_succeeds(f"curl -fsS http://{VIP}:18081/ | grep -qx two", timeout=60)
+        docker(f"rmi -f briard-test-site:one {one}")
+        docker("compose --project-directory /app/data/projects/lost down")
+        docker("rmi briard-test-lost:1")
+        docker("run -d --name since --restart always briard-test-web:1")
+
+        # The undo: a clean stop, which records what ran while the engine still runs, then the
+        # member put in place of the data, as the product swaps an area, and the start.
+        node1.succeed("systemctl stop briard-docker-pod.service")
+        node1.succeed(f"grep -q '\"since\"' {DATA}/record.json")
+        node1.succeed(f"cmp {DATA}/record.json /var/lib/briard/unversioned/docker/record.json")
+        node1.succeed(f"btrfs subvolume snapshot {member} {DATA}.restoring")
+        node1.succeed(f"btrfs subvolume delete {DATA} && mv {DATA}.restoring {DATA}")
+        node1.succeed("systemctl start " + " ".join(units))
+        assert node1.succeed("cat /run/briard/docker/daemon.json").strip() == '{"restart": false}', "the engine's start was not held"
+        node1.wait_until_succeeds("test -f /run/briard/docker/reconcile.json", timeout=600)
+        report = json.loads(node1.succeed("cat /run/briard/docker/reconcile.json"))
+        print(engine_log())
+        assert report["down"] == ["lost"], f"the reconcile's report: {report}"
+        node1.succeed(f"cmp {DATA}/record.json /var/lib/briard/unversioned/docker/record.json")
+
+        assert image_id(f"{REG}/site:live") == one, "the tag does not name the sample's build"
+        running = names()
+        assert "since" not in docker("ps -a --format '{{.Names}}'").split(), "a container made since the sample is still there"
+        for n in ("hand", "web", "demo-app-1", "site-site-1"):
+            assert n in running, f"{n} is not running after the reconcile: {running}"
+        pc.wait_until_succeeds(f"curl -fsS http://{VIP}:18081/ | grep -qx one", timeout=60)
+        pc.succeed(f"curl -fsS http://{VIP}:18081/greeting | grep -qx hello")
+
+        # The next start is Docker's own: nothing held, no reconcile, the policies honoured.
+        node1.succeed("rm /run/briard/docker/reconcile.json")
+        node1.succeed("systemctl stop briard-docker-pod.service")
+        node1.succeed("systemctl start " + " ".join(units))
+        assert node1.succeed("cat /run/briard/docker/daemon.json").strip() == "{}", "an ordinary start was held"
+        node1.wait_until_succeeds("podman exec briard-docker-engine docker ps --format '{{.Names}}' | grep -qx hand", timeout=120)
+        node1.succeed("test ! -e /run/briard/docker/reconcile.json")
+        assert engine_log().count("the reconcile runs") == 1, "a reconcile ran at an ordinary start"
+        # Up before 6 stops it: Arcane stopped before it has started fails.
+        node1.wait_until_succeeds("curl -fsS http://127.0.0.1:3552/api/health", timeout=120)
 
     with subtest("6. A clean stop"):
         node1.succeed("systemctl stop briard-docker-pod.service")

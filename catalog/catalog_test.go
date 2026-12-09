@@ -424,7 +424,7 @@ func TestDockerEntryMatchesWhatTheProductAssumes(t *testing.T) {
 	if mt := at(arcane, docker.ArcaneData); mt.Tier != manifest.TierData || mt.Dir != docker.ArcaneDir {
 		t.Errorf("Arcane's database is %v, want the data tier's %s at %s", mt, docker.ArcaneDir, docker.ArcaneData)
 	}
-	projects := docker.ArcaneData + "/projects"
+	projects := docker.ProjectsMount // where the reconcile looks for Arcane's projects and their variables
 	if a, e := at(arcane, projects), at(engine, projects); a.Tier != manifest.TierData || a != e {
 		t.Errorf("the projects directory is %v in Arcane and %v in the engine, want one data directory at %s in both", a, e, projects)
 	}

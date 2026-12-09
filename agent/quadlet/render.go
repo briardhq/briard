@@ -312,6 +312,18 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 			// marker could not be written.
 			lines = append(lines, "ExecStopPost=-"+agentBin()+" --app-stopped="+m.Name)
 		}
+		// A container engine's store is unversioned, and what it ran is recorded in the data
+		// (agent/docker): before its start the guest writes its config, which holds its start of
+		// its containers after an undo or a restore; after it, the reconcile runs in the
+		// background where one is due; and a clean stop records what it ran, while it still runs,
+		// which is why ExecStop and not ExecStopPost (podman's generator puts this one before its
+		// own, which removes the container). The `-` for the reason above.
+		if apps.Engine(m, c) {
+			lines = append(lines,
+				"ExecStartPre=-"+agentBin()+" --engine-starting="+m.Name,
+				"ExecStartPost=-"+agentBin()+" --engine-started="+m.Name,
+				"ExecStop=-"+agentBin()+" --engine-stopping="+m.Name)
+		}
 		out.Files[unit+".container"] = join(lines...)
 		out.Units = append(out.Units, unit+".service")
 		out.ContainerUnits = append(out.ContainerUnits, unit+".service")

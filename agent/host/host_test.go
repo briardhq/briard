@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"briard.io/agent/apps"
+	"briard.io/agent/docker"
 	"briard.io/agent/drbd"
 	"briard.io/agent/guestagent"
 	"briard.io/agent/guestfirmware"
@@ -1406,3 +1407,9 @@ func (fakeStatus) FilesTickResult(context.Context) (guestagent.FilesTickState, e
 	return guestagent.FilesTickState{}, errors.New("unknown verb")
 }
 func (fakeStatus) SupportsFilesTick() bool { return false }
+
+// A container engine's reconcile: a guest that has none, unless a test gives it fakeReconcile.
+func (fakeStatus) EngineReconcile(context.Context) (docker.ReconcileState, error) {
+	return docker.ReconcileState{}, errors.New("unknown verb")
+}
+func (fakeStatus) SupportsEngineReconcile() bool { return false }

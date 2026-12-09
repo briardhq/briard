@@ -545,6 +545,8 @@ type guestReader interface {
 	backupRunner
 	// ...and the files tier's five-minute tick (clocksample.go).
 	filesTicker
+	// ...and a container engine's reconcile, asked after what may leave one due (clocksample.go).
+	reconcileAsker
 	SystemPath(ctx context.Context) (string, error)
 	Resources(ctx context.Context, apps map[string]string, dataDir string, soak bool) (telemetry.NodeResources, error)
 }
@@ -1442,6 +1444,9 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	bs := newBackupScheduler()
 	// When the files tier was last ticked (clocksample.go), for the same reason.
 	ut := &filesTickScheduler{}
+	// Whether to ask how a container engine's reconcile went (clocksample.go): from the start, a new
+	// channel being maybe a new guest; same reason.
+	rw := &reconcileWatch{asking: true}
 	// When the data volume may next be looked at for a resize of its own (storageauto.go); same reason.
 	ar := &autoResizer{}
 	// How long the host's clock has gone unsynchronised; lives here for the same reason.
@@ -1588,6 +1593,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 				cfg.beat.Beat()
 				actx, acancel := context.WithTimeout(ctx, 10*time.Second) // a list and one manifest per app
 				cfg.adoptVolumeApps(actx, r, logf)
+				rw.ask() // the promotion's converge starts the engine
 				acancel()
 				undoDue = true
 				sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1625,6 +1631,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		cfg.backup(ctx, r, bs, cl.Serving(), time.Now(), n, logf)
 		// The files tier, every five minutes on the node that holds the volume, the same way.
 		cfg.tickFiles(ctx, r, ut, cl.Serving(), time.Now(), n, logf)
+		// A container engine's reconcile, asked after only what may leave one due (clocksample.go).
+		cfg.watchReconcile(ctx, r, rw, cl.Serving(), time.Now(), n, logf)
 		// The data volume's own resizing, every cycle on a lone node: one short read, against the
 		// tick's last measure of the volume's room (storageauto.go).
 		cfg.autoResize(ctx, r, ut, bs, ar, cl.Serving(), time.Now(), n, logf)
@@ -1847,6 +1855,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 							cfg.beat.Beat()
 							if o, done := cfg.run(ctx, d, originCloud, nil, r, up, n, cr, cs, su, logf); done {
 								cfg.finish(actResult{d: d, o: o}, pending, logf)
+								rw.after(d.Kind)
 							}
 						}
 					}
@@ -1906,6 +1915,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			cfg.beat.Beat()
 			if o, done := cfg.run(ctx, rq.d, originLocal, &rq, r, up, n, cr, cs, su, logf); done {
 				cfg.finish(actResult{d: rq.d, o: o, rq: &rq}, pending, logf)
+				rw.after(rq.d.Kind)
 			}
 			goto wait
 		case res := <-cfg.acts.ch():
@@ -1913,6 +1923,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			// bookkeeping lives; it wakes the loop and waits on, like a local request.
 			cfg.acts.drained(res.d.ID)
 			cfg.finish(res, pending, logf)
+			rw.after(res.d.Kind)
 			goto wait
 		case <-t.C:
 			cfg.alertGuestRevert(ctx, n, logf, &revertAlerted)

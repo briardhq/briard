@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
+	"briard.io/agent/docker"
 	"briard.io/agent/guestagent"
 	"briard.io/agent/hass"
 	"briard.io/agent/quadlet"
+	"briard.io/shared/api"
 	"briard.io/shared/model"
 	"briard.io/shared/notify"
 )
@@ -431,5 +434,88 @@ func filesStorageAlert(node string, rep guestagent.FilesTickReport) notify.Alert
 			"make more room by removing older versions of them without losing the last five days. "+
 			"When it runs out, new uploads will fail; your apps keep running, and none of them can take the last "+
 			"of the space from the others.", node, float64(max(rep.FilesFree, 0))/(1<<30)),
+	}
+}
+
+// A container engine's reconcile with its record, after an undo or a restore put the record
+// back under a newer store (agent/docker). It runs in the guest, from the engine's own unit, and
+// what it could not bring back is the household's to deal with, told once. The host asks how it
+// went only when one may be due -- after an act (an undo, a restore, an update's revert), at a
+// promotion, and on a new channel, which may be a new guest -- and only until the guest says none
+// is: every cycle while the engine runs it, once a minute while it waits for the engine.
+const reconcileWaitEvery = time.Minute
+
+// reconcileAsker is the slice of the guest the asking costs.
+type reconcileAsker interface {
+	EngineReconcile(ctx context.Context) (docker.ReconcileState, error)
+	SupportsEngineReconcile() bool
+}
+
+// reconcileWatch is whether the host asks, and not before when.
+type reconcileWatch struct {
+	asking bool
+	next   time.Time
+}
+
+// ask starts the asking, at the next cycle.
+func (w *reconcileWatch) ask() { w.asking, w.next = true, time.Time{} }
+
+// watchReconcile asks, when the watch says to, and tells the household what a finished
+// reconcile could not bring back.
+func (cfg Config) watchReconcile(ctx context.Context, g reconcileAsker, w *reconcileWatch, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
+	if !w.asking || !serving || now.Before(w.next) {
+		return
+	}
+	if !g.SupportsEngineReconcile() {
+		w.asking = false
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, dbCallTimeout)
+	s, err := g.EngineReconcile(sctx)
+	cancel()
+	if err != nil {
+		logf("docker: could not ask how the reconcile went: %v", err)
+		w.next = now.Add(reconcileWaitEvery)
+		return
+	}
+	if s.Report != nil {
+		logf("docker: the reconcile ended; down: %q", s.Report.Down)
+		if len(s.Report.Down) > 0 {
+			fireAlert(ctx, n, logf, reconcileAlert(cfg.Node, *s.Report))
+		}
+	}
+	switch {
+	case !s.Due:
+		w.asking = false
+	case !s.Running:
+		w.next = now.Add(reconcileWaitEvery)
+	}
+}
+
+// reconcileAlert is an event: what did not come back after an undo or a restore, which Briard
+// does not try again.
+func reconcileAlert(node string, rep docker.Report) notify.Alert {
+	return notify.Alert{
+		Key:      "docker-reconcile",
+		Kind:     notify.Event,
+		Severity: notify.Warning,
+		Title:    "Briard: some Docker projects did not come back",
+		Body: fmt.Sprintf("After the undo or restore of Docker on machine %s, briard could not bring back: %s. "+
+			"They are stopped; deploy them again in Arcane.", node, strings.Join(rep.Down, ", ")),
+	}
+}
+
+// reconcileAfter are the acts after which a reconcile may be due: the two that put data back,
+// and an install, whose failed update puts the data of the version it leaves back.
+var reconcileAfter = map[string]bool{
+	api.DirectiveAppRestore:    true,
+	api.DirectiveBackupRestore: true,
+	api.DirectiveAppInstall:    true,
+}
+
+// after starts the asking when the act just finished is one of them.
+func (w *reconcileWatch) after(kind string) {
+	if reconcileAfter[kind] {
+		w.ask()
 	}
 }

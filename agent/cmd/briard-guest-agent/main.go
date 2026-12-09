@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -138,6 +139,10 @@ func runInternal(args []string) {
 	adoptKey := fs.String("key", "", "with -backup-adopt: the key that opens the repository")
 	driveAccount := fs.String("drive-account", "", "make this the password that opens the drive -- an internal flag a harness invokes; the product drives this verb from the host")
 	appStopped := fs.String("app-stopped", "", "record whether this app's data was flushed by a clean stop; the rendered container unit's ExecStopPost")
+	engineStarting := fs.String("engine-starting", "", "write this app's container engine's config; the rendered engine unit's ExecStartPre")
+	engineStarted := fs.String("engine-started", "", "start the engine's reconcile with its record in the background, where one is due; the rendered engine unit's ExecStartPost")
+	engineReconcile := fs.String("engine-reconcile", "", "reconcile this app's engine with its record, in line; what --engine-started starts")
+	engineStopping := fs.String("engine-stopping", "", "record what this app's engine runs; the rendered engine unit's ExecStop")
 	_ = fs.Parse(args)
 
 	if *testLaunch {
@@ -286,6 +291,63 @@ func runInternal(args []string) {
 		if err := guestagent.RecordAppStop(ctx, guestagent.NewOSExecutor(), *appStopped, os.Getenv("SERVICE_RESULT")); err != nil {
 			log.Printf("app-stopped %s: %v (the next member will read as crash-consistent)", *appStopped, err)
 		}
+		return
+	}
+
+	// A container engine's hooks (guestagent/engine.go). None fails its unit, like the two above.
+	if *engineStarting != "" {
+		held, err := guestagent.EngineStarting(ctx, guestagent.NewOSExecutor(), *engineStarting)
+		if err != nil {
+			log.Printf("engine-starting %s: %v", *engineStarting, err)
+			return
+		}
+		if held {
+			log.Printf("engine-starting %s: a reconcile is due; the engine starts none of its containers itself", *engineStarting)
+		}
+		return
+	}
+	if *engineStarted != "" {
+		// The reconcile pulls for minutes, and the unit is not started until this returns: so it
+		// runs as a process of its own, left in the unit's cgroup, which ends it if the engine
+		// stops first. Its log is the unit's.
+		due, err := guestagent.EngineReconcileDue(*engineStarted, guestagent.NewOSExecutor())
+		if err != nil || !due {
+			if err != nil {
+				log.Printf("engine-started %s: %v", *engineStarted, err)
+			}
+			return
+		}
+		self, err := os.Executable()
+		if err == nil {
+			cmd := exec.Command(self, "--engine-reconcile="+*engineStarted)
+			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err = cmd.Start(); err == nil {
+				err = cmd.Process.Release()
+			}
+		}
+		if err != nil {
+			log.Printf("engine-started %s: could not start the reconcile: %v", *engineStarted, err)
+			return
+		}
+		log.Printf("engine-started %s: the reconcile runs", *engineStarted)
+		return
+	}
+	if *engineReconcile != "" {
+		rep, err := guestagent.EngineReconcile(ctx, guestagent.NewOSExecutor(), *engineReconcile)
+		if err != nil {
+			log.Fatalf("engine-reconcile %s: %v", *engineReconcile, err)
+		}
+		log.Printf("engine-reconcile %s: done; down: %q", *engineReconcile, rep.Down)
+		return
+	}
+	if *engineStopping != "" {
+		did, err := guestagent.EngineStopping(ctx, guestagent.NewOSExecutor(), *engineStopping)
+		if err != nil {
+			log.Printf("engine-stopping %s: %v (the record is the last one)", *engineStopping, err)
+			return
+		}
+		log.Printf("engine-stopping %s: %s", *engineStopping, did)
 		return
 	}
 

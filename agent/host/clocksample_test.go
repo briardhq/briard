@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"briard.io/agent/docker"
 	"briard.io/agent/guestagent"
 	"briard.io/agent/hass"
 	"briard.io/agent/quadlet"
@@ -493,5 +494,80 @@ func TestAResizeThatEndsStartsTheFilesTick(t *testing.T) {
 	rig.cfg.tickFiles(context.Background(), g2, u2, true, at.Add(time.Minute+10*time.Second), n, t.Logf)
 	if g2.starts != 1 {
 		t.Errorf("starts %d: the guest's own tick was taken for the one owed", g2.starts)
+	}
+}
+
+// fakeReconcile is a guest whose engine's reconcile is in the state its fields say; asks counts
+// the questions.
+type fakeReconcile struct {
+	state docker.ReconcileState
+	asks  int
+}
+
+func (f *fakeReconcile) EngineReconcile(context.Context) (docker.ReconcileState, error) {
+	f.asks++
+	s := f.state
+	f.state.Report = nil
+	return s, nil
+}
+
+func (f *fakeReconcile) SupportsEngineReconcile() bool { return true }
+
+// The host asks how a reconcile went only after what may leave one due, and only until the
+// guest says none is: every cycle while the engine runs it, once a minute while it waits for the
+// engine, and never on a node that does not hold the volume. What did not come back reaches the
+// household once, as an event naming it.
+func TestTheReconcileIsAskedAfterOnlyWhatMayLeaveOneDue(t *testing.T) {
+	cfg, g, w, n := Config{Node: "n1"}, &fakeReconcile{}, &reconcileWatch{asking: true}, &fakeNotifier{}
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	cycle := func(after time.Duration) {
+		cfg.watchReconcile(context.Background(), g, w, true, at.Add(after), n, t.Logf)
+	}
+	cfg.watchReconcile(context.Background(), g, w, false, at, n, t.Logf)
+	if g.asks != 0 {
+		t.Fatal("a node that does not hold the volume asked")
+	}
+	cycle(0) // a new channel: asked once, none is due
+	cycle(5 * time.Second)
+	if g.asks != 1 {
+		t.Fatalf("asks %d after a first answer of none, want 1", g.asks)
+	}
+	w.after(api.DirectiveAppMembers)
+	cycle(10 * time.Second)
+	if g.asks != 1 {
+		t.Fatal("a read that leaves no reconcile due was followed by a question")
+	}
+
+	// An undo: due, the engine stopped for a while, then running, then done with one project down.
+	g.state = docker.ReconcileState{Due: true}
+	w.after(api.DirectiveAppRestore)
+	cycle(15 * time.Second)
+	cycle(20 * time.Second)
+	if g.asks != 2 {
+		t.Fatalf("asks %d: a reconcile waiting for its engine was asked every cycle", g.asks)
+	}
+	g.state.Running = true
+	cycle(15*time.Second + time.Minute)
+	cycle(20*time.Second + time.Minute)
+	if g.asks != 4 {
+		t.Fatalf("asks %d: a running reconcile was not asked every cycle", g.asks)
+	}
+	g.state = docker.ReconcileState{Report: &docker.Report{At: at, Down: []string{"web", "hand"}}}
+	cycle(25*time.Second + time.Minute)
+	cycle(30*time.Second + time.Minute)
+	if g.asks != 5 || len(n.alerts) != 1 {
+		t.Fatalf("asks %d, alerts %v: a finished reconcile is asked once more and told once", g.asks, n.alerts)
+	}
+	a := n.alerts[0]
+	if a.Key != "docker-reconcile" || a.Kind != notify.Event || a.Severity != notify.Warning || !strings.Contains(a.Body, "web, hand") {
+		t.Errorf("alert %+v", a)
+	}
+
+	// A reconcile that brought everything back is not news.
+	g.state = docker.ReconcileState{Report: &docker.Report{At: at, Down: []string{}}}
+	w.after(api.DirectiveBackupRestore)
+	cycle(2 * time.Minute)
+	if len(n.alerts) != 1 {
+		t.Errorf("a reconcile with nothing down raised %v", n.alerts[1:])
 	}
 }

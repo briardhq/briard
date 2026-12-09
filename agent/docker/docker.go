@@ -106,7 +106,9 @@ const AddressPool = "172.16.0.0/12"
 // LAN. Two sockets: the one Arcane and the guest agent share, and the usual path inside the
 // engine, which a container that binds /var/run/docker.sock is given. The classic overlay2
 // store, named: Docker 29 would otherwise keep its images in containerd's store, and on a btrfs
-// filesystem its classic drivers pick btrfs, a subvolume per layer.
+// filesystem its classic drivers pick btrfs, a subvolume per layer. And a config file the guest
+// writes before every start (record.go), which holds the engine's own start of its containers
+// when a reconcile is due.
 func EngineCommand() string {
 	return strings.Join([]string{
 		"dockerd",
@@ -114,6 +116,7 @@ func EngineCommand() string {
 		"--host=unix:///var/run/docker.sock",
 		"--storage-driver=overlay2",
 		"--feature=containerd-snapshotter=false",
+		"--config-file=" + ConfigMount,
 		"--default-address-pool=base=" + AddressPool + ",size=24",
 		fmt.Sprintf("--shutdown-timeout=%d", shutdownSeconds),
 	}, " ")
@@ -190,6 +193,11 @@ func Prepare(ctx context.Context, x Executor, m manifest.Manifest) error {
 	}
 	if err := appdir.Write(ctx, x, timezonePath, []byte("Etc/UTC\n"), "", "0644"); err != nil {
 		return fmt.Errorf("docker: the time zone: %w", err)
+	}
+	// The engine's command names its config file, and the engine does not start without it: the
+	// start hook writes it again, and this one is there should the hook not run.
+	if _, err := Starting(ctx, x); err != nil {
+		return err
 	}
 	if secret, fresh, err := appdir.Secret(x, SecretPath, 32); err != nil {
 		return fmt.Errorf("docker: %w", err)

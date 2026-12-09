@@ -255,6 +255,8 @@ var known = map[string]entry{
 		prepare: func(ctx context.Context, x Executor, m manifest.Manifest, _ string) error {
 			return docker.Prepare(ctx, x, m)
 		},
+		// The engine cannot hold still; its sample writes the record of what it runs (agent/docker).
+		quiesce:     dockerQuiesce,
 		engine:      docker.EngineContainer,
 		command:     docker.EngineCommand(),
 		stopSeconds: docker.StopSeconds,
@@ -347,6 +349,16 @@ func mosquittoQuiesce(ctx context.Context, x Executor, _ int, container string) 
 		return nil, err
 	}
 	return nil, fmt.Errorf("apps: %s flushed its persistence database; it has no way to hold still", mosquitto.Name)
+}
+
+// dockerQuiesce writes the engine's record into the data the member takes, which is all it can
+// do: the household's containers write on.
+func dockerQuiesce(ctx context.Context, x Executor, _ int, _ string) (func(context.Context) (bool, error), error) {
+	did, err := docker.WriteRecord(ctx, x)
+	if err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("apps: %s %s; it has no way to hold still", docker.Name, did)
 }
 
 // Health is app health: whether the app works. It is one notion, asked by the status report, the

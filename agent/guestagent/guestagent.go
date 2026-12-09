@@ -21,6 +21,7 @@ import (
 	"time"
 
 	apps "briard.io/agent/apps"
+	"briard.io/agent/docker"
 	"briard.io/agent/drbd"
 	"briard.io/agent/guestagent/deadman"
 	"briard.io/agent/guestfirmware"
@@ -411,6 +412,10 @@ const (
 	// report once. The same two-verb shape: the valve waits on the cleaner.
 	verbFilesTick       = "files.tick"
 	verbFilesTickResult = "files.tick.result"
+	// engine.reconcile answers whether a container engine's reconcile with its record is due,
+	// whether the engine runs to do it, and a finished one's report, once (engine.go). The
+	// reconcile runs from the engine's own unit, so this is the result half alone.
+	verbEngineReconcile = "engine.reconcile"
 	// data.backup.key answers the household's repository key, minting it on the volume the first
 	// time it is asked for (backup.go), and records the household's word that it is saved.
 	verbDataBackupKey = "data.backup.key"
@@ -561,7 +566,7 @@ var guestCapabilities = []string{
 	verbSetHostname, verbSetTimezone, verbSetDriveAccount, verbNodeStorage, verbAdjust, verbReactor, verbChainStart, verbStatus, verbNetConfigure, verbNetVIP, verbNetVIPForget,
 	verbNetMDNSName, verbNetMDNSPublished, verbNetMDNSOther,
 	verbAppStart, verbAppStop, verbAppActive, verbAppHealth, verbAppHealthOf,
-	verbFilesTick, verbFilesTickResult,
+	verbFilesTick, verbFilesTickResult, verbEngineReconcile,
 	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupResult, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
 	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBCheckResult, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
 	verbAppPulling, verbStorageFree, verbStorageGrow, verbVolumeGrow, verbVolumeShrink, verbVolumeFree, verbMemoryOnline, verbMemoryRead, verbMemorySwap, verbDeadmanEpisode,
@@ -601,6 +606,8 @@ var besideActs = map[string]bool{
 	// started in the background like the backup, whose shape it shares: the start returns at once,
 	// and what the tick writes (the versions, the files tier's limit) no act touches
 	verbFilesTick: true, verbFilesTickResult: true,
+	// a read, and the report it hands over once is the reconcile's, which no act writes
+	verbEngineReconcile: true,
 	// a read that may start its walk in the background, the same way
 	verbStorageUsage: true,
 	// pushes
@@ -1347,6 +1354,8 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 			return startFilesTick(x), nil
 		case verbFilesTickResult:
 			return filesTickResult(), nil
+		case verbEngineReconcile:
+			return docker.State(ctx, x)
 		case verbDataBackupKey:
 			var req backupKeyRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -3213,6 +3222,17 @@ func (g *Client) FilesTickResult(ctx context.Context) (FilesTickState, error) {
 
 // SupportsFilesTick reports whether the guest runs the files tier's tick.
 func (g *Client) SupportsFilesTick() bool { return g.Supports(verbFilesTick) }
+
+// EngineReconcile answers whether a container engine's reconcile is due, whether the engine runs
+// to do it, and a finished one's report, once.
+func (g *Client) EngineReconcile(ctx context.Context) (docker.ReconcileState, error) {
+	var s docker.ReconcileState
+	err := g.c.Call(ctx, verbEngineReconcile, nil, &s)
+	return s, err
+}
+
+// SupportsEngineReconcile reports whether the guest reconciles an engine with its record.
+func (g *Client) SupportsEngineReconcile() bool { return g.Supports(verbEngineReconcile) }
 
 // HassDBRestore puts the recorder database back from the member a report named.
 func (g *Client) HassDBRestore(ctx context.Context, member string) error {
