@@ -18,8 +18,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -49,6 +51,18 @@ func main() {
 	var ticks atomic.Int64
 	ticks.Store(loaded.Ticks)
 	var ready atomic.Bool
+
+	// A stop is clean, as a real app's is: SIGTERM ends the process with 0. Without a handler the
+	// Go runtime, PID 1 in its container where the kernel ignores the signal it re-raises, exits
+	// 2, and systemd records every stop as failed, so no stop of this fixture would leave the
+	// clean-stop marker. Each save is a rename, so a stop between two leaves whole state.
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
+	go func() {
+		<-term
+		log.Printf("stopped at tick %d", ticks.Load())
+		os.Exit(0)
+	}()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {

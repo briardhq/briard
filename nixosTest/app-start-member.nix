@@ -18,34 +18,28 @@
 let
   h = import ./lib.nix { inherit pkgs guestModule; };
   app = "twin";
-  # The two containers on the data: each writes the time it starts into its own area of it, and
-  # exits 0 when stopped, which is a clean stop. The dummy cannot be one: it ends a stop with
-  # status 2, so its stop is never clean and 2 could not be quiesced. It stays the app's primary,
-  # on no data, for the health the start's evaluation reads.
-  waiter =
-    dir:
-    pkgs.dockerTools.buildImage {
-      name = "briard-${app}-${dir}";
-      tag = "v0";
-      config.Cmd = [
-        "${pkgs.bash}/bin/bash"
-        "-c"
-        "trap 'exit 0' TERM; ${pkgs.coreutils}/bin/date +%s%N > /${dir}/started; while :; do ${pkgs.coreutils}/bin/sleep 1 & wait $!; done"
-      ];
-    };
-  onData = dir: {
-    name = dir;
-    imageFile = waiter dir;
-    imageName = "localhost/briard-${app}-${dir}";
-    mounts = [ { tier = "data"; inherit dir; path = "/${dir}"; } ];
+  # The first container is the dummy, on the data as in every rig. The second writes the time it
+  # starts into its own area of the data, which is what 1 and 2 read, and exits 0 when stopped.
+  # Both stops are checked clean in 2: the quiesced member there rests on them.
+  side = pkgs.dockerTools.buildImage {
+    name = "briard-${app}-side";
+    tag = "v0";
+    config.Cmd = [
+      "${pkgs.bash}/bin/bash"
+      "-c"
+      "trap 'exit 0' TERM; ${pkgs.coreutils}/bin/date +%s%N > /side/started; while :; do ${pkgs.coreutils}/bin/sleep 1 & wait $!; done"
+    ];
   };
   fixture = import ./fixture-app.nix {
     inherit pkgs;
     name = app;
-    mounts = [ ];
     extraContainers = [
-      (onData "first")
-      (onData "side")
+      {
+        name = "side";
+        imageFile = side;
+        imageName = "localhost/briard-${app}-side";
+        mounts = [ { tier = "data"; dir = "side"; path = "/side"; } ];
+      }
     ];
   };
   node = h.mkNode {
@@ -61,8 +55,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import json
     ${h.fixtureHelpers}
-    holder = "briard-${app}-first.service"
-    primary = "briard-${app}-${fixture.container}.service"
+    holder = "briard-${app}-${fixture.container}.service"
     second = "briard-${app}-side.service"
     snaps = "/var/lib/briard/data/.snapshots"
 
@@ -92,7 +85,7 @@ pkgs.testers.runNixOSTest {
         return json.loads(node1.succeed(f"cat {snaps}/{member}.json"))["consistency"]
 
     def running():
-        for u in [holder, second, primary]:
+        for u in [holder, second]:
             node1.wait_until_succeeds(f"systemctl is-active {u}", timeout=120)
         node1.wait_until_succeeds("curl -fsS http://127.0.0.1:${toString fixture.port}${fixture.healthPath}", timeout=120)
 
@@ -113,8 +106,11 @@ pkgs.testers.runNixOSTest {
     # As converge stops an app: containers last to first, then the pod; the pod's start brings
     # its containers, in the order the units give them.
     before = node1.succeed("cat /var/lib/briard/data/${app}/side/started").strip()
-    for u in [second, holder, primary, "briard-${app}-pod.service"]:
+    for u in [second, holder, "briard-${app}-pod.service"]:
         node1.succeed(f"systemctl stop {u}")
+    for u in [second, holder]:
+        result = node1.succeed(f"systemctl show -p Result --value {u}").strip()
+        assert result == "success", f"{u} stopped with result {result}, not cleanly"
     node1.succeed("systemctl start briard-${app}-pod.service")
     running()
     assert (takes(holder), takes(second)) == (2, 0), f"takes at the restart: {takes(holder)}, {takes(second)}"
