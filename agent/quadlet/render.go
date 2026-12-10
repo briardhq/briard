@@ -285,12 +285,15 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 		// Restart= brings the app back fresh, the cure for a leak. Swap is capped at what the app
 		// typically holds, because zram is shared by the whole guest and a memory limit does not
 		// count it. No declared figure, no limit: an unmeasured entry must not be guessed into a
-		// cage. The container's processes are accounted under this unit's cgroup, so the limit is
-		// per container -- per app while every app is one container; an app of several would need
-		// it on a shared slice.
+		// cage, and an entry that declares no ceiling (manifest.NoPeak) has none, its swap still
+		// capped. The container's processes are accounted under this unit's cgroup, so the limit
+		// is per container -- per app while every app is one container; an app of several would
+		// need it on a shared slice.
 		if m.MinMemoryMB > 0 {
+			if peak := m.PeakMB(); peak > 0 {
+				lines = append(lines, fmt.Sprintf("MemoryMax=%dM", MemoryLimitFactor*peak))
+			}
 			lines = append(lines,
-				fmt.Sprintf("MemoryMax=%dM", MemoryLimitFactor*m.PeakMB()),
 				fmt.Sprintf("MemorySwapMax=%dM", m.MinMemoryMB))
 		}
 		// The ring's generic hook, for every catalogued app: a member of its data, taken while the

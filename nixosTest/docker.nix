@@ -9,7 +9,8 @@
 #      start or once projects have run: the pod shares the node's address, and the image's own
 #      entrypoint would put the Docker API on the LAN;
 #   2. the engine runs as the product starts it: the overlay2 store under the unversioned tier,
-#      the volumes in the data tier, its networks carved from the range the node leaves it;
+#      the volumes in the data tier, its networks carved from the range the node leaves it, and
+#      with no memory limit, the entry declaring no ceiling (its swap capped all the same);
 #   3. a container's published port is reached from a machine on the household's LAN at the
 #      node's address;
 #   4. the binds Compose files commonly ask for succeed (the time zone files, the Docker socket)
@@ -182,6 +183,10 @@ pkgs.testers.runNixOSTest {
         assert info["DockerRootDir"] == "/var/lib/docker", info["DockerRootDir"]
         node1.succeed(f"test -d {STORE}/overlay2")
         node1.succeed(f"test -f {DATA}/volumes/metadata.db")
+        # No ceiling: the household's containers are the engine's, so no limit; its swap capped.
+        for u in ("briard-docker-engine.service", "briard-docker-arcane.service"):
+            mem = node1.succeed(f"systemctl show -p MemoryMax -p MemorySwapMax {u}")
+            assert "MemoryMax=infinity" in mem and f"MemorySwapMax={65 << 20}" in mem, f"{u}: {mem}"
         # The key Arcane's database is encrypted with, beside it, root's alone.
         assert node1.succeed(f"stat -c %a {DATA}/arcane/.encryption-key").strip() == "600"
 

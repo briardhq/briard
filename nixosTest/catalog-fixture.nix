@@ -123,6 +123,7 @@ import ./fixture-app.nix {
   network = m.network or "private";
   ports = m.ports or [ ];
   minMemoryMB = m.minMemoryMB or 0;
+  peakMemoryMB = m.peakMemoryMB or 0;
   size = m.size or 0;
   installedSize = m.installedSize or 0;
   imageName = repoOf m;

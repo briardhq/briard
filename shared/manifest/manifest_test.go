@@ -95,7 +95,8 @@ func TestValidateRejects(t *testing.T) {
 		{"uppercase app name", func(m *Manifest) { m.Name = "HomeAssistant" }},
 		{"no containers", func(m *Manifest) { m.Containers = nil }},
 		{"negative minimum memory", func(m *Manifest) { m.MinMemoryMB = -1 }},
-		{"negative peak memory", func(m *Manifest) { m.MinMemoryMB, m.PeakMemoryMB = 64, -1 }},
+		{"negative peak memory", func(m *Manifest) { m.MinMemoryMB, m.PeakMemoryMB = 64, -2 }},
+		{"no ceiling with no typical figure", func(m *Manifest) { m.PeakMemoryMB = NoPeak }},
 		{"peak memory under the typical figure", func(m *Manifest) { m.MinMemoryMB, m.PeakMemoryMB = 64, 32 }},
 		{"peak memory with no typical figure", func(m *Manifest) { m.PeakMemoryMB = 256 }},
 		{"container name not a slug", func(m *Manifest) { m.Containers[0].Name = "../escape" }},
@@ -356,17 +357,24 @@ func TestAnEnvValueMayNameTheUser(t *testing.T) {
 }
 
 // An entry's peak is the figure it declares, and PeakFactor times what it typically holds when it
-// declares none; an entry that declares neither has none.
+// declares none; an entry that declares neither has none, and neither has one that declares no
+// ceiling, which is valid with a typical figure.
 func TestPeakIsDeclaredOrDerived(t *testing.T) {
 	for _, c := range []struct{ typical, declared, want int }{
 		{128, 0, 512},
 		{128, 400, 400},
 		{128, 128, 128},
 		{0, 0, 0},
+		{128, NoPeak, 0},
 	} {
 		m := Manifest{MinMemoryMB: c.typical, PeakMemoryMB: c.declared}
 		if got := m.PeakMB(); got != c.want {
 			t.Errorf("typical %d, declared peak %d: PeakMB() = %d, want %d", c.typical, c.declared, got, c.want)
 		}
+	}
+	m := good()
+	m.MinMemoryMB, m.PeakMemoryMB = 128, NoPeak
+	if err := m.Validate(); err != nil {
+		t.Errorf("a typical figure with no ceiling is refused: %v", err)
 	}
 }

@@ -116,7 +116,9 @@ type Manifest struct {
 	// restarted, and set over it a leak is only noticed later. Optional; an entry that does not
 	// say has PeakFactor times MinMemoryMB (PeakMB). It sizes the container's memory limit
 	// (agent/quadlet), and it is what the node compares the app against when it says the app
-	// holds more than expected. Never under MinMemoryMB.
+	// holds more than expected. Never under MinMemoryMB; or NoPeak, for an app whose own containers
+	// are a household's choice (an engine running whatever it is given), where any ceiling is a
+	// guess: it has a typical figure and no limit, and is never reported or restarted for its size.
 	PeakMemoryMB int `json:"peakMemoryMB,omitempty"`
 	// MinBriard is the oldest briard release that can run this version, as a release id of the
 	// release channel (`v5.26112015.d76f0bc`); empty means any. A version that needs something
@@ -340,7 +342,7 @@ func (m Manifest) Validate() error {
 	if m.MinMemoryMB < 0 {
 		return fmt.Errorf("%w: app %q has a negative minMemoryMB", ErrInvalid, m.Name)
 	}
-	if m.PeakMemoryMB < 0 || (m.PeakMemoryMB > 0 && m.PeakMemoryMB < max(m.MinMemoryMB, 1)) || (m.PeakMemoryMB > 0 && m.MinMemoryMB == 0) {
+	if (m.PeakMemoryMB < 0 && m.PeakMemoryMB != NoPeak) || (m.PeakMemoryMB > 0 && m.PeakMemoryMB < max(m.MinMemoryMB, 1)) || (m.PeakMemoryMB != 0 && m.MinMemoryMB == 0) {
 		return fmt.Errorf("%w: app %q has a peakMemoryMB of %d, which is under its minMemoryMB of %d or stands without one", ErrInvalid, m.Name, m.PeakMemoryMB, m.MinMemoryMB)
 	}
 	if m.Size < 0 || m.InstalledSize < 0 {
@@ -458,9 +460,15 @@ func (m Manifest) HostNetwork() bool { return m.Network == NetworkHost }
 // declares no peak of its own.
 const PeakFactor = 4
 
+// NoPeak is the PeakMemoryMB of an app with a typical figure and no ceiling.
+const NoPeak = -1
+
 // PeakMB is the app's peak memory in MB: the entry's PeakMemoryMB, or PeakFactor times what it
-// typically holds. Zero when the entry declares neither.
+// typically holds. Zero when the entry declares neither, or NoPeak.
 func (m Manifest) PeakMB() int {
+	if m.PeakMemoryMB == NoPeak {
+		return 0
+	}
 	if m.PeakMemoryMB > 0 {
 		return m.PeakMemoryMB
 	}

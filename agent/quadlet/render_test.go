@@ -702,6 +702,12 @@ func TestContainerMemoryLimitFollowsThePeak(t *testing.T) {
 	if strings.Contains(c, "MemoryMax=") || strings.Contains(c, "MemorySwapMax=") {
 		t.Errorf("an app with no declared figure was capped:\n%s", c)
 	}
+	// An entry that declares no ceiling is not capped; its swap is, at what it typically holds.
+	m.MinMemoryMB, m.PeakMemoryMB = 150, manifest.NoPeak
+	c = mustRender(t, m).Files["briard-home-assistant-ha.container"]
+	if strings.Contains(c, "MemoryMax=") || !strings.Contains(c, "\nMemorySwapMax=150M\n") {
+		t.Errorf("no ceiling: a cap, or its swap uncapped:\n%s", c)
+	}
 }
 
 // TestTheUsersNameComesFromAFileAtStart: the placeholder reaches the unit as the catalog wrote

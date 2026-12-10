@@ -8,19 +8,18 @@ import (
 	"testing"
 )
 
-// Our templates are written where none is and over Arcane's own defaults; one the household
-// changed in Arcane's page, and one already ours, are left as they are.
-func TestTheTemplatesReplaceOnlyWhatIsNotTheHouseholds(t *testing.T) {
+// Our templates are written where none is; one there already, the household's to change in
+// Arcane's page, is left as it is.
+func TestTheTemplatesAreWrittenOnlyWhereNoneIs(t *testing.T) {
 	compose, env := TemplatesDir+"/.compose.template", TemplatesDir+"/.env.template"
+	mine := "version: mine\n"
 	for name, c := range map[string]struct {
 		before, after map[string]string
 		writes        bool
 	}{
 		"none":       {map[string]string{}, map[string]string{compose: composeTemplate, env: ""}, true},
-		"Arcane's":   {map[string]string{compose: arcaneCompose, env: arcaneEnv}, map[string]string{compose: composeTemplate, env: ""}, true},
-		"changed":    {map[string]string{compose: "services: {}\n", env: "A=1\n"}, map[string]string{compose: "services: {}\n", env: "A=1\n"}, false},
-		"ours":       {map[string]string{compose: composeTemplate, env: ""}, map[string]string{compose: composeTemplate, env: ""}, false},
-		"one of two": {map[string]string{compose: "services: {}\n", env: arcaneEnv}, map[string]string{compose: "services: {}\n", env: ""}, true},
+		"changed":    {map[string]string{compose: mine, env: "A=1\n"}, map[string]string{compose: mine, env: "A=1\n"}, false},
+		"one of two": {map[string]string{compose: mine}, map[string]string{compose: mine, env: ""}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := &fake{files: map[string]string{}}
@@ -31,8 +30,8 @@ func TestTheTemplatesReplaceOnlyWhatIsNotTheHouseholds(t *testing.T) {
 				t.Fatal(err)
 			}
 			for k, v := range c.after {
-				if x.files[k] != v {
-					t.Errorf("%s is %q, want %q", k, x.files[k], v)
+				if got, ok := x.files[k]; !ok || got != v {
+					t.Errorf("%s is %q, want %q", k, got, v)
 				}
 			}
 			if wrote := len(x.runs) > 0; wrote != c.writes {
