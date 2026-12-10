@@ -186,7 +186,7 @@ pkgs.testers.runNixOSTest {
         # No ceiling: the household's containers are the engine's, so no limit; its swap capped.
         for u in ("briard-docker-engine.service", "briard-docker-arcane.service"):
             mem = node1.succeed(f"systemctl show -p MemoryMax -p MemorySwapMax {u}")
-            assert "MemoryMax=infinity" in mem and f"MemorySwapMax={65 << 20}" in mem, f"{u}: {mem}"
+            assert "MemoryMax=infinity" in mem and f"MemorySwapMax={256 << 20}" in mem, f"{u}: {mem}"
         # The key Arcane's database is encrypted with, beside it, root's alone.
         assert node1.succeed(f"stat -c %a {DATA}/arcane/.encryption-key").strip() == "600"
 
