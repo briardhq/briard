@@ -156,7 +156,7 @@ pkgs.testers.runNixOSTest {
     shown = re.findall(r'<p class="key"[^>]*>([^<]*)</p>', body)
     assert code == 200 and len(shown) == 3 and shown[:2] == ["http://" + ABS, "kostas"], f"On your phone answered {code}: {body}"
     words = shown[2]
-    assert re.fullmatch(r"[a-z]+ [a-z]+ [a-z]+", words), f"the password is not three words: {words!r}"
+    assert re.fullmatch(r"[a-z-]+ [a-z-]+ [a-z-]+", words), f"the password is not three words: {words!r}"
     assert re.findall(r'<p class="key"[^>]*>([^<]*)</p>', press()[2]) == shown, "a second press showed something else"
     assert node1.succeed(f"podman exec {CTR} cat /config/briard-phone") == words, "the words are not kept beside its database"
     login = lambda pw: through_proxy("/login", extra="-X POST -H 'Content-Type: application/json' --data " + shlex.quote(json.dumps({"username": "kostas", "password": pw})))

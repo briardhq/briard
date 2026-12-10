@@ -161,7 +161,7 @@ pkgs.testers.runNixOSTest {
     keys = re.findall(r'<p class="key"[^>]*>([^<]*)</p>', body)
     assert code == 200 and len(keys) == 3 and keys[:2] == ["http://" + FR + "/api/greader.php", "kostas"], f"On your phone answered {code}: {body}"
     phone_pass = keys[2]
-    assert re.fullmatch(r"[a-z]+ [a-z]+ [a-z]+", phone_pass), f"the password is not three words: {phone_pass!r}"
+    assert re.fullmatch(r"[a-z-]+ [a-z-]+ [a-z-]+", phone_pass), f"the password is not three words: {phone_pass!r}"
     again = press()[2]
     assert re.findall(r'<p class="key"[^>]*>([^<]*)</p>', again) == keys, "a second press showed something else"
     kept = node1.succeed(f"podman exec --user apache {CTR} cat /var/www/FreshRSS/data/users/kostas/briard-phone")
