@@ -36,11 +36,16 @@
 #      Docker's own;
 #   9. an uninstall of the stopped app keeps the data area with the projects and the record a
 #      reinstall reconciles to, deletes the image store with the rest, and leaves no process,
-#      no container and no published port answering.
+#      no container and no published port answering;
+#  10. a night of the backup, put back on an engine whose store is empty as a new machine's is,
+#      brings the projects back running on images fetched again by digest, a volume's files
+#      with their owners and modes, and names to the household what could not come back.
 { pkgs, guestModule, dockerFixture }:
 
 let
   h = import ./lib.nix { inherit pkgs guestModule; };
+  # The backup's store, as backup.nix serves it, for the night 10 restores.
+  store = pkgs.callPackage ./backup-store-pkg.nix { };
   node = h.mkNode {
     fixtures = [ dockerFixture ];
     replicated = false;
@@ -89,6 +94,8 @@ pkgs.testers.runNixOSTest {
     {
       imports = [ node ];
       virtualisation.memorySize = 2048;
+      environment.systemPackages = [ store pkgs.restic ];
+      users.users.ana.isNormalUser = true; # whose folder the backup goes to
       environment.etc."briard-test/web.tar".source = web;
       environment.etc."briard-test/site-one.tar".source = page "briard-test-site" "one" "one";
       environment.etc."briard-test/site-two.tar".source = page "briard-test-site" "two" "two";
@@ -403,6 +410,53 @@ pkgs.testers.runNixOSTest {
         # Up before 6 stops it: Arcane stopped before it has started fails.
         node1.wait_until_succeeds("curl -fsS http://127.0.0.1:3552/api/health", timeout=120)
 
+    with subtest("10. A night of the backup brings the projects back running, on an empty store"):
+        # The night: the site up on the registry's build of today, and a volume's file that is
+        # not root's and only its owner's, as a database's is.
+        URL = "http://127.0.0.1:7791/"
+        deploy("site")
+        served = pc.wait_until_succeeds(f"curl -fsS http://{VIP}:18081/", timeout=60).strip()
+        docker("volume create owned")
+        owned = f"{DATA}/volumes/owned/_data/db"
+        node1.succeed(f"echo kept > {owned} && chown 999:999 {owned} && chmod 0600 {owned}")
+        node1.succeed("sleep 1")  # a member's name carries its second: later than 8's
+        node1.succeed("briard-guest-agent --harness-clock=docker")
+        node1.succeed("su ana -c 'mkdir -p \"/home/ana/Briard Backup\"'")
+        node1.succeed("systemd-run --unit=backup-store backup-store '/home/ana/Briard Backup' 127.0.0.1 127.0.0.1")
+        node1.wait_for_open_port(7791)
+        rep = json.loads(node1.succeed(f"briard-guest-agent --harness-backup={URL}").strip().splitlines()[-1])
+        assert rep.get("snapshot") and not rep.get("error") and rep.get("apps") == ["docker"], f"the backup: {rep}"
+
+        # A new machine: the engine's store empty and its copy of the record gone, the data area
+        # changed since the night; then the night put in place of the data, as the host's
+        # restore swaps a member in, and the start.
+        node1.succeed("systemctl stop briard-docker-pod.service")
+        node1.succeed(f"find {STORE} -mindepth 1 -delete && rm /var/lib/briard/unversioned/docker/record.json")
+        node1.succeed(f"rm {owned}")
+        member = node1.succeed(f"briard-guest-agent --harness-backup-restore={URL} -app docker -snapshot latest").strip()
+        node1.succeed(f"btrfs subvolume snapshot {member} {DATA}.restoring")
+        node1.succeed(f"btrfs subvolume delete {DATA} && mv {DATA}.restoring {DATA}")
+        node1.succeed("systemctl start " + " ".join(units))
+        assert node1.succeed("cat /run/briard/docker/daemon.json").strip() == '{"restart": false}', "the engine's start was not held"
+        node1.wait_until_succeeds(f"cmp {DATA}/record.json /var/lib/briard/unversioned/docker/record.json", timeout=600)
+        print(started_log())
+
+        # The site serves the night's build, fetched by digest into the empty store; the file is
+        # its owner's alone, as it was; and the container made by hand, whose image no registry
+        # has, is what the household is told did not come back.
+        pc.wait_until_succeeds(f"curl -fsS http://{VIP}:18081/ | grep -qx {served}", timeout=60)
+        assert node1.succeed(f"stat -c '%u:%g %a' {owned}").strip() == "999:999 600", node1.succeed(f"stat {owned}")
+        assert node1.succeed(f"cat {owned}").strip() == "kept"
+        spooled = node1.succeed(f"ls {OUTBOX}").split()
+        assert len(spooled) == 1, f"the outbox holds {spooled}"
+        body = json.loads(node1.succeed(f"cat {OUTBOX}/{spooled[0]}"))["payload"]["body"]
+        assert "bring back: hand." in body, body
+        node1.succeed(f"rm {OUTBOX}/*.json")
+        # Arcane keeps its own registration in its database while it runs, and a sample taken
+        # then carries it: started on that database, Arcane waits until the registration is
+        # 150 seconds old, which this night, taken seconds ago, is not yet.
+        node1.wait_until_succeeds("curl -fsS http://127.0.0.1:3552/api/health", timeout=240)
+
     with subtest("6. A clean stop"):
         node1.succeed("systemctl stop briard-docker-pod.service")
         for u in units:
@@ -413,11 +467,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("9. An uninstall keeps the projects and the record, and the store goes"):
         # Stopped by 6, as the host stops an app before it asks for the uninstall; that stop wrote
-        # the record of what ran (the projects have no restart policy, so Docker's own start at
-        # the end of 8 brought back only the containers that do).
+        # the record of what ran: the site, which 10's reconcile brought back.
         at_stop = node1.succeed(f"cat {DATA}/record.json")
-        ran = [c["name"] for c in json.loads(at_stop)["containers"] if c["running"]]
-        assert "hand" in ran, f"the stop's record: {at_stop}"
+        assert [p["name"] for p in json.loads(at_stop)["projects"]] == ["site"], f"the stop's record: {at_stop}"
         node1.succeed("briard-guest-agent --harness-app-uninstall=docker")
         node1.fail("test -e /var/lib/briard/.apps/docker.json")
         for area in (DATA, "/var/lib/briard/unversioned/docker", "/var/lib/briard/files/docker"):
