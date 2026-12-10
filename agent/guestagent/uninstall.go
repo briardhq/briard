@@ -301,6 +301,21 @@ func (g *Client) AppUninstall(ctx context.Context, app string, keep bool, at tim
 // SupportsAppUninstall reports whether this guest can uninstall one app.
 func (g *Client) SupportsAppUninstall() bool { return g.Supports(verbAppUninstall) }
 
+// UninstallApp is the household's Uninstall for a guest with no host, the same accommodation
+// TakeClockMember makes: the copies kept, stamped at. In the product app.uninstall arrives from
+// the host, which stops the app's containers first; a harness stops them itself. Nothing in the
+// product invokes it.
+func UninstallApp(ctx context.Context, x Executor, app string, at time.Time) error {
+	ensureToolsOnPath()
+	run := func(name string, args ...string) error {
+		if out, err := x.Run(ctx, name, args...); err != nil {
+			return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	return uninstallApp(ctx, x, run, appUninstallRequest{App: app, Keep: true, At: at})
+}
+
 // AppReinstate puts back the files area kept beside a restored kept member (app.reinstate).
 func (g *Client) AppReinstate(ctx context.Context, app, member string) error {
 	return g.c.Call(ctx, verbAppReinstate, appReinstateRequest{App: app, Member: member}, nil)

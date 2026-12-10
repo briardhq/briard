@@ -140,6 +140,7 @@ func runInternal(args []string) {
 	backupAdopt := fs.String("harness-backup-adopt", "", "add the volume's key to the repository at this REST URL, opened once with -key -- an internal flag a harness invokes; the product drives this verb from the host")
 	adoptKey := fs.String("key", "", "with -harness-backup-adopt: the key that opens the repository")
 	driveAccount := fs.String("harness-drive-account", "", "make this the password that opens the drive -- an internal flag a harness invokes; the product drives this verb from the host")
+	appUninstall := fs.String("harness-app-uninstall", "", "uninstall this app, keeping its copies as the household's Uninstall does -- an internal flag a harness invokes, with the app already stopped; the product drives this verb from the host")
 	appStopped := fs.String("app-stopped", "", "record whether this app's data was flushed by a clean stop; the rendered container unit's ExecStopPost")
 	_ = fs.Parse(args)
 
@@ -282,6 +283,16 @@ func runInternal(args []string) {
 		if err := files.SetDriveAccount(ctx, guestagent.NewOSExecutor(), *driveAccount, time.Now()); err != nil {
 			log.Fatalf("drive-account: %v", err)
 		}
+		return
+	}
+
+	if *appUninstall != "" {
+		// For a guest with no host, like --harness-clock: the product's host stops the app and
+		// asks for the uninstall through the verb; a rig stops it itself and asks here.
+		if err := guestagent.UninstallApp(ctx, guestagent.NewOSExecutor(), *appUninstall, time.Now()); err != nil {
+			log.Fatalf("app-uninstall %s: %v", *appUninstall, err)
+		}
+		log.Printf("app-uninstall %s: uninstalled, its copies kept", *appUninstall)
 		return
 	}
 

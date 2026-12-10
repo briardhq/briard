@@ -33,7 +33,10 @@
 #      variables, the other containers that ran start, and a project that cannot come back is
 #      raised to the household, in the guest's outbox for the host to deliver; a clean stop
 #      records what ran while the engine still runs, and the start after the reconcile is
-#      Docker's own.
+#      Docker's own;
+#   9. an uninstall of the stopped app keeps the data area with the projects and the record a
+#      reinstall reconciles to, deletes the image store with the rest, and leaves no process,
+#      no container and no published port answering.
 { pkgs, guestModule, dockerFixture }:
 
 let
@@ -407,5 +410,28 @@ pkgs.testers.runNixOSTest {
                 continue
             result = node1.succeed(f"systemctl show -p Result --value {u}").strip()
             assert result == "success", f"{u} stopped with {result}"
+
+    with subtest("9. An uninstall keeps the projects and the record, and the store goes"):
+        # Stopped by 6, as the host stops an app before it asks for the uninstall; that stop wrote
+        # the record of what ran (the projects have no restart policy, so Docker's own start at
+        # the end of 8 brought back only the containers that do).
+        at_stop = node1.succeed(f"cat {DATA}/record.json")
+        ran = [c["name"] for c in json.loads(at_stop)["containers"] if c["running"]]
+        assert "hand" in ran, f"the stop's record: {at_stop}"
+        node1.succeed("briard-guest-agent --harness-app-uninstall=docker")
+        node1.fail("test -e /var/lib/briard/.apps/docker.json")
+        for area in (DATA, "/var/lib/briard/unversioned/docker", "/var/lib/briard/files/docker"):
+            node1.fail(f"test -e {area}")
+        kept = node1.succeed("ls -d /var/lib/briard/data/.snapshots/docker-uninstall-*[0-9]Z").split()
+        assert len(kept) == 1, f"kept {kept}"
+        node1.succeed(f"test -e /var/lib/briard/files/.snapshots/{kept[0].rsplit('/', 1)[1]}")
+        assert node1.succeed(f"cat {kept[0]}/record.json") == at_stop, "the kept record is not the stop's"
+        node1.succeed(f"test -s {kept[0]}/projects/site/compose.yaml")
+        node1.fail("pgrep -x dockerd || pgrep -x containerd")
+        assert node1.succeed("podman ps -aq").strip() == "", "a container of Docker's is left"
+        pc.fail(f"curl -fsS --max-time 5 http://{VIP}:18081/")
+        # What the engine leaves in the guest until its next start: harmless, and printed to keep
+        # the record of it true.
+        print(node1.succeed("ip -br link show docker0 || true; ${pkgs.nftables}/bin/nft list tables"))
   '';
 }
