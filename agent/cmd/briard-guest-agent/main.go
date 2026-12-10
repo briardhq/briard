@@ -33,12 +33,12 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
 
+	"briard.io/agent/apps"
 	"briard.io/agent/files"
 	"briard.io/agent/guestagent"
 	"briard.io/agent/guestfirmware"
@@ -127,7 +127,9 @@ func runInternal(args []string) {
 	primaryStorageStop := fs.Bool("primary-storage-stop", false, "unmount the replicated volume -- briard-primary-storage.service's ExecStop")
 	writeUnits := fs.Bool("write-units", false, "render the units this agent owns into /run/systemd/system and reload -- what `run --guest` does at start, for a harness with no host")
 	testLaunch := fs.Bool("test-launch", false, "the push protocol's cheap self-test: check what a staged copy can check without the port, then exit 0")
-	appStarting := fs.String("app-starting", "", "take this app's ring member; the rendered container unit's ExecStartPre")
+	appStarting := fs.String("app-starting", "", "take this app's ring member, then run its own start work; the rendered container unit's ExecStartPre")
+	appStarted := fs.String("app-started", "", "run this app's own work once it has started; the rendered container unit's ExecStartPost, through systemd-run")
+	appStopping := fs.String("app-stopping", "", "run this app's own work at its stop, while it still runs; the rendered container unit's ExecStop")
 	clock := fs.String("clock", "", "take this app's quiesced clock sample -- an internal flag a harness invokes; the product drives this verb from the host")
 	dbCheck := fs.Bool("dbcheck", false, "run Home Assistant's recorder check in line and print its report as JSON -- an internal flag a harness invokes; the product drives this verb from the host")
 	dbRestore := fs.String("dbrestore", "", "restore Home Assistant's recorder database from this ring member -- an internal flag a harness invokes; the product drives this verb from the host")
@@ -139,10 +141,6 @@ func runInternal(args []string) {
 	adoptKey := fs.String("key", "", "with -backup-adopt: the key that opens the repository")
 	driveAccount := fs.String("drive-account", "", "make this the password that opens the drive -- an internal flag a harness invokes; the product drives this verb from the host")
 	appStopped := fs.String("app-stopped", "", "record whether this app's data was flushed by a clean stop; the rendered container unit's ExecStopPost")
-	engineStarting := fs.String("engine-starting", "", "write this app's container engine's config; the rendered engine unit's ExecStartPre")
-	engineStarted := fs.String("engine-started", "", "start the engine's reconcile with its record in the background, where one is due; the rendered engine unit's ExecStartPost")
-	engineReconcile := fs.String("engine-reconcile", "", "reconcile this app's engine with its record, in line; what --engine-started starts")
-	engineStopping := fs.String("engine-stopping", "", "record what this app's engine runs; the rendered engine unit's ExecStop")
 	_ = fs.Parse(args)
 
 	if *testLaunch {
@@ -201,12 +199,17 @@ func runInternal(args []string) {
 		// is the wrong trade. The rendered line (agent/quadlet) also carries systemd's `-`; the
 		// belt-and-braces is deliberate, because `-` alone hides why: the exit code is 0 either
 		// way, the journal has the reason.
-		detail, err := guestagent.TakeStartMember(ctx, guestagent.NewOSExecutor(), *appStarting)
-		if err != nil {
+		//
+		// Then the app's own start work (agent/apps), whatever became of the member, and after it,
+		// so the member is of the data before that work changes anything.
+		x := guestagent.NewOSExecutor()
+		if detail, err := guestagent.TakeStartMember(ctx, x, *appStarting); err != nil {
 			log.Printf("app-starting %s: %v (starting anyway)", *appStarting, err)
-			return
+		} else {
+			log.Printf("app-starting %s: %s", *appStarting, detail)
 		}
-		log.Printf("app-starting %s: %s", *appStarting, detail)
+		did, err := guestagent.RunAppHook(ctx, x, *appStarting, apps.RunStarting)
+		logHook("app-starting", *appStarting, did, err)
 		return
 	}
 
@@ -294,60 +297,17 @@ func runInternal(args []string) {
 		return
 	}
 
-	// A container engine's hooks (guestagent/engine.go). None fails its unit, like the two above.
-	if *engineStarting != "" {
-		held, err := guestagent.EngineStarting(ctx, guestagent.NewOSExecutor(), *engineStarting)
-		if err != nil {
-			log.Printf("engine-starting %s: %v", *engineStarting, err)
-			return
-		}
-		if held {
-			log.Printf("engine-starting %s: a reconcile is due; the engine starts none of its containers itself", *engineStarting)
-		}
+	// The app's own work once it has started and at its stop (agent/apps). Neither fails its unit,
+	// like the two above. The first runs in a unit of its own (agent/quadlet), so it may take as
+	// long as its work does: the app is up already, and stopping it stops this.
+	if *appStarted != "" {
+		did, err := guestagent.RunAppHook(ctx, guestagent.NewOSExecutor(), *appStarted, apps.RunStarted)
+		logHook("app-started", *appStarted, did, err)
 		return
 	}
-	if *engineStarted != "" {
-		// The reconcile pulls for minutes, and the unit is not started until this returns: so it
-		// runs as a process of its own, left in the unit's cgroup, which ends it if the engine
-		// stops first. Its log is the unit's.
-		due, err := guestagent.EngineReconcileDue(*engineStarted, guestagent.NewOSExecutor())
-		if err != nil || !due {
-			if err != nil {
-				log.Printf("engine-started %s: %v", *engineStarted, err)
-			}
-			return
-		}
-		self, err := os.Executable()
-		if err == nil {
-			cmd := exec.Command(self, "--engine-reconcile="+*engineStarted)
-			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-			cmd.SysProcAttr = detached()
-			if err = cmd.Start(); err == nil {
-				err = cmd.Process.Release()
-			}
-		}
-		if err != nil {
-			log.Printf("engine-started %s: could not start the reconcile: %v", *engineStarted, err)
-			return
-		}
-		log.Printf("engine-started %s: the reconcile runs", *engineStarted)
-		return
-	}
-	if *engineReconcile != "" {
-		rep, err := guestagent.EngineReconcile(ctx, guestagent.NewOSExecutor(), *engineReconcile)
-		if err != nil {
-			log.Fatalf("engine-reconcile %s: %v", *engineReconcile, err)
-		}
-		log.Printf("engine-reconcile %s: done; down: %q", *engineReconcile, rep.Down)
-		return
-	}
-	if *engineStopping != "" {
-		did, err := guestagent.EngineStopping(ctx, guestagent.NewOSExecutor(), *engineStopping)
-		if err != nil {
-			log.Printf("engine-stopping %s: %v (the record is the last one)", *engineStopping, err)
-			return
-		}
-		log.Printf("engine-stopping %s: %s", *engineStopping, did)
+	if *appStopping != "" {
+		did, err := guestagent.RunAppHook(ctx, guestagent.NewOSExecutor(), *appStopping, apps.RunStopping)
+		logHook("app-stopping", *appStopping, did, err)
 		return
 	}
 
@@ -473,3 +433,13 @@ const hostAbsentPause = 5 * time.Second
 const guestStopGrace = 5 * time.Second
 
 const _ = uint(guestStopGrace - guestfirmware.PowerOffGrace)
+
+// logHook says what an app's own hook did, or why it failed; neither fails the unit.
+func logHook(hook, app, did string, err error) {
+	switch {
+	case err != nil:
+		log.Printf("%s %s: %v", hook, app, err)
+	case did != "":
+		log.Printf("%s %s: %s", hook, app, did)
+	}
+}

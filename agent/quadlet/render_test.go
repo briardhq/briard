@@ -753,9 +753,14 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 		fmt.Sprintf("StopTimeout=%d\n", docker.StopSeconds),
 		"Volume=" + docker.Dir + ":" + docker.SocketMount + "\n",
 		"Volume=/etc/zoneinfo/UTC:/etc/localtime:ro\n",
-		"ExecStartPre=-" + agentBin() + " --engine-starting=docker\n",
-		"ExecStartPost=-" + agentBin() + " --engine-started=docker\n",
-		"ExecStop=-" + agentBin() + " --engine-stopping=docker\n",
+		// The app's own hooks, on the container that holds its data, which must be the engine:
+		// they read and hold the engine.
+		"ExecStartPre=-" + agentBin() + " --app-starting=docker\n",
+		"ExecStartPost=-" + systemdRun + " --no-block --collect --quiet --unit=briard-docker-engine-started" +
+			" --property=BindsTo=briard-docker-engine.service --property=After=briard-docker-engine.service " +
+			agentBin() + " --app-started=docker\n",
+		"ExecStop=-" + agentBin() + " --app-stopping=docker\n",
+		"ExecStopPost=-" + agentBin() + " --app-stopped=docker\n",
 	} {
 		if !strings.Contains(engine, want) {
 			t.Errorf("the engine lacks %q:\n%s", want, engine)
@@ -765,7 +770,7 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 		t.Errorf("the engine listens somewhere other than its two sockets:\n%s", engine)
 	}
 	arcane := r.Files["briard-docker-arcane.container"]
-	for _, refused := range []string{"ReadOnly=", "AddCapability=", "Unmask=", "Exec=", "StopTimeout=", "--engine-"} {
+	for _, refused := range []string{"ReadOnly=", "AddCapability=", "Unmask=", "Exec=", "StopTimeout=", "--app-"} {
 		if strings.Contains(arcane, refused) {
 			t.Errorf("Arcane is given %q:\n%s", refused, arcane)
 		}
@@ -777,6 +782,10 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 		if strings.Contains(f, "Unmask=") || strings.Contains(f, "ReadOnly=") || strings.Contains(f, "AddCapability=ALL") {
 			t.Errorf("%s, of another app, is given an engine's privilege:\n%s", name, f)
 		}
+		// An app with no work of its own once started or at its stop gets no hook for it.
+		if strings.Contains(f, "ExecStartPost=") || strings.Contains(f, "ExecStop=") {
+			t.Errorf("%s, of an app with no such work, is given a hook for it:\n%s", name, f)
+		}
 	}
 	// The package names the data area this one derives: it cannot import it.
 	if docker.DataRoot != DataRoot(docker.Name) {
@@ -787,8 +796,5 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 	}
 	if docker.EngineName != ContainerName(docker.Name, docker.EngineContainer) || r.Files[docker.EngineName+".container"] == "" {
 		t.Errorf("agent/docker reaches the engine as %s, which is not its container", docker.EngineName)
-	}
-	if !slices.Contains(r.Units, docker.EngineUnit) {
-		t.Errorf("agent/docker asks after %s, which is not the engine's unit: %q", docker.EngineUnit, r.Units)
 	}
 }

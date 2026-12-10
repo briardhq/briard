@@ -301,8 +301,24 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 		// it a failed snapshot takes the household's app down, and a ring missing a member is
 		// nothing while an app that will not start is an outage. The binary also exits 0
 		// regardless; `-` alone hides the reason, and the agent's own journal line is what says it.
+		//
+		// The app's own work rides the same container's hooks (agent/apps), rendered only for an
+		// app that has it: at its start, after the member (the hook above); once it has started;
+		// and at its stop while it still runs, which is why ExecStop and not ExecStopPost
+		// (podman's generator puts this one before its own, which removes the container). Work
+		// once it has started never holds the start: it runs in a unit of its own, bound to this
+		// one, so it may take as long as it takes, and a stop of the app stops it. --no-block,
+		// because that unit is ordered after this one, which is still starting while its
+		// ExecStartPost runs: waiting for it would wait forever.
 		if i == holder {
 			lines = append(lines, "ExecStartPre=-"+agentBin()+" --app-starting="+m.Name)
+			if apps.HasStarted(m.Name) {
+				lines = append(lines, "ExecStartPost=-"+systemdRun+" --no-block --collect --quiet --unit="+unit+"-started"+
+					" --property=BindsTo="+unit+".service --property=After="+unit+".service "+agentBin()+" --app-started="+m.Name)
+			}
+			if apps.HasStopping(m.Name) {
+				lines = append(lines, "ExecStop=-"+agentBin()+" --app-stopping="+m.Name)
+			}
 			// The other half: a clean stop leaves a marker saying this app's data was flushed,
 			// which the next start reads to say what its member's bytes are; a node that dies
 			// writes nothing, so the member taken when a survivor promotes says crash-consistent,
@@ -311,18 +327,6 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 			// The `-` for the start hook's reason: a household must never lose an app because a
 			// marker could not be written.
 			lines = append(lines, "ExecStopPost=-"+agentBin()+" --app-stopped="+m.Name)
-		}
-		// A container engine's store is unversioned, and what it ran is recorded in the data
-		// (agent/docker): before its start the guest writes its config, which holds its start of
-		// its containers after an undo or a restore; after it, the reconcile runs in the
-		// background where one is due; and a clean stop records what it ran, while it still runs,
-		// which is why ExecStop and not ExecStopPost (podman's generator puts this one before its
-		// own, which removes the container). The `-` for the reason above.
-		if apps.Engine(m, c) {
-			lines = append(lines,
-				"ExecStartPre=-"+agentBin()+" --engine-starting="+m.Name,
-				"ExecStartPost=-"+agentBin()+" --engine-started="+m.Name,
-				"ExecStop=-"+agentBin()+" --engine-stopping="+m.Name)
 		}
 		out.Files[unit+".container"] = join(lines...)
 		out.Units = append(out.Units, unit+".service")
@@ -714,6 +718,9 @@ func Images(m manifest.Manifest) (Rendered, error) {
 // every node. Render stays a pure function of the manifest in the sense converge-at-promotion
 // needs: the same manifest renders the same units on a node.
 func agentBin() string { return guestfirmware.BinDir() + "/briard-guest-agent" }
+
+// systemdRun starts the work an app does once it has started, in a unit of its own.
+const systemdRun = "/run/current-system/sw/bin/systemd-run"
 
 // SnapshotEntry is one ring member as a reader sees it: where it is, and what its sidecar says.
 //

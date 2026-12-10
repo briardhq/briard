@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"briard.io/shared/notify"
 )
@@ -387,7 +388,9 @@ func TestWhatDidNotComeBackIsRaisedOnce(t *testing.T) {
 	}
 }
 
-// An engine that never answers brings nothing back: everything that ran is down.
+// An engine that never answers within the budget brings nothing back: everything that ran is
+// down. A reconcile stopped before its end (the engine stopping) is not that: it raises nothing
+// and writes no copy, and the next start reconciles again.
 func TestAnEngineThatDoesNotAnswerLeavesEverythingDown(t *testing.T) {
 	e := sampled()
 	if _, err := WriteRecord(context.Background(), e); err != nil {
@@ -395,9 +398,20 @@ func TestAnEngineThatDoesNotAnswerLeavesEverythingDown(t *testing.T) {
 	}
 	e.files[CopyPath] = "today's\n"
 	e.down = true
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
 	r := &raises{e: e}
+	if _, err := Reconcile(stopped, e, r.raise); err == nil {
+		t.Fatal("a reconcile stopped before its end ended well")
+	}
+	if due, _ := Due(e); !due || len(r.down) != 0 {
+		t.Fatalf("a stopped reconcile: due %t, raised %q; want due and nothing raised", due, r.down)
+	}
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancel()
+	r = &raises{e: e}
 	rep, err := Reconcile(ctx, e, r.raise)
 	if err != nil {
 		t.Fatal(err)

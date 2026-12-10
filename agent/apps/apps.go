@@ -34,6 +34,7 @@ import (
 	"briard.io/agent/docker"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/hass"
 	"briard.io/agent/mealie"
 	"briard.io/agent/mosquitto"
@@ -180,6 +181,10 @@ type entry struct {
 	detect         func(ctx context.Context, x Executor, m manifest.Manifest, prev, next string, running bool) (changed string, resets []string, err error)
 	sampled        func(ctx context.Context, x Executor, m manifest.Manifest, ring []RingMember, member RingMember) error
 	corrupt        func(ctx context.Context, x Executor, m manifest.Manifest, root string) []string
+	// The app's own work at the edges of its data container's run (RunStarting, RunStarted,
+	// RunStopping), each the systemd hook of that name on the container's unit, which renders the
+	// last two only for an entry that has them. Each answers what to log, "" for nothing done.
+	starting, started, stopping func(ctx context.Context, x Executor) (string, error)
 }
 
 // known is the registry: one entry per app the product knows something about, keyed on its
@@ -260,6 +265,11 @@ var known = map[string]entry{
 		engine:      docker.EngineContainer,
 		command:     docker.EngineCommand(),
 		stopSeconds: docker.StopSeconds,
+		// The record at a clean stop, its own start held after an undo or a restore, and the
+		// reconcile once it runs.
+		starting: dockerStarting,
+		started:  dockerStarted,
+		stopping: dockerStopping,
 	},
 	freshrss.Name: {
 		volumes: freshrss.Volumes,
@@ -349,6 +359,77 @@ func mosquittoQuiesce(ctx context.Context, x Executor, _ int, container string) 
 		return nil, err
 	}
 	return nil, fmt.Errorf("apps: %s flushed its persistence database; it has no way to hold still", mosquitto.Name)
+}
+
+// RunStarting, RunStarted and RunStopping run the app's own work at its data container's start, once it
+// has started, and at its stop while it still runs; nothing for an app with none.
+func RunStarting(ctx context.Context, x Executor, app string) (string, error) {
+	return hook(ctx, x, known[app].starting)
+}
+
+func RunStarted(ctx context.Context, x Executor, app string) (string, error) {
+	return hook(ctx, x, known[app].started)
+}
+
+func RunStopping(ctx context.Context, x Executor, app string) (string, error) {
+	return hook(ctx, x, known[app].stopping)
+}
+
+func hook(ctx context.Context, x Executor, f func(context.Context, Executor) (string, error)) (string, error) {
+	if f == nil {
+		return "", nil
+	}
+	return f(ctx, x)
+}
+
+// HasStarted and HasStopping say whether an app has work of its own once its data container has
+// started and at its stop: the renderer gives its unit those hooks only then.
+func HasStarted(app string) bool { return known[app].started != nil }
+
+func HasStopping(app string) bool { return known[app].stopping != nil }
+
+// dockerStopBudget bounds the engine's record at a stop: a read of its images and containers,
+// which the stop waits on.
+const dockerStopBudget = 30 * time.Second
+
+// dockerStarting writes the engine's config before it starts, which holds its own start of its
+// containers while a reconcile is due.
+func dockerStarting(ctx context.Context, x Executor) (string, error) {
+	held, err := docker.Starting(ctx, x)
+	if err != nil || !held {
+		return "", err
+	}
+	return "a reconcile is due; the engine starts none of its containers itself", nil
+}
+
+// dockerStarted reconciles the engine with its record where one is due, within its budget,
+// raising what did not come back through the guest's outbox for the host to deliver. The guest's
+// name is the machine's: the host sets it at every bring-up.
+func dockerStarted(ctx context.Context, x Executor) (string, error) {
+	due, err := docker.Due(x)
+	if err != nil || !due {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, docker.ReconcileBudget)
+	defer cancel()
+	rep, err := docker.Reconcile(ctx, x, func(down []string) error {
+		node, err := os.Hostname()
+		if err != nil {
+			return err
+		}
+		return outbox.Raise(docker.Alert(node, down))
+	})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("reconciled with the record; down: %q", rep.Down), nil
+}
+
+// dockerStopping records what the engine runs, before it stops.
+func dockerStopping(ctx context.Context, x Executor) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, dockerStopBudget)
+	defer cancel()
+	return docker.WriteRecord(ctx, x)
 }
 
 // dockerQuiesce writes the engine's record into the data the member takes, which is all it can

@@ -37,12 +37,11 @@ const (
 	CopyPath        = UnversionedRoot + "/record.json"
 )
 
-// The engine's container, its unit, and the projects directory both containers mount, where
+// The engine's container, and the projects directory both containers mount, where
 // Arcane keeps every project and its global variables. Named here because this package cannot
 // import the renderer that derives the names (checked there).
 const (
 	EngineName    = "briard-" + Name + "-" + EngineContainer
-	EngineUnit    = EngineName + ".service"
 	ProjectsMount = ArcaneData + "/projects"
 	globalEnv     = ProjectsMount + "/.env.global"
 )
@@ -445,8 +444,13 @@ func Reconcile(ctx context.Context, x Executor, raise func(down []string) error)
 
 // finish raises what did not come back and then writes the copy, past the budget: what it
 // raises is what the household is told. The raise first: a cut between the two reconciles
-// again, and raises again, where the other order could lose the one alert.
+// again, and raises again, where the other order could lose the one alert. A reconcile stopped
+// (the engine stopping, which ends it) is neither: what it did not reach is not down but not yet
+// tried, so it writes nothing and the next start reconciles again.
 func finish(ctx context.Context, x Executor, rep Report, rec []byte, raise func(down []string) error) (Report, error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return rep, fmt.Errorf("docker: the reconcile was stopped; the next start reconciles again: %w", ctx.Err())
+	}
 	ctx = context.WithoutCancel(ctx)
 	if len(rep.Down) > 0 {
 		if err := raise(rep.Down); err != nil {

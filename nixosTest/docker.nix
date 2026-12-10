@@ -299,7 +299,8 @@ pkgs.testers.runNixOSTest {
         REG = "127.0.0.1:5000"
         OUTBOX = "/var/lib/briard-outbox"
         PROJECTS = f"{DATA}/projects"
-        engine_log = lambda: node1.succeed("journalctl -o cat -u briard-docker-engine.service")
+        engine_log = lambda: node1.succeed("journalctl -o cat -u briard-docker-engine.service -u briard-docker-engine-started.service")
+        started_log = lambda: node1.succeed("journalctl -o cat -u briard-docker-engine-started.service")
         names = lambda: docker("ps --format '{{.Names}}'").split()
         image_id = lambda ref: docker("image inspect --format '{{.Id}}' " + ref).strip()
         node1.wait_for_unit("docker-registry.service")
@@ -377,7 +378,7 @@ pkgs.testers.runNixOSTest {
         assert node1.succeed("cat /run/briard/docker/daemon.json").strip() == "{}", "an ordinary start was held"
         node1.wait_until_succeeds("podman exec briard-docker-engine docker ps --format '{{.Names}}' | grep -qx hand", timeout=120)
         assert node1.succeed(f"ls {OUTBOX}").split() == [], "an ordinary start raised something"
-        assert engine_log().count("the reconcile runs") == 1, "a reconcile ran at an ordinary start"
+        assert started_log().count("reconciled with the record") == 1, "a reconcile ran at an ordinary start"
         # Up before 6 stops it: Arcane stopped before it has started fails.
         node1.wait_until_succeeds("curl -fsS http://127.0.0.1:3552/api/health", timeout=120)
 
