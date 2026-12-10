@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"briard.io/agent/docker"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/hass"
@@ -532,6 +533,18 @@ func TestNavidromeIsGatedByAddressAndItsLibraryIsTheHouseholds(t *testing.T) {
 		if GateByAddress(o) || Open(o) != nil || HouseholdWrites(o, navidrome.Music) {
 			t.Errorf("%s was given Navidrome's gate, open paths or library", o.Name)
 		}
+	}
+}
+
+// Docker's /files is the household's to write: what its containers serve or read is put there
+// through Files or the drive.
+func TestDockersFilesAreTheHouseholds(t *testing.T) {
+	m := svc(docker.Name, 3552)
+	if !HouseholdWrites(m, docker.Files) || HouseholdWrites(m, docker.ArcaneDir) {
+		t.Error("Docker's household-written folder is not its files alone")
+	}
+	if HouseholdWrites(svc(files.Name, 80), docker.Files) {
+		t.Error("Files was given Docker's household-written folder")
 	}
 }
 

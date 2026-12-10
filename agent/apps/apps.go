@@ -267,6 +267,8 @@ var known = map[string]entry{
 		command:     docker.EngineCommand(),
 		stopSeconds: docker.StopSeconds,
 		health:      dockerHealth,
+		// What its containers serve or read, the household puts in /files.
+		householdWrites: []string{docker.Files},
 		// Its own start held after an undo or a restore, and once it runs the reconcile, then the
 		// follower.
 		starting: dockerStarting,

@@ -146,6 +146,10 @@ const (
 	KeyFile       = ".encryption-key"
 )
 
+// Files is the files-tier folder the engine sees as /files: the household's, filled through
+// Files or the drive and read by its containers.
+const Files = "files"
+
 // Executor is the guest-side command runner. ReadFile's error for a missing file is one
 // os.IsNotExist recognises.
 type Executor interface {
