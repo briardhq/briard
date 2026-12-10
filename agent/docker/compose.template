@@ -1,5 +1,5 @@
 # A new project. Replace it with what you want to run; this one serves the
-# "website" folder of your Briard drive at briard-website.local and on port 8080.
+# "website" folder of your Briard drive at briard-website.local.
 services:
   web:
     image: caddy:2-alpine
@@ -7,8 +7,8 @@ services:
     labels:
       briard.name: website    # its name: briard-website.local
       briard.port: "80"       # the port it answers on in the container
-    ports:
-      - "8080:80"             # <port on this machine>:<port in the container>
+    # ports:                  # to reach it at this machine's address too
+    #   - "8080:80"           # <port on this machine>:<port in the container>
     volumes:
       - /files/website:/srv   # your files: on the drive, left alone by an undo
       - caddy-data:/data      # the container's own data: rolled back by an undo
