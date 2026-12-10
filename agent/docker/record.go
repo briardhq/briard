@@ -27,9 +27,9 @@ import (
 //
 // Its copy, beside the store, is written with it every time, so the two differ only when an
 // undo or a restore put another data tier under the store; the store has none after a
-// restore onto a new machine. Written whenever the engine is sampled (Capture, at a clock
-// sample and at a clean stop), never while they differ: the record is then the state the
-// reconcile has yet to reach. The record first and its copy second, so a cut between the two
+// restore onto a new machine. Written whenever what the engine runs changes (Follow, after
+// each burst of its events, and at its stop), never while they differ: the record is then the
+// state the reconcile has yet to reach. The record first and its copy second, so a cut between the two
 // leaves a reconcile to the state the store already has, which changes nothing.
 const (
 	RecordPath      = DataRoot + "/record.json"
@@ -249,7 +249,7 @@ func Due(x Executor) (bool, error) {
 }
 
 // WriteRecord samples the engine into the record and its copy, unless a reconcile is due, and
-// says which.
+// says which; "" is a record that has not changed, which is left as it is.
 func WriteRecord(ctx context.Context, x Executor) (string, error) {
 	if due, err := Due(x); err != nil {
 		return "", err
@@ -263,6 +263,10 @@ func WriteRecord(ctx context.Context, x Executor) (string, error) {
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return "", err
+	}
+	// Not due, so the copy is the record: one read says whether anything changed.
+	if was, err := x.ReadFile(RecordPath); err == nil && bytes.Equal(was, append(raw, '\n')) {
+		return "", nil
 	}
 	if err := writeDurable(ctx, x, RecordPath, append(raw, '\n')); err != nil {
 		return "", err

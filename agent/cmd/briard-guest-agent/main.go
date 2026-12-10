@@ -129,7 +129,6 @@ func runInternal(args []string) {
 	testLaunch := fs.Bool("test-launch", false, "the push protocol's cheap self-test: check what a staged copy can check without the port, then exit 0")
 	appStarting := fs.String("app-starting", "", "take this app's ring member, then run its own start work; the rendered container unit's ExecStartPre")
 	appStarted := fs.String("app-started", "", "run this app's own work once it has started; the rendered container unit's ExecStartPost, through systemd-run")
-	appStopping := fs.String("app-stopping", "", "run this app's own work at its stop, while it still runs; the rendered container unit's ExecStop")
 	clock := fs.String("harness-clock", "", "take this app's quiesced clock sample -- an internal flag a harness invokes; the product drives this verb from the host")
 	dbCheck := fs.Bool("harness-dbcheck", false, "run Home Assistant's recorder check in line and print its report as JSON -- an internal flag a harness invokes; the product drives this verb from the host")
 	dbRestore := fs.String("harness-dbrestore", "", "restore Home Assistant's recorder database from this ring member -- an internal flag a harness invokes; the product drives this verb from the host")
@@ -309,17 +308,15 @@ func runInternal(args []string) {
 		return
 	}
 
-	// The app's own work once it has started and at its stop (agent/apps). Neither fails its unit,
-	// like the two above. The first runs in a unit of its own (agent/quadlet), so it may take as
-	// long as its work does: the app is up already, and stopping it stops this.
+	// The app's own work once it has started (agent/apps), in a unit of its own (agent/quadlet),
+	// so it may run as long as its work does: the app is up already, and stopping it stops this.
+	// That unit and not the app's is what its failure fails, and it restarts.
 	if *appStarted != "" {
 		did, err := guestagent.RunAppHook(ctx, guestagent.NewOSExecutor(), *appStarted, apps.RunStarted)
 		logHook("app-started", *appStarted, did, err)
-		return
-	}
-	if *appStopping != "" {
-		did, err := guestagent.RunAppHook(ctx, guestagent.NewOSExecutor(), *appStopping, apps.RunStopping)
-		logHook("app-stopping", *appStopping, did, err)
+		if err != nil {
+			os.Exit(1)
+		}
 		return
 	}
 

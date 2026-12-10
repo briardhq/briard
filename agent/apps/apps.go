@@ -24,6 +24,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -181,10 +182,10 @@ type entry struct {
 	detect         func(ctx context.Context, x Executor, m manifest.Manifest, prev, next string, running bool) (changed string, resets []string, err error)
 	sampled        func(ctx context.Context, x Executor, m manifest.Manifest, ring []RingMember, member RingMember) error
 	corrupt        func(ctx context.Context, x Executor, m manifest.Manifest, root string) []string
-	// The app's own work at the edges of its data container's run (RunStarting, RunStarted,
-	// RunStopping), each the systemd hook of that name on the container's unit, which renders the
-	// last two only for an entry that has them. Each answers what to log, "" for nothing done.
-	starting, started, stopping func(ctx context.Context, x Executor) (string, error)
+	// The app's own work at its data container's start and once it has started (RunStarting,
+	// RunStarted), each the systemd hook of that name on the container's unit, which renders the
+	// second only for an entry that has it. Each answers what to log, "" for nothing done.
+	starting, started func(ctx context.Context, x Executor) (string, error)
 }
 
 // known is the registry: one entry per app the product knows something about, keyed on its
@@ -260,16 +261,16 @@ var known = map[string]entry{
 		prepare: func(ctx context.Context, x Executor, m manifest.Manifest, _ string) error {
 			return docker.Prepare(ctx, x, m)
 		},
-		// The engine cannot hold still; its sample writes the record of what it runs (agent/docker).
-		quiesce:     dockerQuiesce,
+		// No quiesce: the engine cannot hold still, and its record is already in the data, kept
+		// current by the engine's follower (agent/docker).
 		engine:      docker.EngineContainer,
 		command:     docker.EngineCommand(),
 		stopSeconds: docker.StopSeconds,
-		// The record at a clean stop, its own start held after an undo or a restore, and the
-		// reconcile once it runs.
+		health:      dockerHealth,
+		// Its own start held after an undo or a restore, and once it runs the reconcile, then the
+		// follower.
 		starting: dockerStarting,
 		started:  dockerStarted,
-		stopping: dockerStopping,
 	},
 	freshrss.Name: {
 		volumes: freshrss.Volumes,
@@ -361,18 +362,14 @@ func mosquittoQuiesce(ctx context.Context, x Executor, _ int, container string) 
 	return nil, fmt.Errorf("apps: %s flushed its persistence database; it has no way to hold still", mosquitto.Name)
 }
 
-// RunStarting, RunStarted and RunStopping run the app's own work at its data container's start, once it
-// has started, and at its stop while it still runs; nothing for an app with none.
+// RunStarting and RunStarted run the app's own work at its data container's start, and once it
+// has started; nothing for an app with none.
 func RunStarting(ctx context.Context, x Executor, app string) (string, error) {
 	return hook(ctx, x, known[app].starting)
 }
 
 func RunStarted(ctx context.Context, x Executor, app string) (string, error) {
 	return hook(ctx, x, known[app].started)
-}
-
-func RunStopping(ctx context.Context, x Executor, app string) (string, error) {
-	return hook(ctx, x, known[app].stopping)
 }
 
 func hook(ctx context.Context, x Executor, f func(context.Context, Executor) (string, error)) (string, error) {
@@ -382,15 +379,9 @@ func hook(ctx context.Context, x Executor, f func(context.Context, Executor) (st
 	return f(ctx, x)
 }
 
-// HasStarted and HasStopping say whether an app has work of its own once its data container has
-// started and at its stop: the renderer gives its unit those hooks only then.
+// HasStarted says whether an app has work of its own once its data container has started: the
+// renderer gives its unit that hook only then.
 func HasStarted(app string) bool { return known[app].started != nil }
-
-func HasStopping(app string) bool { return known[app].stopping != nil }
-
-// dockerStopBudget bounds the engine's record at a stop: a read of its images and containers,
-// which the stop waits on.
-const dockerStopBudget = 30 * time.Second
 
 // dockerStarting writes the engine's config before it starts, which holds its own start of its
 // containers while a reconcile is due.
@@ -403,9 +394,24 @@ func dockerStarting(ctx context.Context, x Executor) (string, error) {
 }
 
 // dockerStarted reconciles the engine with its record where one is due, within its budget,
-// raising what did not come back through the guest's outbox for the host to deliver. The guest's
-// name is the machine's: the host sets it at every bring-up.
+// raising what did not come back through the guest's outbox for the host to deliver, and then
+// follows the engine for as long as it runs (docker.Follow). The guest's name is the machine's:
+// the host sets it at every bring-up. A reconcile that fails is logged and the engine followed
+// all the same: the record then stays as the reconcile left it, and the containers' names are
+// still worth having. Only the following failing fails the unit, which restarts it.
 func dockerStarted(ctx context.Context, x Executor) (string, error) {
+	if did, err := dockerReconcile(ctx, x); err != nil {
+		log.Printf("docker: reconcile: %v", err)
+	} else if did != "" {
+		log.Printf("docker: %s", did)
+	}
+	if ctx.Err() != nil {
+		return "", nil // stopped while it reconciled
+	}
+	return "", docker.Follow(ctx, x)
+}
+
+func dockerReconcile(ctx context.Context, x Executor) (string, error) {
 	due, err := docker.Due(x)
 	if err != nil || !due {
 		return "", err
@@ -425,21 +431,17 @@ func dockerStarted(ctx context.Context, x Executor) (string, error) {
 	return fmt.Sprintf("reconciled with the record; down: %q", rep.Down), nil
 }
 
-// dockerStopping records what the engine runs, before it stops.
-func dockerStopping(ctx context.Context, x Executor) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, dockerStopBudget)
-	defer cancel()
-	return docker.WriteRecord(ctx, x)
-}
-
-// dockerQuiesce writes the engine's record into the data the member takes, which is all it can
-// do: the household's containers write on.
-func dockerQuiesce(ctx context.Context, x Executor, _ int, _ string) (func(context.Context) (bool, error), error) {
-	did, err := docker.WriteRecord(ctx, x)
-	if err != nil {
-		return nil, err
+// dockerHealth is Arcane answering, and the engine followed: a follower that stays down leaves
+// the containers' names and the record behind what the engine runs, which the household hears
+// of as the app's failure.
+func dockerHealth(ctx context.Context, x Executor, port int) Health {
+	if _, err := x.Run(ctx, "systemctl", "is-active", "--quiet", docker.FollowerUnit); err != nil {
+		return Unhealthy
 	}
-	return nil, fmt.Errorf("apps: %s %s; it has no way to hold still", docker.Name, did)
+	if docker.Answers(ctx, port) {
+		return Healthy
+	}
+	return Unhealthy
 }
 
 // Health is app health: whether the app works. It is one notion, asked by the status report, the

@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -347,5 +349,50 @@ func TestBareNamesRideBesideTheFlockScopedOnes(t *testing.T) {
 		Address: "127.0.0.1", Routes: []Route{{Listen: ListenName, To: "http://:8123"}}}}}
 	if s, ok := tbl.Lookup("BRIARD-HOME-ASSISTANT.local:80"); !ok || s.Name != "home-assistant" {
 		t.Errorf("the bare alias is not routed: %v %v", s, ok)
+	}
+}
+
+// A table written beside converge's is added after it, and an app keeps its name and every host it
+// answers to: a container labelled with an app's name, or answering at one of its hosts, gets
+// nothing, while the rest of that table still comes in.
+func TestAddKeepsWhatIsThereFirst(t *testing.T) {
+	apps := Table{Apps: []App{svc("docker", "briard-brave-elf-docker.local", "3552")}}
+	other := Table{Apps: []App{
+		svc("docker", "briard-brave-elf-other.local", "80"),
+		svc("thief", "BRIARD-brave-elf-docker.local.", "80"),
+		svc("site", "briard-brave-elf-site.local", "80"),
+		svc("site", "briard-brave-elf-site2.local", "80"),
+	}}
+	got, left := apps.Add(other)
+	var names []string
+	for _, s := range got.Apps {
+		names = append(names, s.Name)
+	}
+	if strings.Join(names, " ") != "docker site" {
+		t.Errorf("added = %v, want the app, then the one new name", names)
+	}
+	if got.Apps[0].Hosts[0] != "briard-brave-elf-docker.local" {
+		t.Errorf("the app lost its host: %v", got.Apps[0].Hosts)
+	}
+	if len(left) != 3 {
+		t.Errorf("left out %q, want the app's name, its host and the second site", left)
+	}
+	if len(apps.Apps) != 1 {
+		t.Errorf("Add changed the table it was called on: %v", apps.Apps)
+	}
+}
+
+// The tables beside converge's are found by their names, and only theirs.
+func TestOthers(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"routes.json", "routes.docker.json", "routes.a.json", "routesx.json", "routes.docker.json.tmp"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := Others(filepath.Join(dir, "routes.json"))
+	want := []string{filepath.Join(dir, "routes.a.json"), filepath.Join(dir, "routes.docker.json")}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("Others = %v, want %v", got, want)
 	}
 }

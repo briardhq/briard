@@ -263,6 +263,65 @@ func TestInstalledButUnnamed(t *testing.T) {
 	}
 }
 
+// A table beside converge's is routed with it from the next request, written, rewritten or
+// removed, and never takes an app's name; one that does not parse costs only its own names.
+func TestOtherTablesAreAddedAndFollowed(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "app") }))
+	defer app.Close()
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "container") }))
+	defer box.Close()
+
+	dir := t.TempDir()
+	path := dir + "/routes.json"
+	other := routes.OtherPath(path, "docker")
+	put := func(p string, tb routes.Table) {
+		t.Helper()
+		raw, err := tb.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(path, routes.Table{Apps: []routes.App{fronted("docker", "briard-brave-elf-docker.local", app.URL)}})
+	rr := &routeReloader{path: path}
+	srv := httptest.NewServer(bareRouter(rr.current))
+	defer srv.Close()
+
+	put(other, routes.Table{Apps: []routes.App{
+		fronted("site", "briard-brave-elf-site.local", box.URL),
+		fronted("thief", "briard-brave-elf-docker.local", box.URL),
+	}})
+	if code, body := getHost(t, srv.URL, "/", "briard-brave-elf-site.local"); code != http.StatusOK || body != "container" {
+		t.Errorf("the container's name = %d %q, want it routed", code, body)
+	}
+	if _, body := getHost(t, srv.URL, "/", "briard-brave-elf-docker.local"); body != "app" {
+		t.Errorf("the app's name = %q, want the app's: a container may not take it", body)
+	}
+
+	if err := os.WriteFile(other, []byte(`{"apps": [{"nam`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := getHost(t, srv.URL, "/", "briard-brave-elf-site.local"); code != http.StatusServiceUnavailable {
+		t.Errorf("on a half-written table beside = %d, want its names gone", code)
+	}
+	if _, body := getHost(t, srv.URL, "/", "briard-brave-elf-docker.local"); body != "app" {
+		t.Errorf("on a half-written table beside, the app = %q, want it still routed", body)
+	}
+
+	put(other, routes.Table{Apps: []routes.App{fronted("site", "briard-brave-elf-site.local", box.URL)}})
+	if _, body := getHost(t, srv.URL, "/", "briard-brave-elf-site.local"); body != "container" {
+		t.Errorf("rewritten = %q, want the container again", body)
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := getHost(t, srv.URL, "/", "briard-brave-elf-site.local"); code != http.StatusServiceUnavailable {
+		t.Errorf("removed = %d, want the name gone", code)
+	}
+}
+
 // The table is rewritten under a running reverse proxy (that is what an install is), so it must
 // be picked up without a restart, and a write caught half-done must cost nothing. Same discipline
 // as the cert, for a bigger stake: a bad parse that emptied the table would take every app in the

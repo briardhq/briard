@@ -31,15 +31,19 @@
 #      again by digest from a registry, the store having lost it), the containers made since are
 #      removed, the projects that were up come up on the files put back with Arcane's global
 #      variables, the other containers that ran start, and a project that cannot come back is
-#      raised to the household, in the guest's outbox for the host to deliver; a clean stop
-#      records what ran while the engine still runs, and the start after the reconcile is
+#      raised to the household, in the guest's outbox for the host to deliver; the record
+#      follows what the engine runs up to its stop, and the start after the reconcile is
 #      Docker's own;
 #   9. an uninstall of the stopped app keeps the data area with the projects and the record a
 #      reinstall reconciles to, deletes the image store with the rest, and leaves no process,
-#      no container and no published port answering;
+#      no container, no published port answering and no container's name;
 #  10. a night of the backup, put back on an engine whose store is empty as a new machine's is,
 #      brings the projects back running on images fetched again by digest, a volume's files
-#      with their owners and modes, and names to the household what could not come back.
+#      with their owners and modes, and names to the household what could not come back;
+#  11. a container labelled with a name answers at it through the reverse proxy, at the names
+#      an app gets, and the household's machine resolves the `.local` one over mDNS; an app's
+#      name stays the app's; the record has the container seconds after it starts; the name
+#      goes when the container stops; and the engine's follower, killed, comes back.
 { pkgs, guestModule, dockerFixture }:
 
 let
@@ -114,7 +118,10 @@ pkgs.testers.runNixOSTest {
   nodes.pc =
     { ... }:
     {
-      environment.systemPackages = [ pkgs.curl ];
+      environment.systemPackages = [ pkgs.curl pkgs.avahi ];
+      # A machine that speaks mDNS, for the containers' `.local` names (11): avahi-resolve is a
+      # client of this daemon, and nssmdns4 is how curl resolves one.
+      services.avahi = { enable = true; nssmdns4 = true; };
     };
 
   testScript = ''
@@ -269,7 +276,7 @@ pkgs.testers.runNixOSTest {
         assert (t["composeTemplate"], t["envTemplate"]) == (mine["composeContent"], mine["envContent"]), f"the household's template: {t}"
         node1.succeed(f"test ! -e {admin_file}")
         words = node1.succeed(f"cat {DATA}/arcane/briard-phone")
-        assert re.fullmatch(r"[a-z]+( [a-z]+){3}", words), f"the password is not four words: {words!r}"
+        assert re.fullmatch(r"[a-z-]+( [a-z-]+){3}", words), f"the password is not four words: {words!r}"
         login = lambda pw: through_proxy("/api/auth/login", extra="-X POST -H 'Content-Type: application/json' --data " + shlex.quote(json.dumps({"username": "kostas", "password": pw})))
         code, _, body = login(words)
         assert code == 200, f"the kept words did not sign in: {code} {body}"
@@ -323,6 +330,42 @@ pkgs.testers.runNixOSTest {
         shown = re.findall(r'<p class="key"[^>]*>([^<]*)</p>', body)
         assert code == 200 and shown == ["http://" + APP, "kostas", words], f"On your phone answered {code}: {shown} {body}"
 
+    with subtest("11. A container answers at the name its label asks for"):
+        NAMES = "/run/briard/routes.docker.json"
+        RECORD = f"{DATA}/record.json"
+        named = lambda: [a["name"] for a in json.loads(node1.succeed(f"cat {NAMES}"))["apps"]]
+        # Ports: the image exposes none, so the label says which.
+        docker("run -d --name named --label briard.name=named --label briard.port=80 briard-test-web:1")
+        # And one asking for the app's own name, which stays the app's.
+        docker("run -d --name thief --label briard.name=docker --label briard.port=80 briard-test-web:1")
+        node1.wait_until_succeeds(f"grep -q '\"named\"' {NAMES}", timeout=30)
+        assert named() == ["docker", "named"], f"the names: {named()}"
+        # The record has it within seconds, with no sample to write it.
+        node1.wait_until_succeeds(f"grep -q '\"name\":\"named\"' {RECORD}", timeout=15)
+        node1.succeed(f"cmp {RECORD} /var/lib/briard/unversioned/docker/record.json")
+
+        for host in ("briard-brave-elf-named.local", "briard-named.local", "named.brave-elf.briard.casa"):
+            code, _, body = through_proxy("/", host=host)
+            assert code == 200 and body.strip() == "from-docker", f"{host}: {code} {body}"
+        code, _, body = through_proxy("/api/health")
+        assert code == 200 and "from-docker" not in body, f"the app's own name reached the container: {code} {body}"
+        # From the household's machine, by its name alone.
+        pc.wait_until_succeeds(f"avahi-resolve -n briard-brave-elf-named.local | grep -q {VIP}", timeout=60)
+        pc.succeed("curl -fsS http://briard-brave-elf-named.local/ | grep -qx from-docker")
+
+        # Stopped, the name goes.
+        docker("rm -f named thief")
+        node1.wait_until_succeeds(f"! grep -q '\"named\"' {NAMES}", timeout=30)
+        code, _, body = through_proxy("/", host="briard-brave-elf-named.local")
+        assert "from-docker" not in body, f"a stopped container's name still answers: {code} {body}"
+
+        # The follower killed comes back.
+        FOLLOWER = "briard-docker-engine-started.service"
+        pid = node1.succeed(f"systemctl show -p MainPID --value {FOLLOWER}").strip()
+        node1.succeed(f"systemctl kill --signal=KILL {FOLLOWER}")
+        node1.wait_until_succeeds(f"test \"$(systemctl show -p MainPID --value {FOLLOWER})\" != {pid} && systemctl is-active {FOLLOWER}", timeout=30)
+        node1.wait_until_succeeds(f"test -s {NAMES}", timeout=30)
+
     with subtest("8. After an undo, the engine is made to match what it ran"):
         REG = "127.0.0.1:5000"
         OUTBOX = "/var/lib/briard-outbox"
@@ -351,6 +394,8 @@ pkgs.testers.runNixOSTest {
         docker("run -d --name hand --restart always briard-test-web:1")
         pc.wait_until_succeeds(f"curl -fsS http://{VIP}:18081/ | grep -qx one", timeout=60)
         pc.succeed(f"curl -fsS http://{VIP}:18081/greeting | grep -qx hello")
+        # The record follows the engine a second behind, and the sample takes it as it is.
+        node1.wait_until_succeeds(f"grep -q '\"name\":\"hand\"' {DATA}/record.json && grep -q '\"name\":\"lost\"' {DATA}/record.json", timeout=30)
         took = node1.succeed("briard-guest-agent --harness-clock=docker 2>&1")
         found = re.search(r"took (\S+)", took)
         assert found, f"the clock sample said: {took}"
@@ -372,8 +417,9 @@ pkgs.testers.runNixOSTest {
         docker("rmi briard-test-lost:1")
         docker("run -d --name since --restart always briard-test-web:1")
 
-        # The undo: a clean stop, which records what ran while the engine still runs, then the
-        # member put in place of the data, as the product swaps an area, and the start.
+        # The undo: a clean stop at once, the container made a moment ago still pending in the
+        # follower, which writes it as it is stopped, before the engine; then the member put in
+        # place of the data, as the product swaps an area, and the start.
         node1.succeed("systemctl stop briard-docker-pod.service")
         node1.succeed(f"grep -q '\"since\"' {DATA}/record.json")
         node1.succeed(f"cmp {DATA}/record.json /var/lib/briard/unversioned/docker/record.json")
@@ -420,6 +466,8 @@ pkgs.testers.runNixOSTest {
         owned = f"{DATA}/volumes/owned/_data/db"
         node1.succeed(f"echo kept > {owned} && chown 999:999 {owned} && chmod 0600 {owned}")
         node1.succeed("sleep 1")  # a member's name carries its second: later than 8's
+        # The record follows the engine a second behind: the night takes it with the site up.
+        node1.wait_until_succeeds(f"grep -q '\"name\":\"site\",\"dir\"' {DATA}/record.json", timeout=30)
         node1.succeed("briard-guest-agent --harness-clock=docker")
         node1.succeed("su ana -c 'mkdir -p \"/home/ana/Briard Backup\"'")
         node1.succeed("systemd-run --unit=backup-store backup-store '/home/ana/Briard Backup' 127.0.0.1 127.0.0.1")
@@ -466,10 +514,12 @@ pkgs.testers.runNixOSTest {
             assert result == "success", f"{u} stopped with {result}"
 
     with subtest("9. An uninstall keeps the projects and the record, and the store goes"):
-        # Stopped by 6, as the host stops an app before it asks for the uninstall; that stop wrote
-        # the record of what ran: the site, which 10's reconcile brought back.
+        # Stopped by 6, as the host stops an app before it asks for the uninstall; the record is
+        # what ran up to that stop: the site, which 10's reconcile brought back. And the follower
+        # took the containers' names with it.
         at_stop = node1.succeed(f"cat {DATA}/record.json")
         assert [p["name"] for p in json.loads(at_stop)["projects"]] == ["site"], f"the stop's record: {at_stop}"
+        node1.fail("test -e /run/briard/routes.docker.json")
         node1.succeed("briard-guest-agent --harness-app-uninstall=docker")
         node1.fail("test -e /var/lib/briard/.apps/docker.json")
         for area in (DATA, "/var/lib/briard/unversioned/docker", "/var/lib/briard/files/docker"):

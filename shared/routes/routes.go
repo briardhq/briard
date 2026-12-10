@@ -29,7 +29,9 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"briard.io/shared/casa"
@@ -39,6 +41,60 @@ import (
 // the dashboard read it. One file, because a second, pre-flattened projection is a second thing
 // that can be stale.
 const Path = "/run/briard/routes.json"
+
+// Others are the tables something other than converge writes beside a table at path, in its
+// shape: `routes.<name>.json` beside `routes.json`, sorted. The reverse proxy adds them to
+// converge's (Add), and nothing else reads them. Docker's engine puts there the names its
+// containers' labels ask for, which change with every container started, where converge's table
+// changes only when an app is installed or the node promoted.
+func Others(path string) []string {
+	all, _ := filepath.Glob(OtherPath(path, "*")) // the pattern is well-formed; Glob sorts
+	return all
+}
+
+// OtherPath is the table called name beside the one at path.
+func OtherPath(path, name string) string {
+	return strings.TrimSuffix(path, ".json") + "." + name + ".json"
+}
+
+// Add puts other's apps after t's, each unless its name or one of its hosts is already taken:
+// what is in t first wins, so an app keeps its name over a table written after it. It returns
+// what it left out and why, for the caller to log.
+func (t Table) Add(other Table) (Table, []string) {
+	names := map[string]bool{}
+	hosts := map[string]string{}
+	for _, s := range t.Apps {
+		names[s.Name] = true
+		for _, h := range s.Hosts {
+			hosts[Normalise(h)] = s.Name
+		}
+	}
+	out := Table{Apps: slices.Clone(t.Apps)}
+	var left []string
+	for _, s := range other.Apps {
+		if names[s.Name] {
+			left = append(left, fmt.Sprintf("%s: the name is taken", s.Name))
+			continue
+		}
+		taken := ""
+		for _, h := range s.Hosts {
+			if owner, ok := hosts[Normalise(h)]; ok {
+				taken = fmt.Sprintf("%s: %s is %s's", s.Name, h, owner)
+				break
+			}
+		}
+		if taken != "" {
+			left = append(left, taken)
+			continue
+		}
+		names[s.Name] = true
+		for _, h := range s.Hosts {
+			hosts[Normalise(h)] = s.Name
+		}
+		out.Apps = append(out.Apps, s)
+	}
+	return out, left
+}
 
 // Table is the reverse proxy's whole routing, as one file. Ordered by app name, because converge
 // renders in that order and a table two nodes disagree about the order of is a diff nobody wants

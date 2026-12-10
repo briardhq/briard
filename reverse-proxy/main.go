@@ -9,7 +9,8 @@
 //
 // It routes from a table it does not build: `-routes` names the file the guest's converge writes
 // at every promotion, install and reboot (shared/routes), reloaded by mtime with the cert's
-// discipline. An unparseable table keeps the last good one, since dropping every route over one
+// discipline, and the tables written beside it (Docker's containers' names) are added to it. An
+// unparseable table keeps the last good one, since dropping every route over one
 // half-done write would take a household's apps down for a file it is about to be able to read.
 // It does not build the table from the volume's manifests because an app's address is a
 // rendering fact: the manifest names a port, and what host answers on it is whatever the renderer
@@ -358,12 +359,16 @@ func (r *routing) describe() string {
 // for the same two reasons: converge rewrites this file while we serve, so picking it up must
 // need no restart; and a read that catches a half-done write must cost nothing, because the
 // alternative is dropping every route a household has.
+//
+// The tables beside it (routes.Others) are added to it at every reload, and any of them changing
+// is a change. One that does not parse is left out and the rest are served: its writer replaces
+// it whole, and converge's table is the one whose loss would cost the household its apps.
 type routeReloader struct {
 	path string
 
 	mu     sync.RWMutex
 	cached *routing
-	mtime  time.Time
+	stamp  string
 }
 
 // current returns the table to route this request against, reloading first if the file changed.
@@ -393,16 +398,34 @@ func (r *routeReloader) current() *routing {
 }
 
 func (r *routeReloader) changed() bool {
-	fi, err := os.Stat(r.path)
-	if err != nil {
+	s, ok := stampOf(r.path)
+	if !ok {
 		return true
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.cached == nil || !fi.ModTime().Equal(r.mtime)
+	return r.cached == nil || s != r.stamp
+}
+
+// stampOf is the tables' names and modification times, false while converge's is absent: what
+// changes when any of them is written, added or removed.
+func stampOf(path string) (string, bool) {
+	var b strings.Builder
+	for i, p := range append([]string{path}, routes.Others(path)...) {
+		fi, err := os.Stat(p)
+		if err != nil {
+			if i == 0 {
+				return "", false
+			}
+			continue // removed between the listing and here; the next request sees it gone
+		}
+		fmt.Fprintf(&b, "%s %d %d\n", p, fi.ModTime().UnixNano(), fi.Size())
+	}
+	return b.String(), true
 }
 
 func (r *routeReloader) load() (*routing, error) {
+	stamp, _ := stampOf(r.path)
 	raw, err := os.ReadFile(r.path)
 	if err != nil {
 		return nil, err
@@ -411,14 +434,27 @@ func (r *routeReloader) load() (*routing, error) {
 	if err != nil {
 		return nil, err
 	}
-	fi, _ := os.Stat(r.path)
+	for _, p := range routes.Others(r.path) {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		other, err := routes.Parse(raw)
+		if err != nil {
+			log.Printf("reverse-proxy: %s left out: %v", p, err)
+			continue
+		}
+		var left []string
+		t, left = t.Add(other)
+		for _, l := range left {
+			log.Printf("reverse-proxy: %s left out %s", p, l)
+		}
+	}
 	cur := newRouting(t)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cached = cur
-	if fi != nil {
-		r.mtime = fi.ModTime()
-	}
+	r.stamp = stamp
 	return cur, nil
 }
 

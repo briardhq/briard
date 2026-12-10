@@ -206,9 +206,17 @@ func TestTheRecordIsWhatTheEngineRuns(t *testing.T) {
 	if rec < 0 || cp < rec {
 		t.Errorf("the record and its copy are not made durable, the record first: %q", e.runs)
 	}
-	again := e.files[RecordPath]
-	if _, err := WriteRecord(context.Background(), e); err != nil || e.files[RecordPath] != again {
-		t.Errorf("a second record of the same engine differs (%v):\n%s\n%s", err, again, e.files[RecordPath])
+	again, runs := e.files[RecordPath], len(e.runs)
+	if did, err := WriteRecord(context.Background(), e); err != nil || did != "" || e.files[RecordPath] != again {
+		t.Errorf("a second record of the same engine (%q, %v):\n%s\n%s", did, err, again, e.files[RecordPath])
+	}
+	// Unchanged, it is not written again: the follower asks after every burst of events, and the
+	// record is on the replicated volume.
+	for _, r := range e.runs[runs:] {
+		if !strings.HasPrefix(r, "podman exec "+EngineName+" docker ") {
+			t.Errorf("an unchanged record was written: %q", e.runs[runs:])
+			break
+		}
 	}
 }
 

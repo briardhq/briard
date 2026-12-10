@@ -763,14 +763,22 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 		// they read and hold the engine.
 		"ExecStartPre=-" + agentBin() + " --app-starting=docker\n",
 		"ExecStartPost=-" + systemdRun + " --no-block --collect --quiet --unit=briard-docker-engine-started" +
-			" --property=BindsTo=briard-docker-engine.service --property=After=briard-docker-engine.service " +
+			" --property=BindsTo=briard-docker-engine.service --property=After=briard-docker-engine.service" +
+			" --property=Restart=on-failure --property=RestartSec=5 " +
 			agentBin() + " --app-started=docker\n",
-		"ExecStop=-" + agentBin() + " --app-stopping=docker\n",
 		"ExecStopPost=-" + agentBin() + " --app-stopped=docker\n",
 	} {
 		if !strings.Contains(engine, want) {
 			t.Errorf("the engine lacks %q:\n%s", want, engine)
 		}
+	}
+	// The record's one writer is the follower: no hook at the stop writes it as well.
+	if strings.Contains(engine, "ExecStop=") {
+		t.Errorf("the engine has a hook at its stop:\n%s", engine)
+	}
+	// The follower's unit, as the app's health asks for it: agent/docker cannot import this.
+	if !strings.Contains(engine, "--unit="+strings.TrimSuffix(docker.FollowerUnit, ".service")+" ") {
+		t.Errorf("the follower runs in a unit other than %s:\n%s", docker.FollowerUnit, engine)
 	}
 	if strings.Contains(engine, "tcp://") || !strings.Contains(engine, "--host=unix:///var/run/docker.sock") {
 		t.Errorf("the engine listens somewhere other than its two sockets:\n%s", engine)
@@ -788,7 +796,7 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 		if strings.Contains(f, "Unmask=") || strings.Contains(f, "ReadOnly=") || strings.Contains(f, "AddCapability=ALL") {
 			t.Errorf("%s, of another app, is given an engine's privilege:\n%s", name, f)
 		}
-		// An app with no work of its own once started or at its stop gets no hook for it.
+		// An app with no work of its own once started gets no hook for it.
 		if strings.Contains(f, "ExecStartPost=") || strings.Contains(f, "ExecStop=") {
 			t.Errorf("%s, of an app with no such work, is given a hook for it:\n%s", name, f)
 		}

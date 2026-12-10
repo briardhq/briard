@@ -306,21 +306,19 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 		// regardless; `-` alone hides the reason, and the agent's own journal line is what says it.
 		//
 		// The app's own work rides the same container's hooks (agent/apps), rendered only for an
-		// app that has it: at its start, after the member (the hook above); once it has started;
-		// and at its stop while it still runs, which is why ExecStop and not ExecStopPost
-		// (podman's generator puts this one before its own, which removes the container). Work
-		// once it has started never holds the start: it runs in a unit of its own, bound to this
-		// one, so it may take as long as it takes, and a stop of the app stops it. --no-block,
-		// because that unit is ordered after this one, which is still starting while its
-		// ExecStartPost runs: waiting for it would wait forever.
+		// app that has it: at its start, after the member (the hook above), and once it has
+		// started. Work once it has started never holds the start: it runs in a unit of its own,
+		// bound to this one, so it may run as long as the app does (the engine's follower does),
+		// and a stop of the app stops it first, since it is ordered after. --no-block, because
+		// that unit is ordered after this one, which is still starting while its ExecStartPost
+		// runs: waiting for it would wait forever. It restarts when it fails, and a stop is no
+		// failure.
 		if i == holder {
 			lines = append(lines, "ExecStartPre=-"+agentBin()+" --app-starting="+m.Name)
 			if apps.HasStarted(m.Name) {
 				lines = append(lines, "ExecStartPost=-"+systemdRun+" --no-block --collect --quiet --unit="+unit+"-started"+
-					" --property=BindsTo="+unit+".service --property=After="+unit+".service "+agentBin()+" --app-started="+m.Name)
-			}
-			if apps.HasStopping(m.Name) {
-				lines = append(lines, "ExecStop=-"+agentBin()+" --app-stopping="+m.Name)
+					" --property=BindsTo="+unit+".service --property=After="+unit+".service"+
+					" --property=Restart=on-failure --property=RestartSec=5 "+agentBin()+" --app-started="+m.Name)
 			}
 			// The other half: a clean stop leaves a marker saying this app's data was flushed,
 			// which the next start reads to say what its member's bytes are; a node that dies
