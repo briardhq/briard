@@ -3,9 +3,11 @@ package guestagent
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"briard.io/agent/docker"
+	"briard.io/agent/guestagent/outbox"
 )
 
 // A container engine's hooks, which its rendered unit runs (agent/quadlet): its config before
@@ -42,7 +44,9 @@ func EngineReconcileDue(app string, x Executor) (bool, error) {
 	return docker.Due(x)
 }
 
-// EngineReconcile runs the reconcile in line, within its budget.
+// EngineReconcile runs the reconcile in line, within its budget, raising what did not come back
+// through the outbox, for the host to deliver. The guest's name is the machine's: the host sets
+// it at every bring-up.
 func EngineReconcile(ctx context.Context, x Executor, app string) (docker.Report, error) {
 	ensureToolsOnPath()
 	if err := engineApp(app); err != nil {
@@ -50,7 +54,13 @@ func EngineReconcile(ctx context.Context, x Executor, app string) (docker.Report
 	}
 	ctx, cancel := context.WithTimeout(ctx, docker.ReconcileBudget)
 	defer cancel()
-	return docker.Reconcile(ctx, x, time.Now)
+	return docker.Reconcile(ctx, x, func(down []string) error {
+		node, err := os.Hostname()
+		if err != nil {
+			return err
+		}
+		return outbox.Put(outboxDir, outbox.KindAlert, docker.Alert(node, down))
+	})
 }
 
 // EngineStopping records what the engine runs, before it stops.

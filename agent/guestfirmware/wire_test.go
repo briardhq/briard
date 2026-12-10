@@ -35,7 +35,7 @@ func allActs(string) bool { return true }
 func wirePair(t *testing.T) *Conn {
 	t.Helper()
 	cc, sc := net.Pipe()
-	go ServeFrames(context.Background(), sc, echoDispatch, allActs)
+	go ServeFrames(context.Background(), sc, echoDispatch, allActs, nil)
 	c := NewConn(cc)
 	t.Cleanup(func() { c.Close() })
 	return c
@@ -103,7 +103,7 @@ func TestWireContextCancelled(t *testing.T) {
 func TestServeEndsOnClose(t *testing.T) {
 	cc, sc := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- ServeFrames(context.Background(), sc, echoDispatch, allActs) }()
+	go func() { done <- ServeFrames(context.Background(), sc, echoDispatch, allActs, nil) }()
 	cc.Close()
 	if err := <-done; err != nil {
 		t.Errorf("serve after close = %v, want nil", err)
@@ -147,7 +147,7 @@ func TestCallHonorsContextOnStuckGuest(t *testing.T) {
 			<-ctx.Done() // wedged from now on
 			return nil, ctx.Err()
 		}
-		go ServeFrames(context.Background(), sconn, stuck, allActs)
+		go ServeFrames(context.Background(), sconn, stuck, allActs, nil)
 		g := NewConn(cconn)
 		defer g.Close()
 		if err := g.Call(context.Background(), "echo", nil, nil); err != nil {
@@ -195,7 +195,7 @@ func TestCallHonorsContextOnStuckGuest(t *testing.T) {
 func TestOneUnansweredCallLeavesTheChannelUp(t *testing.T) {
 	cc, sc := net.Pipe()
 	release := make(chan struct{})
-	go ServeFrames(context.Background(), sc, slowDispatch(release, nil), allActs)
+	go ServeFrames(context.Background(), sc, slowDispatch(release, nil), allActs, nil)
 	c := NewConn(cc)
 	t.Cleanup(func() { c.Close() })
 	var out string
@@ -236,7 +236,7 @@ func TestCancelsAndUnsentCallsAreNotMisses(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	go ServeFrames(context.Background(), sc, stuck, func(string) bool { return false })
+	go ServeFrames(context.Background(), sc, stuck, func(string) bool { return false }, nil)
 	c := NewConn(cc)
 	t.Cleanup(func() { c.Close() })
 	var out string
@@ -307,7 +307,7 @@ func TestServeFinishesInFlightReplyOnCancel(t *testing.T) {
 		<-ctx.Done() // the cancellation lands while this reply is owed
 		return "pong", nil
 	}
-	go ServeFrames(ctx, sconn, d, allActs)
+	go ServeFrames(ctx, sconn, d, allActs, nil)
 
 	go func() {
 		<-handling
@@ -381,7 +381,7 @@ func TestCallsMultiplexAndADeadlineAbandonsOnlyItsCall(t *testing.T) {
 	cc, sc := net.Pipe()
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
-	go ServeFrames(context.Background(), sc, slowDispatch(release, started), func(verb string) bool { return verb == "slow" })
+	go ServeFrames(context.Background(), sc, slowDispatch(release, started), func(verb string) bool { return verb == "slow" }, nil)
 	c := NewConn(cc)
 	t.Cleanup(func() { c.Close() })
 
@@ -432,7 +432,7 @@ func TestAnAbandonedActIsCancelledInTheGuest(t *testing.T) {
 		}
 		return echoDispatch(ctx, verb, payload)
 	}
-	go ServeFrames(context.Background(), sc, hang, func(verb string) bool { return verb != "echo" })
+	go ServeFrames(context.Background(), sc, hang, func(verb string) bool { return verb != "echo" }, nil)
 	c := NewConn(cc)
 	t.Cleanup(func() { c.Close() })
 
@@ -460,5 +460,44 @@ func TestAnAbandonedActIsCancelledInTheGuest(t *testing.T) {
 	defer acancel()
 	if err := c.Call(actx, "boom", nil, nil); err == nil || err.Error() != "kaboom" {
 		t.Fatalf("the next act after a cancelled one = %v, want it served (kaboom)", err)
+	}
+}
+
+// The guest's ring reaches the host between replies, and the calls around it are answered as
+// ever: the ring is no reply, and no reply is taken for one.
+func TestARingReachesTheHostBetweenReplies(t *testing.T) {
+	cc, sc := net.Pipe()
+	ring := make(chan struct{}, 1)
+	go ServeFrames(context.Background(), sc, echoDispatch, allActs, ring)
+	c := NewConn(cc)
+	t.Cleanup(func() { c.Close() })
+
+	call := func() {
+		t.Helper()
+		var out string
+		if err := c.Call(context.Background(), "echo", "ab", &out); err != nil || out != "abab" {
+			t.Fatalf("echo = %q, %v", out, err)
+		}
+	}
+	call() // the reader starts with the first call
+	select {
+	case <-c.Rings():
+		t.Fatal("a ring the guest never rang")
+	default:
+	}
+	ring <- struct{}{}
+	select {
+	case <-c.Rings():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ring did not reach the host")
+	}
+	for range 3 {
+		ring <- struct{}{}
+		call()
+	}
+	select {
+	case <-c.Rings():
+	case <-time.After(5 * time.Second):
+		t.Fatal("rings among calls did not reach the host")
 	}
 }

@@ -8,7 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
+
+	"briard.io/shared/notify"
 )
 
 // engine is fake's guest with an engine in it: the docker commands the record and the reconcile
@@ -21,7 +22,6 @@ type engine struct {
 	projFiles  []string          // files in the engine, for `test -f`
 	failUp     []string          // projects whose compose up fails
 	down       bool              // the engine does not answer
-	active     bool              // the engine's unit is active
 	docker     []string          // the docker commands run, in order
 }
 
@@ -55,15 +55,6 @@ func (e *engine) untag(tag string) {
 }
 
 func (e *engine) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if name == "systemctl" && slices.Contains(args, EngineUnit) {
-		if e.active {
-			return nil, nil
-		}
-		return nil, errors.New("inactive")
-	}
-	if name == "rm" && len(args) == 2 && args[0] == "-f" {
-		delete(e.files, args[1])
-	}
 	if name != "podman" || len(args) < 3 || args[0] != "exec" || args[1] != EngineName {
 		return e.fake.Run(ctx, name, args...)
 	}
@@ -148,7 +139,20 @@ func (e *engine) Run(ctx context.Context, name string, args ...string) ([]byte, 
 	return nil, fmt.Errorf("unexpected docker %q", a)
 }
 
-func at() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) }
+// raises records what a reconcile raises, and how many commands had run when it did, to place
+// it among them; fail fails the raise.
+type raises struct {
+	e    *engine
+	down [][]string
+	at   []int
+	fail error
+}
+
+func (r *raises) raise(down []string) error {
+	r.down = append(r.down, down)
+	r.at = append(r.at, len(r.e.runs))
+	return r.fail
+}
 
 // A sample's engine: nginx and redis tagged, a project "web" running, a hand-made container
 // running and one stopped.
@@ -266,7 +270,7 @@ func TestTheEngineStartIsHeldOnlyForAReconcile(t *testing.T) {
 // tags back (retagged where the store has the image, fetched by digest where it does not),
 // removes what the record does not name, brings the project up on the files put back with
 // Arcane's variables, starts the hand-made container that ran and not the one that did not, and
-// reports nothing down; then its report, and then the copy.
+// raises nothing, with nothing down; then the copy.
 func TestTheReconcileMakesTheStoreMatchTheRecord(t *testing.T) {
 	e := sampled()
 	if _, err := WriteRecord(context.Background(), e); err != nil {
@@ -285,12 +289,13 @@ func TestTheReconcileMakesTheStoreMatchTheRecord(t *testing.T) {
 	e.projFiles = []string{globalEnv, ProjectsMount + "/web/.env"}
 	e.docker = nil
 
-	rep, err := Reconcile(context.Background(), e, at)
+	r := &raises{e: e}
+	rep, err := Reconcile(context.Background(), e, r.raise)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Down) != 0 {
-		t.Errorf("down: %q", rep.Down)
+	if len(rep.Down) != 0 || len(r.down) != 0 {
+		t.Errorf("down: %q, raised %q", rep.Down, r.down)
 	}
 	if !slices.Contains(e.images["n1"].Tags, "nginx:latest") || slices.Contains(e.images["n2"].Tags, "nginx:latest") {
 		t.Errorf("nginx:latest is not the sample's: n1 %q, n2 %q", e.images["n1"].Tags, e.images["n2"].Tags)
@@ -319,24 +324,16 @@ func TestTheReconcileMakesTheStoreMatchTheRecord(t *testing.T) {
 	if e.files[CopyPath] != rec {
 		t.Errorf("the copy is not the record after the reconcile: %q", e.files[CopyPath])
 	}
-	c := -1
-	for i, run := range e.runs {
-		if run == "sync -f "+CopyPath {
-			c = i
-		}
-	}
-	if r := slices.Index(e.runs, "mv -f "+reportPath+".new "+reportPath); r < 0 || c < r {
-		t.Errorf("the report is not written before the copy: %q", e.runs)
-	}
 	if due, _ := Due(e); due {
 		t.Error("a reconcile is still due after one ended")
 	}
 }
 
-// What the reconcile cannot bring back is down, by project or container name, and the copy is
-// written all the same: one reconcile per undo or restore. A project with no global variables
-// and no .env is given no env file.
-func TestWhatDidNotComeBackIsReportedOnce(t *testing.T) {
+// What the reconcile cannot bring back is down, by project or container name, raised before the
+// copy is written, and the copy is written all the same: one reconcile per undo or restore. A
+// raise that fails writes no copy, so the next start reconciles and raises again rather than the
+// household never hearing. A project with no global variables and no .env is given no env file.
+func TestWhatDidNotComeBackIsRaisedOnce(t *testing.T) {
 	e := sampled()
 	e.container("c-gone", "gone", true, "")
 	if _, err := WriteRecord(context.Background(), e); err != nil {
@@ -349,12 +346,35 @@ func TestWhatDidNotComeBackIsReportedOnce(t *testing.T) {
 	e.files[CopyPath] = "today's\n"
 	e.docker = nil
 
-	rep, err := Reconcile(context.Background(), e, at)
+	failed := &raises{e: e, fail: errors.New("the state disk is full")}
+	if _, err := Reconcile(context.Background(), e, failed.raise); err == nil {
+		t.Fatal("a reconcile whose raise failed ended well")
+	}
+	if due, _ := Due(e); !due {
+		t.Fatal("a reconcile whose raise failed is not due again: the household would never hear")
+	}
+
+	e.docker = nil
+	r := &raises{e: e}
+	rep, err := Reconcile(context.Background(), e, r.raise)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"web", "gone"}; !slices.Equal(rep.Down, want) {
+	want := []string{"web", "gone"}
+	if !slices.Equal(rep.Down, want) {
 		t.Errorf("down %q, want %q", rep.Down, want)
+	}
+	if len(r.down) != 1 || !slices.Equal(r.down[0], want) {
+		t.Fatalf("raised %q, want %q once", r.down, want)
+	}
+	c := -1 // the last: the sample wrote one too
+	for i, run := range e.runs {
+		if run == "sync -f "+CopyPath {
+			c = i
+		}
+	}
+	if c < r.at[0] {
+		t.Errorf("the copy was not written after the raise (raised after %d runs): %q", r.at[0], e.runs)
 	}
 	if slices.ContainsFunc(e.docker, func(c string) bool { return strings.Contains(c, "--env-file") }) {
 		t.Errorf("an env file that is not there was named: %q", e.docker)
@@ -362,13 +382,8 @@ func TestWhatDidNotComeBackIsReportedOnce(t *testing.T) {
 	if due, _ := Due(e); due {
 		t.Error("a reconcile that brought back less is due again")
 	}
-	e.active = true
-	s, err := State(context.Background(), e)
-	if err != nil || s.Report == nil || !slices.Equal(s.Report.Down, rep.Down) || !s.Report.At.Equal(at()) || s.Due {
-		t.Fatalf("the state: %+v, %v", s, err)
-	}
-	if s, _ := State(context.Background(), e); s.Report != nil {
-		t.Errorf("the report was handed over twice: %+v", s)
+	if a := Alert("n1", rep.Down); a.Kind != notify.Event || !strings.Contains(a.Body, "machine n1") || !strings.Contains(a.Body, "web, gone") {
+		t.Errorf("the alert: %+v", a)
 	}
 }
 
@@ -382,32 +397,15 @@ func TestAnEngineThatDoesNotAnswerLeavesEverythingDown(t *testing.T) {
 	e.down = true
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	rep, err := Reconcile(ctx, e, at)
+	r := &raises{e: e}
+	rep, err := Reconcile(ctx, e, r.raise)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"web", "hand"}; !slices.Equal(rep.Down, want) {
-		t.Errorf("down %q, want %q", rep.Down, want)
+	if want := []string{"web", "hand"}; !slices.Equal(rep.Down, want) || len(r.down) != 1 || !slices.Equal(r.down[0], want) {
+		t.Errorf("down %q, raised %q, want %q", rep.Down, r.down, want)
 	}
 	if due, _ := Due(e); due {
 		t.Error("the reconcile is due again")
-	}
-}
-
-// The state: due and waiting while the engine is stopped, due and running once it runs, and
-// nothing once the record is its copy.
-func TestTheStateSaysWhetherAReconcileWaitsOrRuns(t *testing.T) {
-	e := newEngine()
-	e.files[RecordPath] = "a"
-	if s, err := State(context.Background(), e); err != nil || !s.Due || s.Running || s.Report != nil {
-		t.Errorf("waiting: %+v, %v", s, err)
-	}
-	e.active = true
-	if s, err := State(context.Background(), e); err != nil || !s.Due || !s.Running {
-		t.Errorf("running: %+v, %v", s, err)
-	}
-	e.files[CopyPath] = "a"
-	if s, err := State(context.Background(), e); err != nil || s.Due || s.Running {
-		t.Errorf("none: %+v, %v", s, err)
 	}
 }

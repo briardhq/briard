@@ -96,10 +96,12 @@ let
       # Persistent, a closed, short list where adding to it is a design decision: podman storage
       # (the app images, content-addressed and digest-pinned by the quadlets; re-pulling gigabytes
       # after every restart would be pointless), the journal (the guest forensics; the host console
-      # capture covers the boot, not the day) and the deadman backoff (which exists to survive the
-      # reboots the deadman causes). Scratch, /var and /tmp, emptied at every boot: everything else
-      # is re-derived from the host or the volume at bring-up, so nothing in it (the dressed
-      # binaries, a pull's staged layers, systemd state) may outlive the boot that wrote it.
+      # capture covers the boot, not the day), the deadman backoff (which exists to survive the
+      # reboots the deadman causes) and the outbox (what the guest has to tell the household, which
+      # waits there through a reboot and a host that is away). Scratch, /var and /tmp, emptied at
+      # every boot: everything else is re-derived from the host or the volume at bring-up, so
+      # nothing in it (the dressed binaries, a pull's staged layers, systemd state) may outlive
+      # the boot that wrote it.
       #
       # The guest formats it on first boot when it finds no filesystem, so the host needs no
       # mkfs. Every guest has one (the install names it, STATE_DISK in agent/host/install.go, and
@@ -116,6 +118,7 @@ let
       fileSystems."/var/lib/containers" = stateBind "containers" [ "/var" ];
       fileSystems."/var/log/journal" = stateBind "journal" [ "/var" ];
       fileSystems."/var/lib/briard-deadman" = stateBind "deadman" [ "/var" ];
+      fileSystems."/var/lib/briard-outbox" = stateBind "outbox" [ "/var" ];
       # The boot wipe is a destructive act, so it is gated on a positive answer: the state disk
       # device is what is mounted there. A failed mount leaves a directory on the tmpfs root, the
       # check says no and the unit fails; it never removes anything it could not identify.
@@ -156,7 +159,7 @@ let
           discard "$s/scratch.old"
           if [ -e "$s/scratch" ]; then mv "$s/scratch" "$s/scratch.old"; fi
           discard "$s/scratch.old"
-          mkdir -p "$s/scratch/var" "$s/scratch/tmp" "$s/containers" "$s/journal" "$s/deadman"
+          mkdir -p "$s/scratch/var" "$s/scratch/tmp" "$s/containers" "$s/journal" "$s/deadman" "$s/outbox"
           chmod 1777 "$s/scratch/tmp"
         '';
       };

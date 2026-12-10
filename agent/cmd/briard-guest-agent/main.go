@@ -321,7 +321,7 @@ func runInternal(args []string) {
 		if err == nil {
 			cmd := exec.Command(self, "--engine-reconcile="+*engineStarted)
 			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			cmd.SysProcAttr = detached()
 			if err = cmd.Start(); err == nil {
 				err = cmd.Process.Release()
 			}

@@ -36,6 +36,13 @@ type response struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
+// ringID is the one frame the guest writes unasked: a response with this id and nothing in it,
+// the guest saying it has something for the host to come and take. The host's ids start from
+// the clock (NewConn), so no call ever waits on it, and a host that does not know the ring drops
+// it like any reply nothing waits on. It carries nothing, so a second ring while one waits is
+// the same ring, and what the host does about it is an ordinary call.
+const ringID = 0
+
 func writeFrame(w io.Writer, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -106,6 +113,9 @@ type Conn struct {
 	closedFor error
 	readDone  chan struct{}
 	readOnce  sync.Once
+	// rings holds the guest's ring until the host comes for it: room for one, because a ring
+	// carries nothing and two waiting are one.
+	rings chan struct{}
 }
 
 // The liveness rule's numbers: three calls unanswered at their deadlines within a minute. A
@@ -131,16 +141,29 @@ type miss struct {
 // to its hello. A clock base makes a later session's ids strictly greater than an earlier one's,
 // so a leftover frame is decidably stale rather than coincidentally distinguishable.
 func NewConn(rw io.ReadWriteCloser) *Conn {
-	return &Conn{rw: rw, nextID: uint64(time.Now().UnixNano()), pending: map[uint64]chan response{}, readDone: make(chan struct{})}
+	return &Conn{rw: rw, nextID: uint64(time.Now().UnixNano()), pending: map[uint64]chan response{}, readDone: make(chan struct{}), rings: make(chan struct{}, 1)}
 }
+
+// Rings is the guest's rings, read from the first call on: something waits in its outbox.
+func (c *Conn) Rings() <-chan struct{} { return c.rings }
 
 // reader is the one goroutine that reads the stream, started by the first call. Every frame
 // goes to the call waiting on its id, or nowhere: a reply to an abandoned call, or one left by
-// a previous session, is dropped. It ends on the first read error, failing every pending call.
+// a previous session, is dropped. A ring is handed on without waiting: the reader never blocks
+// on anything but the stream, or every reply would wait behind it. It ends on the first read
+// error, failing every pending call.
 func (c *Conn) reader() {
 	for {
 		var resp response
 		err := readFrame(c.rw, &resp)
+		if err == nil && resp.ID == ringID {
+			// No answer, so no proof for the liveness rule that the guest answers.
+			select {
+			case c.rings <- struct{}{}:
+			default:
+			}
+			continue
+		}
 		c.mu.Lock()
 		if err != nil {
 			c.readErr = err
@@ -352,7 +375,10 @@ func channelDown(ctx context.Context, err error) error {
 // it keeps a hung act from holding the guest's act lane until the next restart. A cancel for an
 // id nothing is running is a no-op, answered like any other request so the host's Conn can drop
 // the reply.
-func ServeFrames(ctx context.Context, rw io.ReadWriteCloser, d DispatchFunc, act func(verb string) bool) error {
+//
+// The one frame written unasked is the ring (ringID), one for each receive on ring (nil for
+// none): written between replies like any of them.
+func ServeFrames(ctx context.Context, rw io.ReadWriteCloser, d DispatchFunc, act func(verb string) bool, ring <-chan struct{}) error {
 	var (
 		open    sync.RWMutex   // held (read) by every handler for its run; taken (write) to close
 		writing sync.Mutex     // one reply on the stream at a time
@@ -374,6 +400,25 @@ func ServeFrames(ctx context.Context, rw io.ReadWriteCloser, d DispatchFunc, act
 		rw.Close()
 		open.Unlock()
 	}()
+	if ring != nil {
+		go func() {
+			for {
+				select {
+				case <-ring:
+				case <-ctx.Done():
+					return
+				case <-done:
+					return
+				}
+				// Holding open, as a handler does, so the close waits for a ring being written.
+				open.RLock()
+				writing.Lock()
+				_ = writeFrame(rw, response{ID: ringID})
+				writing.Unlock()
+				open.RUnlock()
+			}
+		}()
+	}
 	defer wg.Wait()
 
 	for {

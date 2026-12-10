@@ -30,8 +30,9 @@
 #      again by digest from a registry, the store having lost it), the containers made since are
 #      removed, the projects that were up come up on the files put back with Arcane's global
 #      variables, the other containers that ran start, and a project that cannot come back is
-#      reported; a clean stop records what ran while the engine still runs, and the start after
-#      the reconcile is Docker's own.
+#      raised to the household, in the guest's outbox for the host to deliver; a clean stop
+#      records what ran while the engine still runs, and the start after the reconcile is
+#      Docker's own.
 { pkgs, guestModule, dockerFixture }:
 
 let
@@ -296,6 +297,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("8. After an undo, the engine is made to match what it ran"):
         REG = "127.0.0.1:5000"
+        OUTBOX = "/var/lib/briard-outbox"
         PROJECTS = f"{DATA}/projects"
         engine_log = lambda: node1.succeed("journalctl -o cat -u briard-docker-engine.service")
         names = lambda: docker("ps --format '{{.Names}}'").split()
@@ -350,11 +352,15 @@ pkgs.testers.runNixOSTest {
         node1.succeed(f"btrfs subvolume delete {DATA} && mv {DATA}.restoring {DATA}")
         node1.succeed("systemctl start " + " ".join(units))
         assert node1.succeed("cat /run/briard/docker/daemon.json").strip() == '{"restart": false}', "the engine's start was not held"
-        node1.wait_until_succeeds("test -f /run/briard/docker/reconcile.json", timeout=600)
-        report = json.loads(node1.succeed("cat /run/briard/docker/reconcile.json"))
+        # What did not come back is raised before the copy is written, so the copy says it ended.
+        node1.wait_until_succeeds(f"cmp {DATA}/record.json /var/lib/briard/unversioned/docker/record.json", timeout=600)
         print(engine_log())
-        assert report["down"] == ["lost"], f"the reconcile's report: {report}"
-        node1.succeed(f"cmp {DATA}/record.json /var/lib/briard/unversioned/docker/record.json")
+        spooled = node1.succeed(f"ls {OUTBOX}").split()
+        assert len(spooled) == 1, f"the outbox holds {spooled}"
+        raised = json.loads(node1.succeed(f"cat {OUTBOX}/{spooled[0]}"))
+        alert = raised["payload"]
+        assert raised["kind"] == "alert" and alert["key"] == "docker-reconcile" and alert["kind"] == "event", raised
+        assert "machine node1," in alert["body"] and "bring back: lost." in alert["body"], alert["body"]
 
         assert image_id(f"{REG}/site:live") == one, "the tag does not name the sample's build"
         running = names()
@@ -365,12 +371,12 @@ pkgs.testers.runNixOSTest {
         pc.succeed(f"curl -fsS http://{VIP}:18081/greeting | grep -qx hello")
 
         # The next start is Docker's own: nothing held, no reconcile, the policies honoured.
-        node1.succeed("rm /run/briard/docker/reconcile.json")
+        node1.succeed(f"rm {OUTBOX}/*.json")  # the host's take, acknowledged
         node1.succeed("systemctl stop briard-docker-pod.service")
         node1.succeed("systemctl start " + " ".join(units))
         assert node1.succeed("cat /run/briard/docker/daemon.json").strip() == "{}", "an ordinary start was held"
         node1.wait_until_succeeds("podman exec briard-docker-engine docker ps --format '{{.Names}}' | grep -qx hand", timeout=120)
-        node1.succeed("test ! -e /run/briard/docker/reconcile.json")
+        assert node1.succeed(f"ls {OUTBOX}").split() == [], "an ordinary start raised something"
         assert engine_log().count("the reconcile runs") == 1, "a reconcile ran at an ordinary start"
         # Up before 6 stops it: Arcane stopped before it has started fails.
         node1.wait_until_succeeds("curl -fsS http://127.0.0.1:3552/api/health", timeout=120)

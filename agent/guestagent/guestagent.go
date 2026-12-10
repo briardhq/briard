@@ -21,9 +21,9 @@ import (
 	"time"
 
 	apps "briard.io/agent/apps"
-	"briard.io/agent/docker"
 	"briard.io/agent/drbd"
 	"briard.io/agent/guestagent/deadman"
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/guestfirmware"
 	"briard.io/agent/hass"
 	"briard.io/agent/mosquitto"
@@ -412,10 +412,10 @@ const (
 	// report once. The same two-verb shape: the valve waits on the cleaner.
 	verbFilesTick       = "files.tick"
 	verbFilesTickResult = "files.tick.result"
-	// engine.reconcile answers whether a container engine's reconcile with its record is due,
-	// whether the engine runs to do it, and a finished one's report, once (engine.go). The
-	// reconcile runs from the engine's own unit, so this is the result half alone.
-	verbEngineReconcile = "engine.reconcile"
+	// outbox.take hands over what the guest has spooled for the host (agent/guestagent/outbox),
+	// after removing what the host says it handled from its last take. The host takes when the
+	// guest rings and at the start of a session; nothing else asks.
+	verbOutboxTake = "outbox.take"
 	// data.backup.key answers the household's repository key, minting it on the volume the first
 	// time it is asked for (backup.go), and records the household's word that it is saved.
 	verbDataBackupKey = "data.backup.key"
@@ -566,7 +566,7 @@ var guestCapabilities = []string{
 	verbSetHostname, verbSetTimezone, verbSetDriveAccount, verbNodeStorage, verbAdjust, verbReactor, verbChainStart, verbStatus, verbNetConfigure, verbNetVIP, verbNetVIPForget,
 	verbNetMDNSName, verbNetMDNSPublished, verbNetMDNSOther,
 	verbAppStart, verbAppStop, verbAppActive, verbAppHealth, verbAppHealthOf,
-	verbFilesTick, verbFilesTickResult, verbEngineReconcile,
+	verbFilesTick, verbFilesTickResult, verbOutboxTake,
 	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupResult, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
 	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBCheckResult, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
 	verbAppPulling, verbStorageFree, verbStorageGrow, verbVolumeGrow, verbVolumeShrink, verbVolumeFree, verbMemoryOnline, verbMemoryRead, verbMemorySwap, verbDeadmanEpisode,
@@ -606,8 +606,8 @@ var besideActs = map[string]bool{
 	// started in the background like the backup, whose shape it shares: the start returns at once,
 	// and what the tick writes (the versions, the files tier's limit) no act touches
 	verbFilesTick: true, verbFilesTickResult: true,
-	// a read, and the report it hands over once is the reconcile's, which no act writes
-	verbEngineReconcile: true,
+	// the outbox's files are its writers' and the take's, never an act's
+	verbOutboxTake: true,
 	// a read that may start its walk in the background, the same way
 	verbStorageUsage: true,
 	// pushes
@@ -1354,8 +1354,12 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 			return startFilesTick(x), nil
 		case verbFilesTickResult:
 			return filesTickResult(), nil
-		case verbEngineReconcile:
-			return docker.State(ctx, x)
+		case verbOutboxTake:
+			var req outboxTakeRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			return outbox.Take(outboxDir, req.Done)
 		case verbDataBackupKey:
 			var req backupKeyRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -2123,7 +2127,7 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 
 // Serve runs the guest dispatch loop over conn until it closes or ctx is done.
 func Serve(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
-	return guestfirmware.ServeFrames(ctx, conn, dispatch(x), isAct)
+	return guestfirmware.ServeFrames(ctx, conn, dispatch(x), isAct, nil)
 }
 
 // ContactStampPath is the last-seen-host-agent stamp: the guest agent bumps its mtime on every
@@ -2136,8 +2140,26 @@ const ContactStampPath = dashboard.ContactStampPath
 
 // ServeStamped serves the dispatch loop and bumps the contact stamp on every request (the
 // production entry, briard-guest-agent's runGuest). The deadman reads the stamp from its own
-// process (RunDeadman). Plain Serve is for tests (no stamp side effect).
+// process (RunDeadman). Plain Serve is for tests (no stamp side effect, no outbox watch).
+//
+// It also rings the host when a message arrives in the outbox. The session is this process's,
+// so a message spooled while no host listened is the host's take at the start of the next
+// session; the watch need only ring for what arrives during this one.
 func ServeStamped(ctx context.Context, conn io.ReadWriteCloser, x Executor) error {
+	wctx, stop := context.WithCancel(ctx)
+	defer stop()
+	ring := make(chan struct{}, 1)
+	go func() {
+		err := outbox.Watch(wctx, outboxDir, func() {
+			select {
+			case ring <- struct{}{}:
+			default:
+			}
+		})
+		if err != nil {
+			log.Printf("outbox: no ring this session, the host takes at its start only: %v", err)
+		}
+	}()
 	d := dispatch(x)
 	hooked := func(ctx context.Context, verb string, payload json.RawMessage) (any, error) {
 		touchStamp(ContactStampPath) // the host agent just talked to us — freshen the deadman's stamp
@@ -2146,7 +2168,7 @@ func ServeStamped(ctx context.Context, conn io.ReadWriteCloser, x Executor) erro
 		}
 		return d(ctx, verb, payload)
 	}
-	return guestfirmware.ServeFrames(ctx, conn, hooked, isAct)
+	return guestfirmware.ServeFrames(ctx, conn, hooked, isAct, ring)
 }
 
 // touchStamp bumps path's mtime to now (creating it, and its dir, if absent). Best-effort: a
@@ -3223,16 +3245,28 @@ func (g *Client) FilesTickResult(ctx context.Context) (FilesTickState, error) {
 // SupportsFilesTick reports whether the guest runs the files tier's tick.
 func (g *Client) SupportsFilesTick() bool { return g.Supports(verbFilesTick) }
 
-// EngineReconcile answers whether a container engine's reconcile is due, whether the engine runs
-// to do it, and a finished one's report, once.
-func (g *Client) EngineReconcile(ctx context.Context) (docker.ReconcileState, error) {
-	var s docker.ReconcileState
-	err := g.c.Call(ctx, verbEngineReconcile, nil, &s)
-	return s, err
+// outboxTakeRequest is outbox.take's: the ids of the last take's messages the host has handled.
+type outboxTakeRequest struct {
+	Done []string `json:"done,omitempty"`
 }
 
-// SupportsEngineReconcile reports whether the guest reconciles an engine with its record.
-func (g *Client) SupportsEngineReconcile() bool { return g.Supports(verbEngineReconcile) }
+// outboxDir is the outbox the guest agent serves and watches. A variable so a test can point the
+// verb at a directory of its own.
+var outboxDir = outbox.Dir
+
+// OutboxTake hands over what the guest has spooled for the host, after removing done, the
+// messages of the last take the host has handled.
+func (g *Client) OutboxTake(ctx context.Context, done []string) ([]outbox.Message, error) {
+	var ms []outbox.Message
+	err := g.c.Call(ctx, verbOutboxTake, outboxTakeRequest{Done: done}, &ms)
+	return ms, err
+}
+
+// SupportsOutbox reports whether the guest keeps an outbox for the host.
+func (g *Client) SupportsOutbox() bool { return g.Supports(verbOutboxTake) }
+
+// Rings is the guest's rings: something waits in its outbox.
+func (g *Client) Rings() <-chan struct{} { return g.c.Rings() }
 
 // HassDBRestore puts the recorder database back from the member a report named.
 func (g *Client) HassDBRestore(ctx context.Context, member string) error {

@@ -18,9 +18,9 @@ import (
 	"time"
 
 	"briard.io/agent/apps"
-	"briard.io/agent/docker"
 	"briard.io/agent/drbd"
 	"briard.io/agent/guestagent"
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/guestfirmware"
 	"briard.io/agent/hass"
 	"briard.io/agent/overlay"
@@ -1408,8 +1408,9 @@ func (fakeStatus) FilesTickResult(context.Context) (guestagent.FilesTickState, e
 }
 func (fakeStatus) SupportsFilesTick() bool { return false }
 
-// A container engine's reconcile: a guest that has none, unless a test gives it fakeReconcile.
-func (fakeStatus) EngineReconcile(context.Context) (docker.ReconcileState, error) {
-	return docker.ReconcileState{}, errors.New("unknown verb")
+// The outbox: a guest that keeps none and never rings, unless a test gives it fakeOutbox.
+func (fakeStatus) OutboxTake(context.Context, []string) ([]outbox.Message, error) {
+	return nil, errors.New("unknown verb")
 }
-func (fakeStatus) SupportsEngineReconcile() bool { return false }
+func (fakeStatus) SupportsOutbox() bool   { return false }
+func (fakeStatus) Rings() <-chan struct{} { return nil }

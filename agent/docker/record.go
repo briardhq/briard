@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"briard.io/agent/appdir"
+	"briard.io/shared/notify"
 )
 
 // The record is what the engine ran, kept with the data so that an undo or a restore puts it
@@ -46,12 +47,11 @@ const (
 	globalEnv     = ProjectsMount + "/.env.global"
 )
 
-// The engine's config file, written before every start (Starting), and the reconcile's report,
-// where the guest agent finds it (State). Both in Dir, so /run ends them with the boot.
+// The engine's config file, written before every start (Starting): in Dir, so /run ends it with
+// the boot.
 const (
 	configPath  = Dir + "/daemon.json"
 	ConfigMount = SocketMount + "/daemon.json"
-	reportPath  = Dir + "/reconcile.json"
 )
 
 // ReconcileBudget bounds one reconcile: pulls are the long part. What has not come back when it
@@ -309,58 +309,35 @@ func Starting(ctx context.Context, x Executor) (bool, error) {
 // Report is a finished reconcile's: what it could not bring back, by Compose project or by
 // container name.
 type Report struct {
-	At   time.Time `json:"at"`
-	Down []string  `json:"down"`
+	Down []string
 }
 
-// ReconcileState is what the guest agent answers the host: whether a reconcile is due, whether
-// the engine is up to run it, and a finished one's report, once.
-type ReconcileState struct {
-	Due     bool    `json:"due"`
-	Running bool    `json:"running"`
-	Report  *Report `json:"report,omitempty"`
-}
-
-// State reads the reconcile's state, handing a finished one's report over once.
-func State(ctx context.Context, x Executor) (ReconcileState, error) {
-	var s ReconcileState
-	raw, err := x.ReadFile(reportPath)
-	switch {
-	case err == nil:
-		var r Report
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return s, fmt.Errorf("docker: read the reconcile's report: %w", err)
-		}
-		if out, err := x.Run(ctx, "rm", "-f", reportPath); err != nil {
-			return s, fmt.Errorf("docker: hand over the reconcile's report: %w: %s", err, strings.TrimSpace(string(out)))
-		}
-		s.Report = &r
-	case !errors.Is(err, fs.ErrNotExist):
-		return s, fmt.Errorf("docker: read the reconcile's report: %w", err)
+// Alert tells the household what a reconcile could not bring back: an event, since the
+// reconcile does not try again, and what is down stays down until they deploy it.
+func Alert(node string, down []string) notify.Alert {
+	return notify.Alert{
+		Key:      "docker-reconcile",
+		Kind:     notify.Event,
+		Severity: notify.Warning,
+		Title:    "Briard: some Docker projects did not come back",
+		Body: fmt.Sprintf("After the undo or restore of Docker on machine %s, briard could not bring back: %s. "+
+			"They are stopped; deploy them again in Arcane.", node, strings.Join(down, ", ")),
 	}
-	if s.Due, err = Due(x); err != nil {
-		return s, err
-	}
-	if s.Due {
-		_, err := x.Run(ctx, "systemctl", "is-active", "--quiet", EngineUnit)
-		s.Running = err == nil
-	}
-	return s, nil
 }
 
 // Reconcile makes the engine's store match the record, once: the images its tags named, the
 // containers made since removed, the projects that were up brought up on the files put back,
-// and the other containers that ran started. What it cannot bring back stays down and is named
-// in its report; it is not tried again. The copy is written when it ends, whatever it brought
-// back, so the next start is an ordinary one; an engine stopped before then leaves it due, and
-// the next start reconciles again.
+// and the other containers that ran started. What it cannot bring back stays down, is named in
+// its report and raised to the household (raise), and is not tried again. The copy is written
+// when it ends, whatever it brought back, so the next start is an ordinary one; an engine
+// stopped before then leaves it due, and the next start reconciles again.
 //
 // Compose is told to pull nothing (`pull_policy: always` would fetch the tag's image of today
 // over the one put back), to build what it builds (the store holds the latest build, not the
 // sample's), and to read Arcane's global variables before the project's own, as Arcane does
 // when it deploys: an env file named on the command line replaces the project's .env, so both
 // are named. A project whose files Compose cannot use stays down with the rest.
-func Reconcile(ctx context.Context, x Executor, now func() time.Time) (Report, error) {
+func Reconcile(ctx context.Context, x Executor, raise func(down []string) error) (Report, error) {
 	rec, err := x.ReadFile(RecordPath)
 	if err != nil {
 		return Report{}, fmt.Errorf("docker: read the record: %w", err)
@@ -381,7 +358,7 @@ func Reconcile(ctx context.Context, x Executor, now func() time.Time) (Report, e
 				rep.Down = append(rep.Down, c.Name)
 			}
 		}
-		return finish(ctx, x, rep, rec, now)
+		return finish(ctx, x, rep, rec, raise)
 	}
 
 	// The images: retagged where the store still has them, fetched by digest where it does not.
@@ -463,21 +440,18 @@ func Reconcile(ctx context.Context, x Executor, now func() time.Time) (Report, e
 		}
 	}
 
-	return finish(ctx, x, rep, rec, now)
+	return finish(ctx, x, rep, rec, raise)
 }
 
-// finish writes the reconcile's report and then the copy, past the budget: what it says is
-// what the household is told. The report first: an engine stopped between the two reconciles
-// again, and reports again.
-func finish(ctx context.Context, x Executor, rep Report, rec []byte, now func() time.Time) (Report, error) {
+// finish raises what did not come back and then writes the copy, past the budget: what it
+// raises is what the household is told. The raise first: a cut between the two reconciles
+// again, and raises again, where the other order could lose the one alert.
+func finish(ctx context.Context, x Executor, rep Report, rec []byte, raise func(down []string) error) (Report, error) {
 	ctx = context.WithoutCancel(ctx)
-	rep.At = now()
-	raw, err := json.Marshal(rep)
-	if err != nil {
-		return rep, err
-	}
-	if err := appdir.Write(ctx, x, reportPath, raw, "", "0644"); err != nil {
-		return rep, fmt.Errorf("docker: the reconcile's report: %w", err)
+	if len(rep.Down) > 0 {
+		if err := raise(rep.Down); err != nil {
+			return rep, fmt.Errorf("docker: raise what did not come back: %w", err)
+		}
 	}
 	return rep, writeDurable(ctx, x, CopyPath, rec)
 }
