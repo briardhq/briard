@@ -239,6 +239,19 @@ pkgs.testers.runNixOSTest {
         assert now["oidcMergeAccounts"]["value"] == "true", "the merging is not on for the first sign-in"
         for k in ("oidcScopes", "authLocalEnabled", "oidcClientSecret"):
             assert now[k]["source"] == "env", f"{k} is not the entry's: {now[k]}"
+        # A new project starts as ours, and the household can change what it starts as.
+        def templates():
+            code, _, body = through_proxy("/api/templates/default", extra=with_key)
+            assert code == 200, f"Arcane's templates: {code} {body}"
+            j = json.loads(body)
+            return j.get("data", j)
+        t = templates()
+        assert "image: caddy:2-alpine" in t["composeTemplate"] and t["envTemplate"] == "", f"a new project is not ours: {t}"
+        mine = {"composeContent": "services:\n  mine:\n    image: busybox\n", "envContent": "A=1\n"}
+        code, _, body = through_proxy("/api/templates/default", extra=with_key + " -X POST -H 'Content-Type: application/json' --data " + shlex.quote(json.dumps(mine)))
+        assert code == 200, f"Arcane could not keep the household's template: {code} {body}"
+        t = templates()
+        assert (t["composeTemplate"], t["envTemplate"]) == (mine["composeContent"], mine["envContent"]), f"the household's template: {t}"
         node1.succeed(f"test ! -e {admin_file}")
         words = node1.succeed(f"cat {DATA}/arcane/briard-phone")
         assert re.fullmatch(r"[a-z]+( [a-z]+){3}", words), f"the password is not four words: {words!r}"

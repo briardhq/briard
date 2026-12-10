@@ -1,0 +1,16 @@
+# A new project. Replace it with what you want to run; this one serves the
+# "website" folder of your Briard drive on port 8080.
+services:
+  web:
+    image: caddy:2-alpine
+    command: caddy file-server --root /srv --browse
+    ports:
+      - "8080:80"             # <port on this machine>:<port in the container>
+    volumes:
+      - /files/website:/srv   # your files: on the drive, left alone by an undo
+      - caddy-data:/data      # the container's own data: rolled back by an undo
+    mem_limit: 64m
+    restart: unless-stopped
+
+volumes:
+  caddy-data:

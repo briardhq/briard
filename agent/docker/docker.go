@@ -216,6 +216,9 @@ func Prepare(ctx context.Context, x Executor, m manifest.Manifest) error {
 	if !arcaneMounted(m) {
 		return fmt.Errorf("docker: the entry mounts no data directory %q at %s for Arcane", ArcaneDir, ArcaneData)
 	}
+	if err := writeTemplates(ctx, x); err != nil {
+		return err
+	}
 	dir := ArcaneDataDir
 	key := dir + "/" + KeyFile
 	raw, err := x.ReadFile(key)
