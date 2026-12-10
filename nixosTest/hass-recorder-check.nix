@@ -28,9 +28,9 @@
 #   8. The same read on the unchecked damaged copy, put back by hand: Home Assistant sets it aside
 #      and starts empty -- why the check must run before the copy is restored.
 #
-# Agent-less, like every rig that runs Home Assistant: the harness flags `--dbcheck` and
-# `--dbrestore` run the guest's own check and restore in line, as `--clock` runs the clock
-# sample. The 05:30 schedule, the background runner and the host's polling are unit-tested.
+# Agent-less, like every rig that runs Home Assistant: the harness flags `--harness-dbcheck`
+# and `--harness-dbrestore` run the guest's own check and restore in line, as `--harness-clock`
+# runs the clock sample. The 05:30 schedule, the background runner and the host's polling are unit-tested.
 { pkgs, guestModule, fixture }:
 
 let
@@ -116,7 +116,7 @@ pkgs.testers.runNixOSTest {
 
     def dbcheck():
         t0 = time.time()
-        out = node1.succeed("briard-guest-agent --dbcheck 2>/tmp/dbcheck.log")
+        out = node1.succeed("briard-guest-agent --harness-dbcheck 2>/tmp/dbcheck.log")
         rep = json.loads(out.strip().splitlines()[-1])
         print(f"dbcheck took {time.time() - t0:.1f}s: {rep}")
         print(node1.succeed("tail -20 /tmp/dbcheck.log"))
@@ -134,7 +134,7 @@ pkgs.testers.runNixOSTest {
     # quiesced whenever Home Assistant holds still, via the quiesce view of the briard integration,
     # which comes up after the API does (hass-payload records the trap).
     node1.wait_until_succeeds(f"{helper} ready", timeout=120)
-    node1.succeed("briard-guest-agent --clock=${fixture.name}")
+    node1.succeed("briard-guest-agent --harness-clock=${fixture.name}")
     # Also the first measurement: any verdict means the check opened a real read-only member with
     # immutable=1, through podman, with the sqlite of Home Assistant itself.
     rep = dbcheck()
@@ -147,7 +147,7 @@ pkgs.testers.runNixOSTest {
     node1.succeed(f"{helper} set sensor.b31_named before-damage")
     wait_row("sensor.b31_named", "before-damage")
     named = row("${db}", 0, "sensor.b31_named", "before-damage")
-    node1.succeed("briard-guest-agent --clock=${fixture.name}")
+    node1.succeed("briard-guest-agent --harness-clock=${fixture.name}")
     fresh = members("clock")[-1]
     meta = json.loads(node1.succeed(f"cat ${ring}/{fresh}.json"))
     assert meta["consistency"] == "quiesced", f"the clock sample is {meta['consistency']}; the check reads only quiesced copies"
@@ -192,7 +192,7 @@ pkgs.testers.runNixOSTest {
 
     # ---- 5. A restore that cannot stage changes nothing, and Home Assistant runs again ----
     node1.succeed("mkdir ${root}.dbrestore")
-    node1.fail(f"briard-guest-agent --dbrestore={cand} 2>/tmp/refused.log")
+    node1.fail(f"briard-guest-agent --harness-dbrestore={cand} 2>/tmp/refused.log")
     print(node1.succeed("tail -5 /tmp/refused.log"))
     node1.succeed("grep -q 'nothing was changed' /tmp/refused.log")
     for u in units:
@@ -203,7 +203,7 @@ pkgs.testers.runNixOSTest {
     node1.succeed("rmdir ${root}.dbrestore")
 
     # ---- 6. The restore ----
-    node1.succeed(f"briard-guest-agent --dbrestore={cand}")
+    node1.succeed(f"briard-guest-agent --harness-dbrestore={cand}")
     healthy()
     assert quick("${db}", 0) == "ok", f"the restored database does not pass quick_check: {quick('${db}', 0)}"
     assert row("${db}", 0, "sensor.b31_named", "before-damage") == named, "the history from before the damage is not back"

@@ -209,7 +209,7 @@ pkgs.testers.runNixOSTest {
         assert "NT_STATUS_LOGON_FAILURE" in out, out
         # The account as the agent writes it admits a real client, with no restart of Samba.
         samba_started = primary.succeed("systemctl show -p ActiveEnterTimestampMonotonic briard-files-samba.service").strip()
-        primary.succeed(f"briard-guest-agent --drive-account {pw}")
+        primary.succeed(f"briard-guest-agent --harness-drive-account {pw}")
         assert primary.succeed("stat -c %a /run/briard/files-drive/smbpasswd").strip() == "600"
         out = browser.succeed(smb("ls", pw))
         assert "Dummy" in out, f"the share's top is:\n{out}"

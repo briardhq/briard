@@ -398,7 +398,7 @@ let
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = "${config.briard.pivot.binDir}/briard-guest-agent --write-units";
+          ExecStart = "${config.briard.pivot.binDir}/briard-guest-agent --harness-write-units";
         };
       };
       # ── The harness as the host's stand-in, for the inbound channel ───────────────────────
@@ -413,7 +413,7 @@ let
         wantedBy = [ "multi-user.target" ];
         after = [ "briard-test-write-units.service" ];
         serviceConfig = {
-          ExecStart = "${config.briard.pivot.binDir}/briard-guest-agent run --inbound-listen";
+          ExecStart = "${config.briard.pivot.binDir}/briard-guest-agent run --harness-inbound-listen";
           # The listener owns the socket for the machine's whole life and a restart rebinds it.
           # Nothing here is a promoter chain member, so a failure costs the channel, never the node.
           Restart = "always";

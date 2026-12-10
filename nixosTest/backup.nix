@@ -13,8 +13,8 @@
 # files go in as a snapshot of their own, tagged and on their own path, which a "latest" app
 # restore passes over and the next night builds on.
 #
-# Agent-less, as every lib.nix mkNode rig is: `briard-guest-agent --backup` runs the backup in line
-# (the product starts it in the background through the host's verb), and `backup-store` serves
+# Agent-less, as every lib.nix mkNode rig is: `briard-guest-agent --harness-backup` runs the
+# backup in line (the product starts it in the background through the host's verb), and `backup-store` serves
 # agent/host's store on loopback with no agent around it. The 02:00 schedule, the key's rules and
 # the host's facts are unit-tested.
 { pkgs, guestModule, fixture }:
@@ -76,10 +76,10 @@ pkgs.testers.runNixOSTest {
         # hour from the newest member), but this in-line take can, and the backup would then read
         # "the newest member" off the alphabet. A full second later is a later second.
         time.sleep(1)
-        node1.succeed("briard-guest-agent --clock=${fixture.name}")
+        node1.succeed("briard-guest-agent --harness-clock=${fixture.name}")
 
     def backup(ok=True):
-        out = node1.succeed("briard-guest-agent --backup=${url} 2>/tmp/backup.log")
+        out = node1.succeed("briard-guest-agent --harness-backup=${url} 2>/tmp/backup.log")
         print(node1.succeed("tail -5 /tmp/backup.log"))
         rep = json.loads(out.strip().splitlines()[-1])
         print(f"backup: {rep}")
@@ -167,7 +167,7 @@ pkgs.testers.runNixOSTest {
     # The first night, by id (the next the retention would prune, so a stale id must still name
     # it while it is there): a read-only subvolume in the ring with that night's payload and the
     # sidecar naming its manifest, beside the members the ring took itself.
-    member = node1.succeed(f"briard-guest-agent --backup-restore=${url} -app ${fixture.name} -snapshot {first['snapshot']}").strip()
+    member = node1.succeed(f"briard-guest-agent --harness-backup-restore=${url} -app ${fixture.name} -snapshot {first['snapshot']}").strip()
     assert member.startswith("/var/lib/briard/data/.snapshots/${fixture.name}-from-backup-"), f"member {member}"
     got = node1.succeed(f"cat {member}/${fixture.dataDir}/payload.txt").strip()
     assert got == "first", f"the member holds {got!r}, want the first night's"
@@ -178,7 +178,7 @@ pkgs.testers.runNixOSTest {
     assert not side.get("pending"), "a member from the backup is pending nothing"
     # The night that is not there is a refusal, and the ring is as it was.
     before = node1.succeed("ls /var/lib/briard/data/.snapshots").split()
-    node1.fail(f"briard-guest-agent --backup-restore=${url} -app nothing-installed -snapshot {first['snapshot']}")
+    node1.fail(f"briard-guest-agent --harness-backup-restore=${url} -app nothing-installed -snapshot {first['snapshot']}")
     assert node1.succeed("ls /var/lib/briard/data/.snapshots").split() == before, "a refused night changed the ring"
     node1.fail("test -e /run/briard/backup.password")
 
@@ -193,8 +193,8 @@ pkgs.testers.runNixOSTest {
     refused = backup(ok=False)
     assert refused.get("wrongKey") and not refused.get("snapshot"), f"a foreign repository was not named: {refused}"
     assert len(node1.succeed("ls '${folder2}/snapshots' 2>/dev/null || true").split()) == 0, "a foreign repository was written"
-    node1.fail("briard-guest-agent --backup-adopt=${url} -key not-the-key")
-    node1.succeed("briard-guest-agent --backup-adopt=${url} -key earlier-key")
+    node1.fail("briard-guest-agent --harness-backup-adopt=${url} -key not-the-key")
+    node1.succeed("briard-guest-agent --harness-backup-adopt=${url} -key earlier-key")
     node1.fail("test -e /run/briard/backup.adopt")
     adopted = backup()
     # Both keys open it now: ours (the night above wrote under it) and the earlier household's.
@@ -232,7 +232,7 @@ pkgs.testers.runNixOSTest {
     node1.succeed(f"cmp {area}/photo.jpg /tmp/readme-files/run/briard/backup/files/{app}/photo.jpg")
     # "latest" is the newest data snapshot, though the files one is newer: the restore gets the
     # app data as that snapshot holds it.
-    member = node1.succeed(f"briard-guest-agent --backup-restore=${url} -app {app} -snapshot latest").strip()
+    member = node1.succeed(f"briard-guest-agent --harness-backup-restore=${url} -app {app} -snapshot latest").strip()
     got = node1.succeed(f"cat {member}/${fixture.dataDir}/payload.txt").strip()
     want = plain(f"dump {asnap['id']} /run/briard/backup/data/{app}/${fixture.dataDir}/payload.txt", repo="'${folder2}'").strip()
     assert got == want, f"a latest restore holds {got!r}, the newest app night {want!r}"

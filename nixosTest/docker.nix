@@ -341,7 +341,7 @@ pkgs.testers.runNixOSTest {
         docker("run -d --name hand --restart always briard-test-web:1")
         pc.wait_until_succeeds(f"curl -fsS http://{VIP}:18081/ | grep -qx one", timeout=60)
         pc.succeed(f"curl -fsS http://{VIP}:18081/greeting | grep -qx hello")
-        took = node1.succeed("briard-guest-agent --clock=docker 2>&1")
+        took = node1.succeed("briard-guest-agent --harness-clock=docker 2>&1")
         found = re.search(r"took (\S+)", took)
         assert found, f"the clock sample said: {took}"
         member = "/var/lib/briard/data/.snapshots/" + found.group(1)

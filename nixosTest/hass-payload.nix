@@ -258,7 +258,7 @@ pkgs.testers.runNixOSTest {
     assert sidecar["trigger"] == "start", sidecar
 
     # The start is evaluated after its boot. The pre-start hook writes the sample pending; only
-    # the evaluator of the long-running agent (here the harness --inbound-listen) clears it, with
+    # the evaluator of the long-running agent (here --harness-inbound-listen) clears it, with
     # the app health of the boot (/api/config through our token, for Home Assistant). A pending
     # sample left behind, or one without that verdict, means the evaluator never ran or never
     # reached the app. The health match is what fails when the evaluator does not run (only it
@@ -321,9 +321,9 @@ pkgs.testers.runNixOSTest {
         "${ha}/api/briard/quiesce",
         timeout=120,
     )
-    # The trigger is the harness (`--clock` supplies what the host would); everything under it is
-    # the product path.
-    node1.succeed("briard-guest-agent --clock=home-assistant")
+    # The trigger is the harness (`--harness-clock` supplies what the host would); everything
+    # under it is the product path.
+    node1.succeed("briard-guest-agent --harness-clock=home-assistant")
     nightlies = node1.succeed(
         "ls -1 /var/lib/briard/data/.snapshots | grep '^home-assistant-clock-' || true"
     ).split()

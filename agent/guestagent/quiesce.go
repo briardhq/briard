@@ -112,8 +112,8 @@ func quiescedMember(ctx context.Context, x Executor, run func(string, ...string)
 }
 
 // TakeClockMember is the quiesced take for a guest with no host — the same accommodation
-// `--inbound-listen` and `--write-units` make, and for the same reason. In the product this verb
-// arrives from the host, which owns the cadence and renders the sidecar
+// `--harness-inbound-listen` and `--harness-write-units` make, and for the same reason. In the
+// product this verb arrives from the host, which owns the cadence and renders the sidecar
 // (agent/host/clocksample.go). The rigs that get Home Assistant running are agent-less, so without
 // this the one thing that can silently drift under us — Home Assistant's own recorder lock, an
 // internal API — would have no coverage on a real HA at all, and an L0 run would prove nothing
