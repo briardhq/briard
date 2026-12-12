@@ -404,6 +404,8 @@ func runGuest(ctx context.Context) error {
 	// after the first verb is a set the units bring-up starts cannot exec (briard-node-storage names
 	// the committed path directly). BinCommit says why in full.
 	guestfirmware.BinCommit(ctx, x, log.Printf)
+	// The deadman runs the committed agent too, and a commit does not restart it.
+	guestagent.RefreshDeadman(ctx, x)
 
 	go func() {
 		<-ctx.Done()

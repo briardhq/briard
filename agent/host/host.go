@@ -1474,10 +1474,6 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	// The cloud calls in flight, off the loop (below): nil when none.
 	var reporting chan reportResult
 	var uploading chan uploadResult
-	// What the guest did while this agent was away (deadman.episode): asked at the start of the
-	// connection and twice more over the next minute, because the deadman leaves its record on
-	// its own 15 s tick after the first contact -- then never, this connection.
-	episodeAsks := []int{0, 6, 12}
 	// The alert store generation the guest's copy was last taken at; none yet, this connection.
 	alertsPushed := -1
 	backupPushed := ""  // the page's backup view last pushed on this connection (backup.go)
@@ -1812,9 +1808,6 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		}
 		alerter.observe(ctx, cl, time.Now()) // edge-triggered redundancy warning (nil-safe on witness/single-node)
 		cfg.beat.Beat()
-		if slices.Contains(episodeAsks, cycle) {
-			cfg.collectDeadmanEpisode(ctx, r, n, logf)
-		}
 		cycle++
 		ca.observe(ctx, n, cfg.Node, time.Now(), logf)        // one 5s-bounded read every clockReadEvery
 		cfg.sleep.observe(ctx, n, cfg.Node, time.Now(), logf) // two power reads: a sleep since the last tick is an event

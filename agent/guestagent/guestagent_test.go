@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"briard.io/agent/drbd"
-	"briard.io/agent/guestagent/deadman"
 	"briard.io/agent/guestfirmware"
 	"briard.io/agent/hass"
 	"briard.io/agent/mosquitto"
@@ -2308,37 +2307,6 @@ func TestMDNSOtherReadsTheProxyRecordAndIsEmptyWhenNoneWasHeard(t *testing.T) {
 	}
 }
 
-// deadman.episode hands over what the deadman left and forgets it: the second read says nothing,
-// so the host records an episode once. An absent file is the ordinary answer, not an error.
-func TestDeadmanEpisodeIsHandedOverOnce(t *testing.T) {
-	deadmanLastEpisodePath = filepath.Join(t.TempDir(), "last-episode.json")
-	call := func() deadmanEpisodeReply {
-		t.Helper()
-		out, err := dispatch(&fakeExec{})(context.Background(), verbDeadmanEpisode, []byte(`{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out.(deadmanEpisodeReply)
-	}
-	if r := call(); r.Found {
-		t.Fatalf("nothing waited, yet found: %+v", r)
-	}
-	last := deadman.LastEpisode{Since: time.Unix(1000, 0).UTC(), Until: time.Unix(4000, 0).UTC(), Reboots: 2}
-	if err := (deadman.FileState{Path: filepath.Join(filepath.Dir(deadmanLastEpisodePath), "episode.json")}).SaveLast(last); err != nil {
-		t.Fatal(err)
-	}
-	r := call()
-	if !r.Found || r.Episode.Reboots != 2 || !r.Episode.Since.Equal(last.Since) || !r.Episode.Until.Equal(last.Until) {
-		t.Fatalf("handed over %+v, want %+v", r, last)
-	}
-	if r := call(); r.Found {
-		t.Fatalf("the episode was handed over twice: %+v", r)
-	}
-	if _, err := os.Stat(deadmanLastEpisodePath); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the handed-over episode was not forgotten: %v", err)
-	}
-}
-
 // dashboard.alerts writes the host's alert store for the page, the same way as the casa view:
 // beside its final name and moved in. A payload that is not a list of records is refused before
 // anything is written.
@@ -2657,5 +2625,43 @@ func TestMemorySwapAddsAndDropsZramDevices(t *testing.T) {
 	}
 	if !slices.Contains(guestCapabilities, verbMemorySwap) || isAct(verbMemorySwap) {
 		t.Error("memory.swap must be advertised and must run beside an act")
+	}
+}
+
+// The deadman is restarted only when what it runs is a binary a commit replaced, which /proc names
+// "... (deleted)". Not running, running the committed binary by any spelling of its path, or
+// unreadable: left alone, since a deadman restarted at every start of a looping agent would never
+// reach its next tick.
+func TestTheDeadmanIsRestartedOnlyWhenItsBinaryWasReplaced(t *testing.T) {
+	procRoot = t.TempDir()
+	t.Cleanup(func() { procRoot = "/proc" })
+	committed := "/var/lib/briard-bin/briard-guest-agent"
+	for _, c := range []struct {
+		name, pid, exe string // exe "" leaves the process without an exe link
+		restart        bool
+	}{
+		{"not running", "0", "", false},
+		{"running the committed binary", "41", committed, false},
+		{"running it by the path under a bind mount", "44", "/scratch" + committed, false},
+		{"running the binary a commit replaced", "42", committed + " (deleted)", true},
+		{"unreadable", "43", "", false},
+	} {
+		if c.exe != "" {
+			if err := os.MkdirAll(filepath.Join(procRoot, c.pid), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(c.exe, filepath.Join(procRoot, c.pid, "exe")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		x := &fakeExec{output: []byte(c.pid + "\n")}
+		RefreshDeadman(context.Background(), x)
+		restarted := slices.ContainsFunc(x.runs, func(r []string) bool { return slices.Contains(r, "try-restart") })
+		if restarted != c.restart {
+			t.Errorf("%s: restarted %t, want %t (ran %v)", c.name, restarted, c.restart, x.runs)
+		}
+		if restarted && !slices.Equal(x.runs[len(x.runs)-1], []string{"systemctl", "--no-block", "try-restart", deadmanUnit}) {
+			t.Errorf("%s: ran %v, want a try-restart that does not wait", c.name, x.runs[len(x.runs)-1])
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"briard.io/agent/guestagent/deadman"
 	"briard.io/agent/guestagent/outbox"
 	"briard.io/shared/notify"
 )
@@ -132,6 +133,39 @@ func TestOnlyAnEventFromTheGuestIsDelivered(t *testing.T) {
 	cfg.takeOutbox(context.Background(), g, c, at.Add(5*time.Second), n, t.Logf)
 	if len(g.msgs) != 0 {
 		t.Fatalf("left %v: a refused message is handed over again", g.msgs)
+	}
+}
+
+// The guest reports, the host alerts. A stretch the guest spent without the host agent reaches
+// the owner as one event in the host's words, saying how long and what the guest did; an
+// episode that does not parse, or that ends before it starts, raises nothing.
+func TestTheDeadmansEpisodeIsTheHostsAlert(t *testing.T) {
+	cfg, n := Config{Node: "n1"}, &fakeNotifier{}
+	since := time.Date(2026, 10, 7, 3, 0, 0, 0, time.UTC)
+	g := &fakeOutbox{msgs: []outbox.Message{
+		message(t, "1.json", outbox.KindDeadmanEpisode, deadman.LastEpisode{Since: since, Until: since.Add(47 * time.Minute), Reboots: 2}),
+		message(t, "2.json", outbox.KindDeadmanEpisode, deadman.LastEpisode{Since: since, Until: since.Add(-time.Minute)}),
+		message(t, "3.json", outbox.KindDeadmanEpisode, deadman.LastEpisode{Until: since}),
+		{ID: "4.json", Kind: outbox.KindDeadmanEpisode, Payload: json.RawMessage(`"not an episode"`)},
+	}}
+	c := &outboxCollector{owed: true}
+	at := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	cfg.takeOutbox(context.Background(), g, c, at, n, t.Logf)
+	if len(n.alerts) != 1 {
+		t.Fatalf("delivered %+v; want the one good episode", n.alerts)
+	}
+	al := n.alerts[0]
+	if al.Key != "host-unreachable" || al.Kind != notify.Event || al.Severity != notify.Warning {
+		t.Errorf("alert = %+v, want the host-unreachable warning event", al)
+	}
+	for _, want := range []string{"n1", "47m", "restarted itself 2 times"} {
+		if !strings.Contains(al.Body, want) {
+			t.Errorf("body does not say %q: %q", want, al.Body)
+		}
+	}
+	cfg.takeOutbox(context.Background(), g, c, at.Add(5*time.Second), n, t.Logf)
+	if len(g.msgs) != 0 || len(n.alerts) != 1 {
+		t.Fatalf("left %v, alerts %d: an episode is told once, a refused one is not handed over again", g.msgs, len(n.alerts))
 	}
 }
 

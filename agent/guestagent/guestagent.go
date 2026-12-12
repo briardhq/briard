@@ -338,10 +338,6 @@ const (
 	// storage.free reports the image store's filesystem (free, total bytes): what the host's
 	// free-space gate reads before a pull starts. The guest measures; the host refuses.
 	verbStorageFree = "storage.free"
-	// deadman.episode hands the host the last stretch the guest spent without it (what the
-	// deadman did, from when to when), and forgets it: the guest reports, the host alerts. An
-	// empty reply means nothing happened since the host last asked.
-	verbDeadmanEpisode = "deadman.episode"
 	// storage.grow takes the state disk's filesystem out to the size the host just grew the disk
 	// to (a thick file extended, then QEMU's block_resize): it waits for the kernel to see the new
 	// size, then resize2fs, online. The host decided and paid; the guest only fills the space.
@@ -569,7 +565,7 @@ var guestCapabilities = []string{
 	verbFilesTick, verbFilesTickResult, verbOutboxTake,
 	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupResult, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
 	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBCheckResult, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
-	verbAppPulling, verbStorageFree, verbStorageGrow, verbVolumeGrow, verbVolumeShrink, verbVolumeFree, verbMemoryOnline, verbMemoryRead, verbMemorySwap, verbDeadmanEpisode,
+	verbAppPulling, verbStorageFree, verbStorageGrow, verbVolumeGrow, verbVolumeShrink, verbVolumeFree, verbMemoryOnline, verbMemoryRead, verbMemorySwap,
 	verbOSSystem, verbOSState, guestfirmware.VerbOSPowerOff,
 	verbReactorPause, verbReactorResume, verbReactorEvict,
 	verbCertWrite, verbCertRead,
@@ -599,7 +595,7 @@ var besideActs = map[string]bool{
 	verbAppHealth: true, verbAppHealthOf: true, verbAppInstalled: true,
 	verbAppList: true, verbDataMembers: true, verbNetVIP: true, verbNetMDNSPublished: true,
 	verbNetMDNSOther: true, verbResources: true, verbStorageFree: true, verbVolumeFree: true, verbCertRead: true,
-	verbReactorActive: true, verbOSSystem: true, verbOSState: true, verbDeadmanEpisode: true,
+	verbReactorActive: true, verbOSSystem: true, verbOSState: true,
 	verbHassReadiness: true, verbMosquittoProbe: true, verbHassDBCheck: true,
 	verbHassDBCheckResult: true, verbAppPending: true, verbDataBackup: true,
 	verbDataBackupResult: true, verbDataBackupKey: true, verbDataBackupList: true,
@@ -1612,28 +1608,6 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 				return nil, fmt.Errorf("%s: %w", verbAppPulling, err)
 			}
 			return nil, nil
-		case verbDeadmanEpisode:
-			// Read, then remove: the host records what it is told, so a second read must say
-			// nothing. A missing file is the common answer and not an error.
-			path := deadmanLastEpisodePath
-			b, err := os.ReadFile(path)
-
-			if errors.Is(err, os.ErrNotExist) {
-				return deadmanEpisodeReply{}, nil
-			}
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", verbDeadmanEpisode, err)
-			}
-			var r deadmanEpisodeReply
-			if err := json.Unmarshal(b, &r.Episode); err != nil {
-				_ = os.Remove(path) // unreadable: nothing the host can record; do not serve it forever
-				return nil, fmt.Errorf("%s: %s: %w", verbDeadmanEpisode, path, err)
-			}
-			r.Found = true
-			if err := os.Remove(path); err != nil {
-				return nil, fmt.Errorf("%s: forget %s: %w", verbDeadmanEpisode, path, err)
-			}
-			return r, nil
 		case verbStorageFree:
 			// The image store's filesystem, in bytes, from df -- the one tool that answers the
 			// question the same way on every root filesystem the guest might have.
@@ -2199,10 +2173,6 @@ func StampMtime(path string) time.Time {
 // without being shared or overwritten across nodes.
 const deadmanStatePath = "/var/lib/briard-deadman/episode.json"
 
-// deadmanLastEpisodePath is where the deadman leaves a finished episode for the host
-// (deadman.episode). A variable so a test can point the verb at a file of its own.
-var deadmanLastEpisodePath = deadman.FileState{Path: deadmanStatePath}.LastPath()
-
 // RunDeadman runs the host-agent deadman as its own long-running process, the briard-deadman
 // guest unit, so the guest agent's restart loop while the host is down cannot reset the timer.
 // Once the contact stamp ServeStamped bumps shows the host agent silent past T_deadman
@@ -2259,12 +2229,48 @@ func RunDeadman(ctx context.Context) error {
 		},
 		// The deadman raises no alert of its own: its only way out of the house is the host
 		// agent, the thing that is down when it acts. It logs (this process's stderr, the guest's
-		// journal, the serial console) and leaves the finished episode beside its state file
-		// for the host to collect (the deadman.episode verb) and turn into the owner's alert.
+		// journal, the serial console) and puts the finished episode in the outbox, for the host
+		// to take and turn into the owner's alert.
 		Logf:  func(f string, a ...any) { fmt.Fprintf(os.Stderr, "briard-deadman: "+f+"\n", a...) },
-		State: deadman.FileState{Path: deadmanStatePath},
+		State: deadman.FileState{Path: deadmanStatePath, Outbox: outbox.Dir},
 	}
 	return mon.Run(ctx)
+}
+
+// deadmanUnit is the deadman's unit, baked into the image (guest-image/disk-image.nix).
+const deadmanUnit = "briard-deadman.service"
+
+// procRoot is /proc; a variable so a test can stand a process in.
+var procRoot = "/proc"
+
+// RefreshDeadman restarts the deadman when the binary it runs has been replaced. Its unit runs
+// <binDir>/briard-guest-agent, and nothing in a dress restarts it: a commit renames a new file
+// over that path, and the deadman keeps running the one it replaced until the guest reboots, so
+// a fix to it reaches no running node before then. The kernel names a running binary that is no
+// longer in any directory "<path> (deleted)", which is the one thing read here, never the path's
+// spelling, which the guest's bind mounts decide. Asked at every start, after the commit, and
+// acted on only when stale: the agent restarts in a loop while the host is away, and a deadman
+// restarted at each of those would never reach its next tick. A restart neither fires it nor
+// resets its backoff: its episode is on the state disk and its contact is the stamp's mtime.
+// --no-block, so this start never waits on another unit's stop.
+func RefreshDeadman(ctx context.Context, x Executor) {
+	out, err := x.Run(ctx, "systemctl", "show", "-p", "MainPID", "--value", deadmanUnit)
+	pid := strings.TrimSpace(string(out))
+	if err != nil || pid == "" || pid == "0" {
+		return // not running: it starts on the committed binary when it does
+	}
+	exe, err := os.Readlink(filepath.Join(procRoot, pid, "exe"))
+	if err != nil {
+		log.Printf("deadman: could not read what it runs (%v); left as it is", err)
+		return
+	}
+	if !strings.HasSuffix(exe, " (deleted)") {
+		return
+	}
+	log.Printf("deadman: it runs %s, replaced by a commit; restarting it", exe)
+	if out, err := x.Run(ctx, "systemctl", "--no-block", "try-restart", deadmanUnit); err != nil {
+		log.Printf("deadman: restart failed: %v: %s", err, strings.TrimSpace(string(out)))
+	}
 }
 
 // reactorPath is where the agent drops drbd-reactor's promoter snippet. On tmpfs: the host
@@ -3616,25 +3622,6 @@ func (g *Client) StorageFree(ctx context.Context) (free, total int64, err error)
 
 // SupportsStorageFree reports whether the guest can measure its image store.
 func (g *Client) SupportsStorageFree() bool { return g.Supports(verbStorageFree) }
-
-// deadmanEpisodeReply is deadman.episode's answer: Found false when nothing waited.
-type deadmanEpisodeReply struct {
-	Found   bool                `json:"found"`
-	Episode deadman.LastEpisode `json:"episode"`
-}
-
-// DeadmanEpisode collects (and makes the guest forget) the last stretch it spent without the
-// host agent. ok is false when there was none.
-func (g *Client) DeadmanEpisode(ctx context.Context) (deadman.LastEpisode, bool, error) {
-	var r deadmanEpisodeReply
-	if err := g.c.Call(ctx, verbDeadmanEpisode, struct{}{}, &r); err != nil {
-		return deadman.LastEpisode{}, false, err
-	}
-	return r.Episode, r.Found, nil
-}
-
-// SupportsDeadmanEpisode reports whether the guest hands over its deadman episodes.
-func (g *Client) SupportsDeadmanEpisode() bool { return g.Supports(verbDeadmanEpisode) }
 
 // StorageGrow has the guest fill its state disk, which the host has just grown to size bytes.
 func (g *Client) StorageGrow(ctx context.Context, size int64) error {

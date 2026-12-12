@@ -2,11 +2,13 @@ package deadman
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"briard.io/agent/guestagent/outbox"
 )
 
 // memState is an in-memory StateStore for the driver tests.
@@ -275,7 +277,7 @@ func TestMonitorLastContactArmsOnFirstContact(t *testing.T) {
 
 // FileState round-trips the episode (the cross-reboot backoff persistence).
 func TestFileStateRoundTrip(t *testing.T) {
-	fs := FileState{Path: filepath.Join(t.TempDir(), "sub", "episode.json")}
+	fs := FileState{Path: filepath.Join(t.TempDir(), "sub", "episode.json"), Outbox: filepath.Join(t.TempDir(), "outbox")}
 	if fs.Load().Attempt != 0 {
 		t.Error("absent file should load a zero episode")
 	}
@@ -286,16 +288,18 @@ func TestFileStateRoundTrip(t *testing.T) {
 	if got := fs.Load(); got.Attempt != want.Attempt || !got.LastReboot.Equal(want.LastReboot) || !got.Since.Equal(want.Since) {
 		t.Errorf("round-trip = %+v, want %+v", got, want)
 	}
-	// The finished episode lands beside it, where the guest agent collects it.
+	// The finished episode goes to the outbox, as its own kind, for the host to take.
 	last := LastEpisode{Since: want.Since, Until: time.Unix(2000, 0).UTC(), Reboots: 4}
 	if err := fs.SaveLast(last); err != nil {
 		t.Fatalf("SaveLast: %v", err)
 	}
-	if fs.LastPath() != filepath.Join(filepath.Dir(fs.Path), "last-episode.json") {
-		t.Errorf("LastPath = %s", fs.LastPath())
+	ms, err := outbox.Take(fs.Outbox, nil)
+	if err != nil || len(ms) != 1 || ms[0].Kind != outbox.KindDeadmanEpisode {
+		t.Fatalf("the outbox holds %+v (%v), want one %s", ms, err, outbox.KindDeadmanEpisode)
 	}
-	if _, err := os.Stat(fs.LastPath()); err != nil {
-		t.Errorf("SaveLast wrote nothing at %s: %v", fs.LastPath(), err)
+	var got LastEpisode
+	if err := json.Unmarshal(ms[0].Payload, &got); err != nil || !got.Since.Equal(last.Since) || !got.Until.Equal(last.Until) || got.Reboots != last.Reboots {
+		t.Errorf("the outbox's episode = %+v (%v), want %+v", got, err, last)
 	}
 }
 

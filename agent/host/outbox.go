@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"briard.io/agent/guestagent/deadman"
 	"briard.io/agent/guestagent/outbox"
 	"briard.io/shared/notify"
 )
@@ -17,7 +18,8 @@ import (
 // taken again: delivery is at least once.
 //
 // The guest runs the household's containers, so what it sends is held to what it may say: an
-// alert, one-off (an event; a condition it opened would stay open if it died), within a size.
+// alert, one-off (an event; a condition it opened would stay open if it died), or the deadman's
+// episode, whose words are the host's (hostUnreachableAlert); either within a size.
 // An event under the key of a host condition hides that condition the way the dashboard's
 // Dismiss does, which the guest may already do; it resolves nothing and stops no delivery.
 
@@ -95,6 +97,18 @@ func (cfg Config) deliver(ctx context.Context, m outbox.Message, n notify.Notifi
 		}
 		logf("outbox: the guest raised %s: %s", a.Key, a.Title)
 		fireAlert(ctx, n, logf, a)
+	case outbox.KindDeadmanEpisode:
+		var ep deadman.LastEpisode
+		if err := json.Unmarshal(m.Payload, &ep); err != nil {
+			logf("outbox: refused %s: %v", m.ID, err)
+			return
+		}
+		if ep.Since.IsZero() || ep.Until.Before(ep.Since) {
+			logf("outbox: refused %s: an episode runs from a time to one no earlier (%s to %s)", m.ID, ep.Since, ep.Until)
+			return
+		}
+		logf("outbox: the guest's deadman reports this agent unreachable from %s to %s, %d reboot(s)", ep.Since.Format(time.RFC3339), ep.Until.Format(time.RFC3339), ep.Reboots)
+		fireAlert(ctx, n, logf, hostUnreachableAlert(cfg.Node, ep))
 	default:
 		logf("outbox: refused %s: no kind %q", m.ID, m.Kind)
 	}

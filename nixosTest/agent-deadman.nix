@@ -167,6 +167,15 @@ pkgs.testers.runNixOSTest {
     host.wait_until_succeeds("curl -fsS http://192.168.1.100/healthz", timeout=300)
     print(f"guest came back: pid {qemu_before} -> {qemu_after}, converged and serving")
 
+    # 3b) ...and the household is told. The deadman, its own process, puts the finished episode in
+    # the guest's outbox once the host is back; the guest agent rings, and the host takes it and
+    # raises the alert. A deadman that cannot write the spool, or a put the ring misses, ends here.
+    host.wait_until_succeeds(
+        "journalctl -u briard-agent | grep -q \"outbox: the guest's deadman reports this agent unreachable .*, 1 reboot(s)\"",
+        timeout=180,
+    )
+    print("the deadman's episode reached the host through the outbox")
+
     # 4) The guest agent did not spend the outage crash-looping. It serves one host connection and
     # exits on EOF (Restart=always puts it back on a freshly opened port); with the host end gone
     # for good every reopen EOFs the instant it is read, ~48 restarts in 30s without a pause. It

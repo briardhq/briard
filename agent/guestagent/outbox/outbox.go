@@ -30,6 +30,10 @@ const Dir = "/var/lib/briard-outbox"
 // KindAlert is an alert for the host to deliver as it is: the payload is a notify.Alert.
 const KindAlert = "alert"
 
+// KindDeadmanEpisode is a stretch the guest spent without the host agent, over: the payload is a
+// deadman.LastEpisode, which the host turns into the household's alert.
+const KindDeadmanEpisode = "deadman.episode"
+
 // MaxTake is the most messages one take hands over; the rest wait for the next.
 const MaxTake = 16
 

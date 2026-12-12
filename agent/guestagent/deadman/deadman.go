@@ -7,6 +7,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"briard.io/agent/guestagent/outbox"
 )
 
 // Episode is the persisted backoff state for one degraded stretch. It survives a deadman reboot
@@ -20,11 +22,11 @@ type Episode struct {
 }
 
 // LastEpisode is a degraded stretch that is over: what the guest did while the host agent was
-// unreachable, kept for the host to collect at its next contact. The guest reports, the host
-// alerts: the deadman has nobody to tell (its only channel out of the house is the host agent,
-// the thing that was down), so it records, and the host, once back, turns the record into the
-// owner's alert. Consumed by the host's read (the guest agent's deadman.episode verb), so it is
-// told once.
+// unreachable, put in the guest's outbox for the host to take at its next contact. The guest
+// reports, the host alerts: the deadman has nobody to tell (its only channel out of the house is
+// the host agent, the thing that was down), so it records, and the host, once back, turns the
+// record into the owner's alert. The outbox hands it over until the host acknowledges it, so it
+// is told once.
 type LastEpisode struct {
 	Since   time.Time `json:"since"`
 	Until   time.Time `json:"until"`
@@ -32,7 +34,7 @@ type LastEpisode struct {
 }
 
 // StateStore persists the Episode across a reboot, and the LastEpisode across the gap until the
-// host collects it. FileState is the production impl; tests inject an in-memory one.
+// host takes it. FileState is the production impl; tests inject an in-memory one.
 type StateStore interface {
 	Load() Episode
 	Save(Episode) error
@@ -229,22 +231,12 @@ func (m *Monitor) evaluate(ctx context.Context, now time.Time, ep Episode, degra
 }
 
 // FileState persists the Episode as JSON at Path — a node-local path outside the replicated DRBD
-// volume, so it survives a reboot without being shared/overwritten across nodes — and the
-// LastEpisode beside it (LastPath), where the guest agent collects it for the host.
-type FileState struct{ Path string }
-
-// LastPath is where a finished episode waits for the host: beside the live one.
-func (f FileState) LastPath() string { return dir(f.Path) + "/last-episode.json" }
+// volume, so it survives a reboot without being shared/overwritten across nodes — and puts the
+// LastEpisode in the outbox at Outbox (outbox.Dir), which the guest agent rings the host about.
+type FileState struct{ Path, Outbox string }
 
 func (f FileState) SaveLast(last LastEpisode) error {
-	if err := os.MkdirAll(dir(f.Path), 0o755); err != nil {
-		return err
-	}
-	b, err := json.Marshal(last)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(f.LastPath(), b, 0o644)
+	return outbox.Put(f.Outbox, outbox.KindDeadmanEpisode, last)
 }
 
 func (f FileState) Load() Episode {

@@ -677,39 +677,12 @@ func (u *osUpgrade) RebootGuest(ctx context.Context) error {
 	return err
 }
 
-// episodeReader is the guest's deadman.episode verb, as the observe loop sees it: an optional
-// capability of the reader, because an older guest has none and must not be asked.
-type episodeReader interface {
-	DeadmanEpisode(ctx context.Context) (deadman.LastEpisode, bool, error)
-	SupportsDeadmanEpisode() bool
-}
-
-// collectDeadmanEpisode asks the guest what it did while this agent was away and tells the
-// owner. The guest reports, the host alerts: the deadman's only way out of the house is the
-// host agent, the thing that was down, so its record waits for the host, and the host -- the
-// side with the alert store and the endpoint -- raises the alert. An event, not a condition:
-// the stretch is over by the time anyone can speak of it.
-func (cfg Config) collectDeadmanEpisode(ctx context.Context, r guestReader, n notify.Notifier, logf func(string, ...any)) {
-	er, ok := r.(episodeReader)
-	if !ok || !er.SupportsDeadmanEpisode() {
-		return
-	}
-	ectx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	ep, found, err := er.DeadmanEpisode(ectx)
-	cancel()
-	if err != nil {
-		logf("deadman: could not collect the guest's episode: %v", err)
-		return
-	}
-	if !found {
-		return
-	}
-	fireAlert(ctx, n, logf, hostUnreachableAlert(cfg.Node, ep))
-}
-
 // hostUnreachableAlert is what the owner is told about a stretch the guest spent without the
 // host agent: how long, and what the guest did about it -- held, or rebooted itself to come
-// back or fail over.
+// back or fail over. The guest reports (the deadman's episode, through its outbox), the host
+// alerts: the deadman's only way out of the house is the host agent, the thing that was down,
+// so its record waits for the host, the side with the alert store and the endpoint. An event,
+// not a condition: the stretch is over by the time anyone can speak of it.
 func hostUnreachableAlert(node string, ep deadman.LastEpisode) notify.Alert {
 	did := "kept serving on its own and waited"
 	switch ep.Reboots {
