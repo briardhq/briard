@@ -43,13 +43,13 @@ func tonightAt(hhmm string) time.Time {
 func TestTheBackupStartsOnceANightOnTheServingNode(t *testing.T) {
 	ctx := context.Background()
 	cfg, g, b := backupRig(t)
-	cfg.backup(ctx, g, b, false, tonightAt("02:05"), nil, quiet)
-	cfg.backup(ctx, g, b, true, tonightAt("01:59"), nil, quiet)
-	cfg.backup(ctx, g, b, true, tonightAt("03:00"), nil, quiet)
+	backupCycle(ctx, cfg, g, b, false, tonightAt("02:05"), nil, quiet)
+	backupCycle(ctx, cfg, g, b, true, tonightAt("01:59"), nil, quiet)
+	backupCycle(ctx, cfg, g, b, true, tonightAt("03:00"), nil, quiet)
 	if g.backup.starts != 0 {
 		t.Fatalf("started %d times outside the window or off the serving node", g.backup.starts)
 	}
-	cfg.backup(ctx, g, b, true, tonightAt("02:05"), nil, quiet)
+	backupCycle(ctx, cfg, g, b, true, tonightAt("02:05"), nil, quiet)
 	if g.backup.starts != 1 {
 		t.Fatalf("started %d times in the window, want 1", g.backup.starts)
 	}
@@ -70,13 +70,13 @@ func TestTheBackupStartsOnceANightOnTheServingNode(t *testing.T) {
 	}
 
 	// Running: collected, never started again -- not this night, not while it runs.
-	cfg.backup(ctx, g, b, true, tonightAt("02:06"), nil, quiet)
+	backupCycle(ctx, cfg, g, b, true, tonightAt("02:06"), nil, quiet)
 	g.backup.running, g.backup.report = false, &guestagent.BackupReport{Snapshot: "abc"}
-	cfg.backup(ctx, g, b, true, tonightAt("02:07"), nil, quiet)
+	backupCycle(ctx, cfg, g, b, true, tonightAt("02:07"), nil, quiet)
 	if !b.waiting.IsZero() {
 		t.Fatal("a finished report was not collected")
 	}
-	cfg.backup(ctx, g, b, true, tonightAt("02:30"), nil, quiet)
+	backupCycle(ctx, cfg, g, b, true, tonightAt("02:30"), nil, quiet)
 	if g.backup.starts != 1 {
 		t.Fatalf("started %d times in one night, want 1", g.backup.starts)
 	}
@@ -89,13 +89,13 @@ func TestTheBackupStartsOnceANightOnTheServingNode(t *testing.T) {
 func TestARestartInsideTheWindowDoesNotRunTheNightAgain(t *testing.T) {
 	ctx := context.Background()
 	cfg, g, b := backupRig(t)
-	cfg.backup(ctx, g, b, true, tonightAt("02:05"), nil, quiet)
+	backupCycle(ctx, cfg, g, b, true, tonightAt("02:05"), nil, quiet)
 	g.backup.running, g.backup.report = false, &guestagent.BackupReport{Error: "disk full"}
-	cfg.backup(ctx, g, b, true, tonightAt("02:06"), nil, quiet)
+	backupCycle(ctx, cfg, g, b, true, tonightAt("02:06"), nil, quiet)
 	if n := len(cfg.readBackupRecord().Nights); n != 1 {
 		t.Fatalf("the record holds %d runs after tonight's, want 1", n)
 	}
-	cfg.backup(ctx, g, utcScheduler(), true, tonightAt("02:20"), nil, quiet)
+	backupCycle(ctx, cfg, g, utcScheduler(), true, tonightAt("02:20"), nil, quiet)
 	if g.backup.starts != 1 || len(cfg.readBackupRecord().Nights) != 1 {
 		t.Fatalf("after a restart inside the window: %d starts, %d runs recorded; want 1 and 1", g.backup.starts, len(cfg.readBackupRecord().Nights))
 	}
@@ -110,7 +110,7 @@ func TestARestartInsideTheWindowDoesNotRunTheNightAgain(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		cfg.backup(ctx, g, utcScheduler(), true, tonightAt("02:15"), nil, quiet)
+		backupCycle(ctx, cfg, g, utcScheduler(), true, tonightAt("02:15"), nil, quiet)
 		if g.backup.starts != c.starts {
 			t.Errorf("a run at %s, then the 02:15 tick: %d starts, want %d", c.kicked, g.backup.starts, c.starts)
 		}
@@ -121,7 +121,7 @@ func TestARestartInsideTheWindowDoesNotRunTheNightAgain(t *testing.T) {
 func TestTheBackupIsOffWhenTheFolderIsEmpty(t *testing.T) {
 	cfg, g, b := backupRig(t)
 	cfg.BackupDir = ""
-	cfg.backup(context.Background(), g, b, true, tonightAt("02:05"), nil, quiet)
+	backupCycle(context.Background(), cfg, g, b, true, tonightAt("02:05"), nil, quiet)
 	if g.backup.starts != 0 {
 		t.Fatal("a disabled backup ran")
 	}
@@ -285,9 +285,9 @@ func TestTheNightsAreRecorded(t *testing.T) {
 	for night := 0; night < backupNightsKept+2; night++ {
 		*b = *utcScheduler()
 		start := tonightAt("02:04").Add(time.Duration(night) * 24 * time.Hour)
-		cfg.backup(context.Background(), g, b, true, start, nil, quiet)
+		backupCycle(context.Background(), cfg, g, b, true, start, nil, quiet)
 		g.backup.running, g.backup.report = false, &guestagent.BackupReport{Snapshot: "s", BytesAdded: int64(night)}
-		cfg.backup(context.Background(), g, b, true, start.Add(time.Minute), nil, quiet)
+		backupCycle(context.Background(), cfg, g, b, true, start.Add(time.Minute), nil, quiet)
 	}
 	nights := cfg.readBackupRecord().Nights
 	if len(nights) != backupNightsKept {
@@ -379,16 +379,16 @@ func TestTheBackupMoves(t *testing.T) {
 }
 
 // backupNight runs one night through the scheduler: started at 02:04 on day d, and finished with rep (nil
-// leaves the guest's report lost).
+// leaves the run without a report).
 func backupNight(t *testing.T, cfg Config, g fakeStatus, n *fakeNotifier, d int, rep *guestagent.BackupReport) {
 	t.Helper()
 	b := utcScheduler()
 	start := tonightAt("02:04").Add(time.Duration(d) * 24 * time.Hour)
-	cfg.backup(context.Background(), g, b, true, start, n, quiet)
+	backupCycle(context.Background(), cfg, g, b, true, start, n, quiet)
 	if g.backup != nil {
 		g.backup.running, g.backup.report = false, rep
 	}
-	cfg.backup(context.Background(), g, b, true, start.Add(time.Minute), n, quiet)
+	backupCycle(context.Background(), cfg, g, b, true, start.Add(time.Minute), n, quiet)
 }
 
 func backupAlerts(n *fakeNotifier) []notify.Alert {
@@ -437,12 +437,12 @@ func TestAGoodNightBreaksTheStreak(t *testing.T) {
 	}
 }
 
-// Nights that never ran are failed nights: the guest could not be asked, or lost the run.
+// Nights that never ran are failed nights: the guest could not be asked.
 func TestNightsThatNeverRanCount(t *testing.T) {
-	cfg, g, _ := backupRig(t)
+	cfg, _, _ := backupRig(t)
 	n := &fakeNotifier{}
-	backupNight(t, cfg, g, n, 0, nil) // the report was lost
-	none := fakeStatus{}              // a guest that cannot be asked
+	none := fakeStatus{} // a guest that cannot be asked
+	backupNight(t, cfg, none, n, 0, nil)
 	backupNight(t, cfg, none, n, 1, nil)
 	if a := backupAlerts(n); len(a) != 1 || a[0].Kind != notify.Open {
 		t.Fatalf("two nights that never ran: %+v", a)
@@ -518,8 +518,8 @@ func TestAdoptingABackup(t *testing.T) {
 	}
 	// The kicked run starts outside the window, once.
 	bs := utcScheduler()
-	cfg.backup(context.Background(), fakeStatus{backup: g}, bs, true, tonightAt("14:00"), nil, quiet)
-	cfg.backup(context.Background(), fakeStatus{backup: g}, bs, true, tonightAt("14:01"), nil, quiet)
+	backupCycle(context.Background(), cfg, fakeStatus{backup: g}, bs, true, tonightAt("14:00"), nil, quiet)
+	backupCycle(context.Background(), cfg, fakeStatus{backup: g}, bs, true, tonightAt("14:01"), nil, quiet)
 	if g.starts != 1 {
 		t.Fatalf("the kicked run started %d times, want 1", g.starts)
 	}
@@ -550,9 +550,9 @@ func TestAdoptingABackup(t *testing.T) {
 // its words say what to do.
 func TestAWrongKeyNightIsNamedForThePage(t *testing.T) {
 	cfg, g, b := backupRig(t)
-	cfg.backup(context.Background(), g, b, true, tonightAt("02:04"), nil, quiet)
+	backupCycle(context.Background(), cfg, g, b, true, tonightAt("02:04"), nil, quiet)
 	g.backup.running, g.backup.report = false, &guestagent.BackupReport{Error: "the folder holds a backup made with another key", WrongKey: true}
-	cfg.backup(context.Background(), g, b, true, tonightAt("02:05"), nil, quiet)
+	backupCycle(context.Background(), cfg, g, b, true, tonightAt("02:05"), nil, quiet)
 	nights := cfg.readBackupRecord().Nights
 	if len(nights) != 1 || !nights[0].WrongKey || !strings.Contains(nights[0].Error, "Enter that key") {
 		t.Fatalf("nights %+v, want one wrong-key night that says what to do", nights)
@@ -895,9 +895,9 @@ func TestTheSchedulerSaysHowAKickedRunEnded(t *testing.T) {
 		cfg.backupKick.Store(true)
 		bs := utcScheduler()
 		// A tick that began well before the ask: the run it takes up is stamped when taken up.
-		cfg.backup(context.Background(), fakeStatus{backup: g}, bs, true, tonightAt("14:00").Add(-48*time.Hour), nil, quiet)
+		backupCycle(context.Background(), cfg, fakeStatus{backup: g}, bs, true, tonightAt("14:00").Add(-48*time.Hour), nil, quiet)
 		g.running, g.report = false, tc.rep
-		cfg.backup(context.Background(), fakeStatus{backup: g}, bs, true, tonightAt("14:01").Add(-48*time.Hour), nil, quiet)
+		backupCycle(context.Background(), cfg, fakeStatus{backup: g}, bs, true, tonightAt("14:01").Add(-48*time.Hour), nil, quiet)
 		e := cfg.backupEnded.Load()
 		if e == nil || e.Started.Before(asked) || e.Failed != tc.failed || !strings.Contains(e.Detail, tc.want) {
 			t.Errorf("ended %+v; want started after the ask, failed %v, %q", e, tc.failed, tc.want)
@@ -1216,5 +1216,36 @@ func TestAnEmptyFolderLeftIsNotNamed(t *testing.T) {
 	}
 	if rec := cfg.readBackupRecord(); rec.Previous != "" {
 		t.Errorf("previous %q; an empty folder holds no earlier backups", rec.Previous)
+	}
+}
+
+// backupCycle is one turn of the loop for the backup: the outbox take, which hands over a
+// finished run's report once, then the scheduler.
+func backupCycle(ctx context.Context, cfg Config, g fakeStatus, b *backupScheduler, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
+	cfg.takeReports(ctx, g, &outboxCollector{backup: b}, n, logf)
+	cfg.backup(ctx, g, b, serving, now, n, logf)
+}
+
+// A run going that this loop did not start (an earlier channel's, its report still to come) is
+// awaited like one it did, never asked about again while it runs. Once its report is in, it is
+// tonight's if it started inside the window; one that started before it leaves tonight's to run.
+func TestARunThisLoopDidNotStartIsAwaited(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		ran    string
+		starts int
+	}{{"02:01", 0}, {"01:30", 1}} {
+		cfg, g, b := backupRig(t)
+		g.backup.running, g.backup.started = true, tonightAt(c.ran)
+		backupCycle(ctx, cfg, g, b, true, tonightAt("02:05"), nil, quiet)
+		backupCycle(ctx, cfg, g, b, true, tonightAt("02:06"), nil, quiet)
+		if g.backup.starts != 0 || b.waiting.IsZero() {
+			t.Fatalf("ran %s: starts %d, waiting %v; want the run going awaited", c.ran, g.backup.starts, b.waiting)
+		}
+		g.backup.running, g.backup.report = false, &guestagent.BackupReport{Snapshot: "s"}
+		backupCycle(ctx, cfg, g, b, true, tonightAt("02:30"), nil, quiet)
+		if g.backup.starts != c.starts {
+			t.Errorf("ran %s, report in at 02:30: %d starts, want %d", c.ran, g.backup.starts, c.starts)
+		}
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"briard.io/agent/quadlet"
 	"briard.io/shared/api"
 	"briard.io/shared/model"
+	"briard.io/shared/notify"
 	"briard.io/shared/telemetry"
 )
 
@@ -1168,7 +1169,7 @@ func TestSnapshot_LoneAnchorThatIsNotPrimaryIsUnhealthy(t *testing.T) {
 }
 
 // fakeDB is the guest's background recorder check: started, still running or finished with a
-// report it hands over once, and the restores it was asked for.
+// report in its outbox (takeReports), and the restores it was asked for.
 type fakeDB struct {
 	starts     int
 	running    bool
@@ -1178,9 +1179,10 @@ type fakeDB struct {
 }
 
 // fakeBackup is the guest's background backup: started (with what), still running or finished
-// with a report it hands over once.
+// with a report in its outbox (takeReports), and the host's start it was sent.
 type fakeBackup struct {
 	starts     int
+	started    time.Time
 	url, group string
 	host       map[string][]byte
 	running    bool
@@ -1200,7 +1202,7 @@ func (f fakeStatus) DataBackupAdopt(_ context.Context, url, password string) err
 }
 func (f fakeStatus) SupportsBackupAdopt() bool { return f.backup != nil && !f.backup.noAdopt }
 
-func (f fakeStatus) DataBackup(_ context.Context, url, group string, host map[string][]byte) (bool, error) {
+func (f fakeStatus) DataBackup(_ context.Context, url, group string, host map[string][]byte, started time.Time) (bool, error) {
 	if f.backup == nil {
 		return false, errors.New("unknown verb")
 	}
@@ -1208,8 +1210,26 @@ func (f fakeStatus) DataBackup(_ context.Context, url, group string, host map[st
 		return false, nil
 	}
 	f.backup.starts++
-	f.backup.url, f.backup.group, f.backup.host, f.backup.running = url, group, host, true
+	f.backup.url, f.backup.group, f.backup.host, f.backup.running, f.backup.started = url, group, host, true, started
 	return true, nil
+}
+
+// takeReports is the loop's outbox take for a fake guest, made, as the loop makes it, before the
+// runs are asked for: each report a finished run left is handed to its scheduler, once.
+func (cfg Config) takeReports(ctx context.Context, g fakeStatus, c *outboxCollector, n notify.Notifier, logf func(string, ...any)) {
+	if g.backup != nil && g.backup.report != nil {
+		rep := *g.backup.report
+		g.backup.report = nil
+		if rep.Started.IsZero() {
+			rep.Started = g.backup.started
+		}
+		cfg.backupReported(ctx, c.backup, rep, n, logf)
+	}
+	if g.db != nil && g.db.report != nil {
+		rep := *g.db.report
+		g.db.report = nil
+		cfg.recorderReported(ctx, g, c.recorder, rep, n, logf)
+	}
 }
 
 func (f fakeStatus) DataBackupKey(_ context.Context, saved bool) (guestagent.BackupKey, error) {
@@ -1225,15 +1245,6 @@ func (f fakeStatus) DataBackupKey(_ context.Context, saved bool) (guestagent.Bac
 	return f.backup.key, nil
 }
 
-func (f fakeStatus) DataBackupResult(context.Context) (guestagent.BackupState, error) {
-	if f.backup == nil {
-		return guestagent.BackupState{}, errors.New("unknown verb")
-	}
-	s := guestagent.BackupState{Running: f.backup.running, Report: f.backup.report}
-	f.backup.report = nil
-	return s, nil
-}
-
 func (f fakeStatus) HassDBCheck(context.Context) (bool, error) {
 	if f.db == nil {
 		return false, errors.New("unknown verb")
@@ -1244,15 +1255,6 @@ func (f fakeStatus) HassDBCheck(context.Context) (bool, error) {
 	f.db.starts++
 	f.db.running = true
 	return true, nil
-}
-
-func (f fakeStatus) HassDBCheckResult(context.Context) (hass.DBCheckState, error) {
-	if f.db == nil {
-		return hass.DBCheckState{}, errors.New("unknown verb")
-	}
-	s := hass.DBCheckState{Running: f.db.running, Report: f.db.report}
-	f.db.report = nil
-	return s, nil
 }
 
 func (f fakeStatus) HassDBRestore(_ context.Context, member string) error {
@@ -1403,10 +1405,7 @@ func (g edgeGuest) AppList(context.Context) ([]string, error) {
 
 // The files tier's tick: a guest that does not run one, unless a test gives it fakeFilesTick.
 func (fakeStatus) FilesTick(context.Context) (bool, error) { return false, errors.New("unknown verb") }
-func (fakeStatus) FilesTickResult(context.Context) (guestagent.FilesTickState, error) {
-	return guestagent.FilesTickState{}, errors.New("unknown verb")
-}
-func (fakeStatus) SupportsFilesTick() bool { return false }
+func (fakeStatus) SupportsFilesTick() bool                 { return false }
 
 // The outbox: a guest that keeps none and never rings, unless a test gives it fakeOutbox.
 func (fakeStatus) OutboxTake(context.Context, []string) ([]outbox.Message, error) {

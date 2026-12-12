@@ -314,7 +314,7 @@ func TestEachGrowWaitsForATickOfTheNewSize(t *testing.T) {
 	}
 	tick := func() {
 		rig.now = rig.now.Add(5 * time.Second)
-		rig.cfg.tickFiles(context.Background(), ticks, rig.u, true, rig.now, n, rig.logf)
+		tickCycle(context.Background(), rig.cfg, ticks, rig.u, true, rig.now, n, rig.logf)
 		rig.look(0)
 	}
 	tick() // the tick the grow owes is started; its report is not in
@@ -461,7 +461,7 @@ func TestATickThatRanThroughAGrowIsNoReading(t *testing.T) {
 	ticks, n := &fakeFilesTick{}, &fakeNotifier{}
 	tick := func() {
 		rig.now = rig.now.Add(5 * time.Second)
-		rig.cfg.tickFiles(context.Background(), ticks, rig.u, true, rig.now, n, rig.logf)
+		tickCycle(context.Background(), rig.cfg, ticks, rig.u, true, rig.now, n, rig.logf)
 	}
 	tick() // a tick in its turn, running
 	rig.look(0)

@@ -396,18 +396,15 @@ const (
 	// Storage card's Clear.
 	verbCacheEmpty = "cache.empty"
 	// data.backup starts a backup of the newest member of every app into the repository the
-	// request names (backup.go) and answers whether it did; data.backup.result answers whether one
-	// is running and hands over a finished one's report once. The recorder check's two-verb shape:
-	// a run reads for minutes, so it runs in the background and the host collects the report on
-	// a later cycle rather than holding a call open for it.
-	verbDataBackup       = "data.backup"
-	verbDataBackupResult = "data.backup.result"
+	// request names (backup.go) and answers whether it did. A run reads for minutes, so it runs in
+	// the background, and its report goes to the outbox when it finishes (spoolReport) rather than
+	// holding a call open for it: the recorder check's shape.
+	verbDataBackup = "data.backup"
 	// files.tick starts the files tier's tick in the background (filestier.go) -- an hourly version
 	// where one is due, its retention, the allocation rule's limits, the valve -- and
-	// answers whether it did; files.tick.result is whether one is running, with a finished one's
-	// report once. The same two-verb shape: the valve waits on the cleaner.
-	verbFilesTick       = "files.tick"
-	verbFilesTickResult = "files.tick.result"
+	// answers whether it did; its report goes to the outbox. The same shape: the valve waits on
+	// the cleaner.
+	verbFilesTick = "files.tick"
 	// outbox.take hands over what the guest has spooled for the host (agent/guestagent/outbox),
 	// after removing what the host says it handled from its last take. The host takes when the
 	// guest rings and at the start of a session; nothing else asks.
@@ -480,11 +477,8 @@ const (
 	//
 	// app.home-assistant.dbcheck starts the check in the background and answers whether it
 	// did: `quick_check` on the newest quiesced member, and on damage a search for a held copy
-	// that checks clean. Read-only on the data. No request body.
+	// that checks clean. Read-only on the data. No request body. Its report goes to the outbox.
 	verbHassDBCheck = "app.home-assistant.dbcheck"
-	// app.home-assistant.dbcheck.result answers whether a check is running, and hands over a
-	// finished one's report once.
-	verbHassDBCheckResult = "app.home-assistant.dbcheck.result"
 	// app.home-assistant.dbrestore puts the recorder database back from the member a report
 	// named: the gate again, stop, undo point, copy, start -- in line, like every operation that
 	// stops an app.
@@ -562,9 +556,9 @@ var guestCapabilities = []string{
 	verbSetHostname, verbSetTimezone, verbSetDriveAccount, verbNodeStorage, verbAdjust, verbReactor, verbChainStart, verbStatus, verbNetConfigure, verbNetVIP, verbNetVIPForget,
 	verbNetMDNSName, verbNetMDNSPublished, verbNetMDNSOther,
 	verbAppStart, verbAppStop, verbAppActive, verbAppHealth, verbAppHealthOf,
-	verbFilesTick, verbFilesTickResult, verbOutboxTake,
-	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupResult, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
-	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBCheckResult, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
+	verbFilesTick, verbOutboxTake,
+	verbDataMember, verbDataMemberQuiesced, verbDataMembers, verbStorageUsage, verbCacheEmpty, verbDataBackup, verbDataBackupKey, verbDataBackupRestore, verbDataBackupAdopt, verbDataBackupList, verbDataRestore, verbDataReplace, verbImageEnsure, verbImageRemove,
+	verbAppRender, verbAppProvision, verbAppInstalled, verbAppList, verbAppWarm, verbAppConverge, verbAppStage, verbAppCommit, verbAppDiscard, verbAppPending, verbAppUninstall, verbAppReinstate, verbHassReadiness, verbHassNudge, verbHassDBCheck, verbHassDBRestore, verbMosquittoProbe, verbReactorActive,
 	verbAppPulling, verbStorageFree, verbStorageGrow, verbVolumeGrow, verbVolumeShrink, verbVolumeFree, verbMemoryOnline, verbMemoryRead, verbMemorySwap,
 	verbOSSystem, verbOSState, guestfirmware.VerbOSPowerOff,
 	verbReactorPause, verbReactorResume, verbReactorEvict,
@@ -597,11 +591,11 @@ var besideActs = map[string]bool{
 	verbNetMDNSOther: true, verbResources: true, verbStorageFree: true, verbVolumeFree: true, verbCertRead: true,
 	verbReactorActive: true, verbOSSystem: true, verbOSState: true,
 	verbHassReadiness: true, verbMosquittoProbe: true, verbHassDBCheck: true,
-	verbHassDBCheckResult: true, verbAppPending: true, verbDataBackup: true,
-	verbDataBackupResult: true, verbDataBackupKey: true, verbDataBackupList: true,
+	verbAppPending: true, verbDataBackup: true,
+	verbDataBackupKey: true, verbDataBackupList: true,
 	// started in the background like the backup, whose shape it shares: the start returns at once,
 	// and what the tick writes (the versions, the files tier's limit) no act touches
-	verbFilesTick: true, verbFilesTickResult: true,
+	verbFilesTick: true,
 	// the outbox's files are its writers' and the take's, never an act's
 	verbOutboxTake: true,
 	// a read that may start its walk in the background, the same way
@@ -1336,20 +1330,14 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 			return hass.Readiness(ctx, x, req.Port)
 		case verbHassDBCheck:
 			return startDBCheck(x), nil
-		case verbHassDBCheckResult:
-			return dbCheckResult(), nil
 		case verbDataBackup:
 			var req backupRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
 				return nil, err
 			}
 			return startBackup(x, req)
-		case verbDataBackupResult:
-			return backupResult(), nil
 		case verbFilesTick:
 			return startFilesTick(x), nil
-		case verbFilesTickResult:
-			return filesTickResult(), nil
 		case verbOutboxTake:
 			var req outboxTakeRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -3172,20 +3160,14 @@ func (g *Client) HassDBCheck(ctx context.Context) (bool, error) {
 	return started, err
 }
 
-// HassDBCheckResult answers whether a check is running, with a finished one's report, once.
-func (g *Client) HassDBCheckResult(ctx context.Context) (hass.DBCheckState, error) {
-	var s hass.DBCheckState
-	err := g.c.Call(ctx, verbHassDBCheckResult, nil, &s)
-	return s, err
-}
-
 // DataBackup starts a backup in the guest's background into the REST repository at url, under
 // the household's group, with the host's own facts beside the volume's, and answers whether it
-// did; false means one is running or its report is uncollected.
-func (g *Client) DataBackup(ctx context.Context, url, group string, host map[string][]byte) (bool, error) {
-	var started bool
-	err := g.c.Call(ctx, verbDataBackup, backupRequest{Repository: url, Group: group, Host: host}, &started)
-	return started, err
+// did; false means one is running. started is the host's time for the run, which its report
+// carries back.
+func (g *Client) DataBackup(ctx context.Context, url, group string, host map[string][]byte, started time.Time) (bool, error) {
+	var ok bool
+	err := g.c.Call(ctx, verbDataBackup, backupRequest{Repository: url, Group: group, Host: host, Started: started}, &ok)
+	return ok, err
 }
 
 // DataBackupRestore puts one app's copy from one night of the backup (a restic snapshot id,
@@ -3226,26 +3208,12 @@ func (g *Client) DataBackupKey(ctx context.Context, saved bool) (BackupKey, erro
 	return k, err
 }
 
-// DataBackupResult answers whether a backup is running, with a finished one's report, once.
-func (g *Client) DataBackupResult(ctx context.Context) (BackupState, error) {
-	var s BackupState
-	err := g.c.Call(ctx, verbDataBackupResult, nil, &s)
-	return s, err
-}
-
 // FilesTick starts the files tier's tick in the guest's background and answers whether it did:
-// false while one runs, or while a finished one's report waits to be collected.
+// false while one runs.
 func (g *Client) FilesTick(ctx context.Context) (bool, error) {
 	var started bool
 	err := g.c.Call(ctx, verbFilesTick, nil, &started)
 	return started, err
-}
-
-// FilesTickResult answers whether a tick is running, with a finished one's report, once.
-func (g *Client) FilesTickResult(ctx context.Context) (FilesTickState, error) {
-	var s FilesTickState
-	err := g.c.Call(ctx, verbFilesTickResult, nil, &s)
-	return s, err
 }
 
 // SupportsFilesTick reports whether the guest runs the files tier's tick.
@@ -3259,6 +3227,25 @@ type outboxTakeRequest struct {
 // outboxDir is the outbox the guest agent serves and watches. A variable so a test can point the
 // verb at a directory of its own.
 var outboxDir = outbox.Dir
+
+// spoolRetry is how long a report the outbox would not take waits before it is put again.
+var spoolRetry = 30 * time.Second
+
+// spoolReport puts a finished run's report in the outbox for the host, trying until the spool
+// takes it. The run counts as going until then (its caller clears its busy flag after), so the
+// host, which waits for the report, and the guest, which refuses a second run while one goes,
+// agree: a state disk that cannot be written holds the next run back and never loses this one's
+// report.
+func spoolReport(kind string, rep any) {
+	for {
+		err := outbox.Put(outboxDir, kind, rep)
+		if err == nil {
+			return
+		}
+		log.Printf("outbox: could not spool the %s (%v); trying again in %s", kind, err, spoolRetry)
+		time.Sleep(spoolRetry)
+	}
+}
 
 // OutboxTake hands over what the guest has spooled for the host, after removing done, the
 // messages of the last take the host has handled.

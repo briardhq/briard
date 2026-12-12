@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,12 +47,11 @@ var backupHostFacts = []string{flockIDName, flockNameName, casaStateName, casaKe
 
 // backupRunner is the slice of the guest the backup costs.
 type backupRunner interface {
-	DataBackup(ctx context.Context, url, group string, host map[string][]byte) (bool, error)
-	DataBackupResult(ctx context.Context) (guestagent.BackupState, error)
+	DataBackup(ctx context.Context, url, group string, host map[string][]byte, started time.Time) (bool, error)
 }
 
 // backupScheduler remembers the local date it last started a backup, in the household's zone,
-// and since when it has been waiting for one's report.
+// and the start of the run whose report it awaits from the guest's outbox (backupReported).
 type backupScheduler struct {
 	loc     *time.Location
 	done    string
@@ -69,17 +69,13 @@ func (b *backupScheduler) over(day string) bool {
 	return b.done == day && b.waiting.IsZero()
 }
 
-// backup collects a run that is going, or starts tonight's if it is due: this node serves, and the
-// local time is inside tonight's window. A night whose run could not start, or was lost, is
-// recorded as a failed one, so the alert counts what the household would count; a night the
-// agent missed altogether records nothing.
+// backup starts tonight's run if it is due, and none is awaited: this node serves, and the local
+// time is inside tonight's window. A night whose run could not start is recorded as a failed one,
+// so the alert counts what the household would count; a night the agent missed altogether
+// records nothing.
 func (cfg Config) backup(ctx context.Context, g backupRunner, b *backupScheduler, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
 	cfg.refreshDocuments(userDocuments, logf) // a registry read: where the backup folder is, if Documents moved
-	if cfg.stateDir() == "" || cfg.hostNodeIP() == "" || !serving {
-		return
-	}
-	if !b.waiting.IsZero() {
-		cfg.collectBackup(ctx, g, b, n, logf)
+	if cfg.stateDir() == "" || cfg.hostNodeIP() == "" || !serving || !b.waiting.IsZero() {
 		return
 	}
 	b.offsite.tick(cfg.backupFolder(), cfg.readBackupRecord().Nights, now, logf)
@@ -119,16 +115,22 @@ func (cfg Config) backup(ctx context.Context, g backupRunner, b *backupScheduler
 	sctx, cancel := context.WithTimeout(ctx, backupCallTimeout)
 	// The group is the flock's ID (guestagent.backupRequest.Group says why): shared by every node
 	// of the pair, and nobody else's.
-	started, err := g.DataBackup(sctx, url, cfg.FlockID, cfg.backupHostFacts(logf))
+	started, err := g.DataBackup(sctx, url, cfg.FlockID, cfg.backupHostFacts(logf), now)
 	cancel()
 	if err != nil {
 		failed("could not start tonight's run: " + err.Error())
 		return
 	}
 	if !started {
-		// The guest is still running one, or holds a finished one's report nobody collected (this
-		// agent restarted): collecting that one is tonight's.
-		logf("backup: the guest has a run going or a report waiting; collecting that one")
+		// The guest has a run going that this loop did not start: awaited like one it did. Its
+		// report records the night it ran, so whether that was tonight's is ranTonight's to say
+		// once it is in; a kick waits for it the same way.
+		logf("backup: the guest has a run going; waiting for its report")
+		if kicked {
+			cfg.backupKick.Store(true)
+		} else {
+			b.done = ""
+		}
 	}
 	b.waiting = now
 }
@@ -146,27 +148,18 @@ func ranTonight(nights []dashboard.BackupRun, day string, loc *time.Location) bo
 	return at.Format(time.DateOnly) == day && mins >= backupAt && mins < backupAt+backupWindow
 }
 
-// collectBackup asks for a started run's report, logs it once it has come, and records it as the
-// night -- unless there was nothing to back up.
-func (cfg Config) collectBackup(ctx context.Context, g backupRunner, b *backupScheduler, n notify.Notifier, logf func(string, ...any)) {
-	sctx, cancel := context.WithTimeout(ctx, backupCallTimeout)
-	s, err := g.DataBackupResult(sctx)
-	cancel()
-	started := b.waiting
-	switch {
-	case err != nil, s.Report == nil && s.Running:
-		return // asked again next cycle
-	case s.Report == nil:
-		// The guest agent restarted and lost it: a night that did not happen.
-		b.waiting = time.Time{}
-		why := "the run was lost when the guest restarted"
-		logf("backup: %s", why)
-		cfg.ended(started, true, why)
-		cfg.recordNight(ctx, dashboard.BackupRun{At: started, Error: cfg.backupFailure(why)}, n, logf)
+// backupReported takes a run's report from the guest's outbox, logs it, and records it as the
+// night it started -- unless there was nothing to back up. The run is the one this loop awaits,
+// or one an earlier loop started (its channel went down before the report was taken): either way
+// the report's start is the host's time for it. The outbox hands a report over at least once, so
+// one whose run is a night already recorded is that night again, and is not recorded twice.
+func (cfg Config) backupReported(ctx context.Context, b *backupScheduler, rep guestagent.BackupReport, n notify.Notifier, logf func(string, ...any)) {
+	started := rep.Started
+	b.waiting = time.Time{} // the guest runs one at a time: none is going now
+	if slices.ContainsFunc(cfg.readBackupRecord().Nights, func(r dashboard.BackupRun) bool { return r.At.Equal(started) }) {
+		logf("backup: the run of %s is recorded already", started.Format(time.RFC3339))
 		return
 	}
-	b.waiting = time.Time{}
-	rep := *s.Report
 	switch {
 	case rep.Error != "":
 		logf("backup: FAILED (snapshot %q): %s", rep.Snapshot, rep.Error)

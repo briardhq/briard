@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/quadlet"
 )
 
@@ -464,27 +465,19 @@ func TestATickBeforeAnyInstallDoesNothing(t *testing.T) {
 	}
 }
 
-// One at a time, and a finished report waits to be collected.
+// One at a time, and a finished tick's report goes to the outbox.
 func TestOneTickAtATime(t *testing.T) {
+	dir := useOutbox(t)
 	v := newUserVolume()
 	if !startFilesTick(v) {
 		t.Fatal("the first tick did not start")
 	}
 	if startFilesTick(v) {
-		t.Error("a second tick started beside the first, or over its uncollected report")
+		t.Error("a second tick started beside the first")
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		s := filesTickResult()
-		if s.Report != nil {
-			break
-		}
-		if !s.Running || time.Now().After(deadline) {
-			t.Fatalf("no report: %+v", s)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if s := filesTickResult(); s.Report != nil || s.Running {
-		t.Errorf("the report was handed over twice: %+v", s)
+	var rep FilesTickReport
+	awaitReport(t, dir, outbox.KindFilesTickReport, &rep)
+	if rep.At.IsZero() {
+		t.Errorf("report %+v carries no time", rep)
 	}
 }

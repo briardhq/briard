@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/hass"
 	"briard.io/agent/quadlet"
 	"briard.io/shared/manifest"
@@ -18,48 +19,39 @@ import (
 // The recorder check runs in the background, and the restore does not. The check reads read-only
 // members and can take minutes on a big database, far past the host's short call, which its loop
 // waits on; so verbHassDBCheck starts it in this long-running process and answers at once, and the
-// host collects the report with verbHassDBCheckResult on a later cycle. The restore stops Home
-// Assistant and writes its data, so it is an act (verbHassDBRestore), serialised with every other
-// act. Neither runs while the other does.
+// report goes to the outbox when the check is over, where it waits for the host however long that
+// takes. The restore stops Home Assistant and writes its data, so it is an act
+// (verbHassDBRestore), serialised with every other act. Neither runs while the other does.
 //
-// The state is this process's: a restart loses a running check and its report, and the check's
-// own hold is cleared by the next night's check, which the host starts as usual.
+// The busy flag is this process's: a restart loses a running check, and the check's own hold is
+// cleared by the next night's check, which the host starts as usual.
 var dbChecks struct {
 	sync.Mutex
-	busy   bool           // a check or a restore is running
-	report *hass.DBReport // the finished check's report, until the host collects it
+	busy bool // a check or a restore is running, or a check's report is not yet in the outbox
 }
 
 // startDBCheck starts the nightly check in the background and reports whether it did. It does
-// not when a check or a restore is running, or when a finished check's report has not been
-// collected: that report may name a restore, and a new check must not replace it unread.
+// not when a check or a restore is running. A finished check's report is in the outbox, kept
+// until the host has taken it, so a new check never replaces one unread.
 //
 // No deadline on the check: it only reads, and it walks back through as many copies as it takes
 // to find a clean one; each read is bounded on its own (agent/hass's checkTimeout).
 func startDBCheck(x Executor) bool {
 	dbChecks.Lock()
 	defer dbChecks.Unlock()
-	if dbChecks.busy || dbChecks.report != nil {
+	if dbChecks.busy {
 		return false
 	}
 	dbChecks.busy = true
 	go func() {
 		// Not the request's context: that ends with the reply, and this outlives it.
 		rep := hassDBCheck(context.Background(), x)
+		spoolReport(outbox.KindRecorderReport, rep)
 		dbChecks.Lock()
-		dbChecks.busy, dbChecks.report = false, &rep
+		dbChecks.busy = false
 		dbChecks.Unlock()
 	}()
 	return true
-}
-
-// dbCheckResult answers whether a check is running, and hands over a finished one's report once.
-func dbCheckResult() hass.DBCheckState {
-	dbChecks.Lock()
-	defer dbChecks.Unlock()
-	s := hass.DBCheckState{Running: dbChecks.busy, Report: dbChecks.report}
-	dbChecks.report = nil
-	return s
 }
 
 // recorderOnVolume reads Home Assistant's manifest off the volume, the container that mounts its

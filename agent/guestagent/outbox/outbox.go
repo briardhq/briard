@@ -34,6 +34,14 @@ const KindAlert = "alert"
 // deadman.LastEpisode, which the host turns into the household's alert.
 const KindDeadmanEpisode = "deadman.episode"
 
+// The reports of the runs the host starts in the guest's background, each once it is over: a
+// guestagent.BackupReport, a hass.DBReport, a guestagent.FilesTickReport.
+const (
+	KindBackupReport    = "data.backup.report"
+	KindRecorderReport  = "app.home-assistant.dbcheck.report"
+	KindFilesTickReport = "files.tick.report"
+)
+
 // MaxTake is the most messages one take hands over; the rest wait for the next.
 const MaxTake = 16
 

@@ -1446,7 +1446,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	ut := &filesTickScheduler{}
 	// Whether a take of the guest's outbox is owed (outbox.go): from the start, since what the guest
 	// spooled while no host listened rang for nobody.
-	ob := &outboxCollector{owed: true}
+	ob := &outboxCollector{owed: true, backup: bs, recorder: dc, files: ut}
 	// When the data volume may next be looked at for a resize of its own (storageauto.go); same reason.
 	ar := &autoResizer{}
 	// How long the host's clock has gone unsynchronised; lives here for the same reason.
@@ -1619,16 +1619,17 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		kctx, kcancel := context.WithTimeout(ctx, clockSampleBudget)
 		cfg.consider(kctx, r, ng, cfg.Apps, cl.Serving(), time.Now(), logf)
 		kcancel()
+		// The guest's outbox, when a take is owed: at the start, after a ring, or after a take that
+		// handed something over (outbox.go). Before the runs below, so a report the guest spooled
+		// for an earlier session is recorded before tonight's run is asked for.
+		cfg.takeOutbox(ctx, r, ob, time.Now(), n, logf)
 		// The recorder check, once a night on the node that holds the volume: started in the guest's
-		// background and collected over later cycles, so it never holds this loop (clocksample.go).
-		cfg.checkRecorder(ctx, r, dc, cfg.Apps, cl.Serving(), time.Now(), n, logf)
+		// background, its report taken from the outbox, so it never holds this loop (clocksample.go).
+		cfg.checkRecorder(ctx, r, dc, cfg.Apps, cl.Serving(), time.Now(), logf)
 		// The backup, once a night on the node that holds the volume, the same way (backup.go).
 		cfg.backup(ctx, r, bs, cl.Serving(), time.Now(), n, logf)
 		// The files tier, every five minutes on the node that holds the volume, the same way.
-		cfg.tickFiles(ctx, r, ut, cl.Serving(), time.Now(), n, logf)
-		// The guest's outbox, when a take is owed: at the start, after a ring, or after a take that
-		// handed something over (outbox.go).
-		cfg.takeOutbox(ctx, r, ob, time.Now(), n, logf)
+		cfg.tickFiles(ctx, r, ut, cl.Serving(), time.Now(), logf)
 		// The data volume's own resizing, every cycle on a lone node: one short read, against the
 		// tick's last measure of the volume's room (storageauto.go).
 		cfg.autoResize(ctx, r, ut, bs, ar, cl.Serving(), time.Now(), n, logf)

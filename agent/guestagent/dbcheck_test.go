@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/hass"
 	"briard.io/agent/quadlet"
 )
@@ -262,9 +263,11 @@ func (h heldRead) ListDir(dir string) ([]string, error) {
 }
 
 // TestTheCheckRunsInTheBackground: the verb answers at once, a second start is refused while one
-// runs, the report is handed over once, and a restore is refused while the check runs.
+// runs, a restore is refused while the check runs, and the report goes to the outbox once the
+// check is over.
 func TestTheCheckRunsInTheBackground(t *testing.T) {
 	ctx := context.Background()
+	dir := useOutbox(t)
 	release := make(chan struct{})
 	f := dbRig(nil)
 	x := heldRead{f, release} // the check is "reading" until the test lets it go
@@ -274,23 +277,17 @@ func TestTheCheckRunsInTheBackground(t *testing.T) {
 	if startDBCheck(x) {
 		t.Fatal("a second check started beside the first")
 	}
-	if s := dbCheckResult(); !s.Running || s.Report != nil {
-		t.Fatalf("state %+v, want running with no report", s)
-	}
 	if err := hassDBRestore(ctx, f, func(string, ...string) error { return nil }, "/x"); err == nil {
 		t.Fatal("a restore ran beside a check")
 	}
+	if ms, _ := outbox.Take(dir, nil); len(ms) != 0 {
+		t.Fatalf("a report before the check is over: %+v", ms)
+	}
 	close(release)
-	deadline := time.Now().Add(5 * time.Second)
-	var s hass.DBCheckState
-	for s = dbCheckResult(); s.Report == nil && time.Now().Before(deadline); s = dbCheckResult() {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if s.Running || s.Report == nil {
-		t.Fatalf("state %+v, want a finished report", s)
-	}
-	if again := dbCheckResult(); again.Report != nil {
-		t.Fatal("the report was handed over twice")
+	var rep hass.DBReport
+	awaitReport(t, dir, outbox.KindRecorderReport, &rep)
+	if rep.Verdict == "" && rep.Why == "" {
+		t.Fatalf("report %+v says nothing", rep)
 	}
 }
 

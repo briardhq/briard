@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/quadlet"
 )
 
@@ -117,24 +118,17 @@ func freeNow() *int64 {
 	return &free
 }
 
-// FilesTickState answers whether a tick is running, with a finished one's report, once.
-type FilesTickState struct {
-	Running bool             `json:"running"`
-	Report  *FilesTickReport `json:"report,omitempty"`
-}
-
 var filesTicks struct {
 	sync.Mutex
-	busy   bool
-	report *FilesTickReport
+	busy bool // a tick is running, or its report is not yet in the outbox
 }
 
-// startFilesTick starts a tick in the background unless one is running or a finished one's report
-// has not been collected, and answers whether it did.
+// startFilesTick starts a tick in the background unless one is running, and answers whether it
+// did. The report goes to the outbox once the tick is over.
 func startFilesTick(x Executor) bool {
 	filesTicks.Lock()
 	defer filesTicks.Unlock()
-	if filesTicks.busy || filesTicks.report != nil {
+	if filesTicks.busy {
 		return false
 	}
 	filesTicks.busy = true
@@ -146,19 +140,12 @@ func startFilesTick(x Executor) bool {
 		if err := refreshFilesView(context.Background(), x); err != nil {
 			log.Printf("files tick: %v", err)
 		}
+		spoolReport(outbox.KindFilesTickReport, rep)
 		filesTicks.Lock()
-		filesTicks.busy, filesTicks.report = false, &rep
+		filesTicks.busy = false
 		filesTicks.Unlock()
 	}()
 	return true
-}
-
-func filesTickResult() FilesTickState {
-	filesTicks.Lock()
-	defer filesTicks.Unlock()
-	s := FilesTickState{Running: filesTicks.busy, Report: filesTicks.report}
-	filesTicks.report = nil
-	return s
 }
 
 // fileVersion is one of an app's versions.

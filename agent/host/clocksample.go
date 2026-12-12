@@ -183,16 +183,19 @@ const (
 // recorderChecker is the slice of the guest the check costs.
 type recorderChecker interface {
 	HassDBCheck(ctx context.Context) (bool, error)
-	HassDBCheckResult(ctx context.Context) (hass.DBCheckState, error)
+	recorderRestorer
+}
+
+// recorderRestorer is the slice of the guest a report that names a restore costs.
+type recorderRestorer interface {
 	HassDBRestore(ctx context.Context, member string) error
 }
 
-// dbChecker remembers the local date it last started a check, in the household's zone, and
-// since when it has been waiting for one's report.
+// dbChecker remembers the local date it last started a check, in the household's zone. The
+// check's report comes through the guest's outbox (recorderReported).
 type dbChecker struct {
-	loc     *time.Location
-	done    string
-	waiting time.Time // zero when no report is awaited
+	loc  *time.Location
+	done string
 }
 
 func newDBChecker() *dbChecker { return &dbChecker{loc: householdLocation()} }
@@ -208,14 +211,10 @@ func householdLocation() *time.Location {
 	return time.Local
 }
 
-// checkRecorder collects a check that is running, or starts tonight's if it is due: this node
-// serves, it runs Home Assistant, and the local time is inside tonight's window.
-func (cfg Config) checkRecorder(ctx context.Context, g recorderChecker, d *dbChecker, apps []model.AppSpec, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
+// checkRecorder starts tonight's check if it is due: this node serves, it runs Home Assistant, and
+// the local time is inside tonight's window.
+func (cfg Config) checkRecorder(ctx context.Context, g recorderChecker, d *dbChecker, apps []model.AppSpec, serving bool, now time.Time, logf func(string, ...any)) {
 	if !serving || !slices.ContainsFunc(apps, func(s model.AppSpec) bool { return s.Name == hass.Name }) {
-		return
-	}
-	if !d.waiting.IsZero() {
-		cfg.collectRecorder(ctx, g, d, n, logf)
 		return
 	}
 	local := now.In(d.loc)
@@ -233,29 +232,14 @@ func (cfg Config) checkRecorder(ctx context.Context, g recorderChecker, d *dbChe
 		return
 	}
 	if !started {
-		// The guest is still running one, or holds a finished one's report nobody collected (this
-		// loop restarted): that report is as good as tonight's, and may name a restore.
-		logf("hass-db: the guest has a check running or a report waiting; collecting that one")
+		// The guest is running one: its report, as good as tonight's, comes through the outbox.
+		logf("hass-db: the guest has a check running; its report is tonight's")
 	}
-	d.waiting = now
 }
 
-// collectRecorder asks for a started check's report, and acts on it once it has come.
-func (cfg Config) collectRecorder(ctx context.Context, g recorderChecker, d *dbChecker, n notify.Notifier, logf func(string, ...any)) {
-	sctx, cancel := context.WithTimeout(ctx, dbCallTimeout)
-	s, err := g.HassDBCheckResult(sctx)
-	cancel()
-	switch {
-	case err != nil, s.Report == nil && s.Running:
-		return // asked again next cycle
-	case s.Report == nil:
-		// Not running and no report: the guest agent restarted and lost it.
-		logf("hass-db: tonight's check left no report")
-		d.waiting = time.Time{}
-		return
-	}
-	d.waiting = time.Time{}
-	rep := *s.Report
+// recorderReported acts on a check's report from the guest's outbox: tonight's, or one an earlier
+// loop started, which is as good as tonight's and may name a restore.
+func (cfg Config) recorderReported(ctx context.Context, g recorderRestorer, d *dbChecker, rep hass.DBReport, n notify.Notifier, logf func(string, ...any)) {
 	logf("hass-db: verdict=%q checked=%s candidate=%s %s", rep.Verdict, rep.Checked, rep.Candidate, rep.Why)
 	if rep.Verdict != hass.VerdictCorrupt {
 		// A clean check ends a damage this host could not repair earlier; the store drops the
@@ -320,19 +304,19 @@ func recorderAlert(node, why string, from time.Time, loc *time.Location) notify.
 // hourly members where due, their retention, the allocation rule's cap and its valve
 // (agent/guestagent/filestier.go). It acts -- the cap moves as apps grow, and the valve makes
 // room before an upload meets EDQUOT -- which is what earns it a cadence. Started in the guest's
-// background and collected over later cycles, like the recorder check: the valve waits on the
-// btrfs cleaner, and nothing here may wait with it.
+// background with its report taken from the outbox, like the recorder check: the valve waits on
+// the btrfs cleaner, and nothing here may wait with it.
 const filesTickEvery = 5 * time.Minute
 
 // filesTicker is the slice of the guest the tick costs.
 type filesTicker interface {
 	FilesTick(ctx context.Context) (bool, error)
-	FilesTickResult(ctx context.Context) (guestagent.FilesTickState, error)
 	SupportsFilesTick() bool
 }
 
-// filesTickScheduler remembers when it last started a tick, whether one's report is awaited,
-// whether one is owed out of turn, and the last one's reading of the volume's room.
+// filesTickScheduler remembers when it last started a tick, whether one's report is awaited from
+// the guest's outbox (filesTickReported), whether one is owed out of turn, and the last one's
+// reading of the volume's room.
 type filesTickScheduler struct {
 	last    time.Time
 	waiting bool
@@ -344,10 +328,10 @@ type filesTickScheduler struct {
 	roomAt time.Time
 }
 
-// tickFiles collects a tick that is running, or starts the next one when it is due. A resize of
-// the data volume that has ended makes one due at once: every cap is a share of the volume's
-// size, and a volume grown for a writer is no use to it under the caps of the size it had.
-func (cfg Config) tickFiles(ctx context.Context, g filesTicker, u *filesTickScheduler, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
+// tickFiles starts the next tick when it is due and none is awaited. A resize of the data volume
+// that has ended makes one due at once: every cap is a share of the volume's size, and a volume
+// grown for a writer is no use to it under the caps of the size it had.
+func (cfg Config) tickFiles(ctx context.Context, g filesTicker, u *filesTickScheduler, serving bool, now time.Time, logf func(string, ...any)) {
 	if !serving || !g.SupportsFilesTick() {
 		return
 	}
@@ -355,7 +339,6 @@ func (cfg Config) tickFiles(ctx context.Context, g filesTicker, u *filesTickSche
 		u.owed, u.room = true, nil
 	}
 	if u.waiting {
-		cfg.collectFilesTick(ctx, g, u, now, n, logf)
 		return
 	}
 	if now.Sub(u.last) < filesTickEvery && !u.owed {
@@ -375,26 +358,15 @@ func (cfg Config) tickFiles(ctx context.Context, g filesTicker, u *filesTickSche
 	if started {
 		u.owed = false
 	} else {
-		logf("files tier: the guest has a tick running or a report waiting; collecting that one")
+		logf("files tier: the guest has a tick running; waiting for its report")
 	}
 	u.waiting = true
 }
 
-// collectFilesTick asks for a started tick's report, and tells the household what it means.
-func (cfg Config) collectFilesTick(ctx context.Context, g filesTicker, u *filesTickScheduler, now time.Time, n notify.Notifier, logf func(string, ...any)) {
-	sctx, cancel := context.WithTimeout(ctx, dbCallTimeout)
-	s, err := g.FilesTickResult(sctx)
-	cancel()
-	switch {
-	case err != nil, s.Report == nil && s.Running:
-		return // asked again next cycle
-	case s.Report == nil:
-		logf("files tier: the tick left no report") // the guest agent restarted and lost it
-		u.waiting = false
-		return
-	}
+// filesTickReported takes a tick's report from the guest's outbox, and tells the household what
+// it means.
+func (cfg Config) filesTickReported(ctx context.Context, u *filesTickScheduler, rep guestagent.FilesTickReport, now time.Time, n notify.Notifier, logf func(string, ...any)) {
 	u.waiting = false
-	rep := *s.Report
 	// A report from before the volume changed size reads a room it no longer has.
 	if rep.Free != nil && !u.owed {
 		u.room, u.roomAt = &rep, now

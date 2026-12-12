@@ -19,13 +19,14 @@ import (
 	"sync"
 	"time"
 
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/quadlet"
 	"briard.io/shared/dashboard"
 	"briard.io/shared/manifest"
 )
 
 // The backup runs in the background, the recorder check's shape (dbcheck.go): data.backup starts
-// it and answers at once, data.backup.result hands the report over once. A first run copies the
+// it and answers at once, and the report goes to the outbox once it is over. A first run copies the
 // whole volume and a later one still reads every changed file; either would far outlast the
 // host's short call, which its loop waits on.
 //
@@ -54,12 +55,11 @@ import (
 // The repository is the host's: restic's REST backend, served by the host agent on the private
 // link and written into the household's folder. The request carries its URL; the guest keeps
 // neither it nor the host's facts past the run. The key is the volume's (backupKey below). The
-// state is this process's, as the check's is: a restart loses a running backup and its report,
-// and the next run's unlock clears the lock it leaves.
+// report goes to the outbox once the run is over. The busy flag is this process's, as the check's
+// is: a restart loses a running backup, and the next run's unlock clears the lock it leaves.
 var backups struct {
 	sync.Mutex
-	busy   bool          // a backup is running
-	report *BackupReport // the finished run's report, until the host collects it
+	busy bool // a backup is running, or its report is not yet in the outbox
 }
 
 // The repository key lives on the replicated volume, beside the certificate's private key: one
@@ -204,6 +204,9 @@ type backupRequest struct {
 	Group string `json:"group,omitempty"`
 	// Host is the host's node-held facts a new install could not re-derive, by file name.
 	Host map[string][]byte `json:"host,omitempty"`
+	// Started is the host's time for the run, which the report carries back: the host records the
+	// night by it, and may take the report in a later session than the one that started it.
+	Started time.Time `json:"started,omitzero"`
 }
 
 // BackupReport is one finished run. Error set with a Snapshot is a snapshot restic took but
@@ -222,21 +225,16 @@ type BackupReport struct {
 	// WrongKey says the Error is a repository the volume's key does not open: one an earlier
 	// install of this folder wrote, or one made with another key. The page offers to adopt it.
 	WrongKey bool `json:"wrongKey,omitempty"`
+	// Started is the request's: the host's time for the run.
+	Started time.Time `json:"started,omitzero"`
 }
 
 // ResticWrongKey is what restic says when a repository exists and the password is not one of
 // its keys -- the one open failure that is a question for the household rather than for a disk.
 const ResticWrongKey = "wrong password or no key found"
 
-// BackupState is what the host reads back of a run in the background: whether it is still
-// running, and its report once it has finished, handed over once.
-type BackupState struct {
-	Running bool          `json:"running"`
-	Report  *BackupReport `json:"report,omitempty"`
-}
-
 // startBackup starts a run in the background and reports whether it did. It does not when one is
-// running, or when a finished run's report has not been collected.
+// running. The report goes to the outbox once the run is over.
 func startBackup(x Executor, req backupRequest) (bool, error) {
 	if !strings.HasPrefix(req.Repository, "http://") && !strings.HasPrefix(req.Repository, "https://") {
 		return false, fmt.Errorf("%s: the repository is not a REST URL: %q", verbDataBackup, req.Repository)
@@ -248,27 +246,20 @@ func startBackup(x Executor, req backupRequest) (bool, error) {
 	}
 	backups.Lock()
 	defer backups.Unlock()
-	if backups.busy || backups.report != nil {
+	if backups.busy {
 		return false, nil
 	}
 	backups.busy = true
 	go func() {
 		// Not the request's context: that ends with the reply, and this outlives it.
 		rep := runBackup(context.Background(), x, req)
+		rep.Started = req.Started
+		spoolReport(outbox.KindBackupReport, rep)
 		backups.Lock()
-		backups.busy, backups.report = false, &rep
+		backups.busy = false
 		backups.Unlock()
 	}()
 	return true, nil
-}
-
-// backupResult answers whether a run is going, and hands over a finished one's report once.
-func backupResult() BackupState {
-	backups.Lock()
-	defer backups.Unlock()
-	s := BackupState{Running: backups.busy, Report: backups.report}
-	backups.report = nil
-	return s
 }
 
 // newestMembers is the member each installed app's backup reads: the newest of its ring.

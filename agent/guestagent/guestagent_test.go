@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"briard.io/agent/drbd"
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/guestfirmware"
 	"briard.io/agent/hass"
 	"briard.io/agent/mosquitto"
@@ -2663,5 +2664,41 @@ func TestTheDeadmanIsRestartedOnlyWhenItsBinaryWasReplaced(t *testing.T) {
 		if restarted && !slices.Equal(x.runs[len(x.runs)-1], []string{"systemctl", "--no-block", "try-restart", deadmanUnit}) {
 			t.Errorf("%s: ran %v, want a try-restart that does not wait", c.name, x.runs[len(x.runs)-1])
 		}
+	}
+}
+
+// useOutbox points the guest's outbox at a directory of the test's own, and answers it.
+func useOutbox(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	was := outboxDir
+	outboxDir = dir
+	t.Cleanup(func() { outboxDir = was })
+	return dir
+}
+
+// awaitReport waits for the one message of kind a background run spools in dir, and decodes it
+// into rep.
+func awaitReport(t *testing.T, dir, kind string, rep any) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ms, err := outbox.Take(dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ms) > 0 {
+			if len(ms) != 1 || ms[0].Kind != kind {
+				t.Fatalf("the outbox holds %+v, want one %s", ms, kind)
+			}
+			if err := json.Unmarshal(ms[0].Payload, rep); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s in the outbox", kind)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

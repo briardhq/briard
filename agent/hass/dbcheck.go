@@ -471,10 +471,3 @@ func ConfigDir(m manifest.Manifest) (c manifest.Container, dir string, ok bool) 
 	}
 	return manifest.Container{}, "", false
 }
-
-// DBCheckState is what the host reads back of a check running in the background: whether it is
-// still running, and its report once it has finished, handed over once.
-type DBCheckState struct {
-	Running bool      `json:"running"`
-	Report  *DBReport `json:"report,omitempty"`
-}

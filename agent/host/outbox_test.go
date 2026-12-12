@@ -9,18 +9,26 @@ import (
 	"testing"
 	"time"
 
+	"briard.io/agent/guestagent"
 	"briard.io/agent/guestagent/deadman"
 	"briard.io/agent/guestagent/outbox"
+	"briard.io/agent/hass"
 	"briard.io/shared/notify"
 )
 
 // fakeOutbox is a guest's outbox: msgs until a take acknowledges them; takes records each take's
-// acknowledgement; fail fails the takes while set.
+// acknowledgement; fail fails the takes while set; restored, the restores a report led to.
 type fakeOutbox struct {
-	msgs  []outbox.Message
-	takes [][]string
-	fail  error
-	old   bool
+	msgs     []outbox.Message
+	takes    [][]string
+	fail     error
+	old      bool
+	restored []string
+}
+
+func (f *fakeOutbox) HassDBRestore(_ context.Context, member string) error {
+	f.restored = append(f.restored, member)
+	return nil
 }
 
 func (f *fakeOutbox) OutboxTake(_ context.Context, done []string) ([]outbox.Message, error) {
@@ -177,5 +185,49 @@ func TestAGuestWithNoOutboxIsNotAsked(t *testing.T) {
 	cfg.rang(context.Background(), g, c, time.Now().Add(time.Minute), n, t.Logf)
 	if len(g.takes) != 0 || c.owed {
 		t.Fatalf("takes %d, owed %t: an older guest was asked", len(g.takes), c.owed)
+	}
+}
+
+// A run's report goes to the scheduler that started it: the backup's is the night it started, the
+// recorder check's is acted on (its restore asked for), the files tick's ends the wait for it. A
+// report the guest spooled for an earlier session is tonight's all the same, and one handed over
+// again (its acknowledgement lost) is not recorded twice.
+func TestARunsReportReachesItsScheduler(t *testing.T) {
+	cfg, _, b := backupRig(t)
+	cfg.Node = "n1"
+	n := &fakeNotifier{}
+	started := tonightAt("02:04")
+	b.waiting = started
+	u := &filesTickScheduler{waiting: true}
+	c := &outboxCollector{owed: true, backup: b, recorder: &dbChecker{loc: time.UTC}, files: u}
+	night := message(t, "1.json", outbox.KindBackupReport, guestagent.BackupReport{Snapshot: "abc", Files: 3, Started: started})
+	g := &fakeOutbox{msgs: []outbox.Message{
+		night,
+		message(t, "2.json", outbox.KindRecorderReport, hass.DBReport{Verdict: hass.VerdictCorrupt, Candidate: "/m", CandidateAt: started}),
+		message(t, "3.json", outbox.KindFilesTickReport, guestagent.FilesTickReport{At: started}),
+		{ID: "4.json", Kind: outbox.KindBackupReport, Payload: json.RawMessage(`"not a report"`)},
+	}}
+	cfg.takeOutbox(context.Background(), g, c, started.Add(time.Hour), n, t.Logf)
+	nights := cfg.readBackupRecord().Nights
+	if len(nights) != 1 || !nights[0].At.Equal(started) || nights[0].Snapshot != "abc" || !b.waiting.IsZero() {
+		t.Fatalf("nights %+v, waiting %v: the backup's report is not the night it started", nights, b.waiting)
+	}
+	if !slices.Equal(g.restored, []string{"/m"}) {
+		t.Fatalf("restored %v: the recorder check's report was not acted on", g.restored)
+	}
+	if u.waiting {
+		t.Fatal("the files tick's report did not end the wait for it")
+	}
+
+	// The same report again, its acknowledgement lost to a host restart (a fresh collector has
+	// nothing to acknowledge); and one from a run an earlier session started, with this one awaiting
+	// nothing.
+	later := started.Add(24 * time.Hour)
+	g.msgs = []outbox.Message{night, message(t, "5.json", outbox.KindBackupReport, guestagent.BackupReport{Snapshot: "def", Started: later})}
+	c = &outboxCollector{owed: true, backup: b, recorder: c.recorder, files: u}
+	cfg.takeOutbox(context.Background(), g, c, later.Add(time.Hour), n, t.Logf)
+	nights = cfg.readBackupRecord().Nights
+	if len(nights) != 2 || !nights[0].At.Equal(later) || nights[0].Snapshot != "def" {
+		t.Fatalf("nights %+v: want the later run once, and the first night not twice", nights)
 	}
 }

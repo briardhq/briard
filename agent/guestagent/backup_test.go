@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"briard.io/agent/guestagent/outbox"
 	"briard.io/agent/quadlet"
 	"briard.io/shared/dashboard"
 )
@@ -79,7 +80,7 @@ func resticRuns(f *fakeExec, sub string) [][]string {
 // TestTheBackupVerbsAreAdvertisedBesideActs: a verb absent from the handshake is one no host
 // calls, and a read that runs minutes long must not hold the act lane.
 func TestTheBackupVerbsAreAdvertisedBesideActs(t *testing.T) {
-	for _, v := range []string{verbDataBackup, verbDataBackupResult, verbDataBackupKey} {
+	for _, v := range []string{verbDataBackup, verbDataBackupKey} {
 		for _, act := range []string{verbDataBackupRestore, verbDataBackupAdopt} {
 			if !slices.Contains(guestCapabilities, act) || !isAct(act) {
 				t.Errorf("%s must be advertised and must be an act: it writes", act)
@@ -95,39 +96,47 @@ func TestTheBackupVerbsAreAdvertisedBesideActs(t *testing.T) {
 }
 
 // TestTheBackupRunsInTheBackground: the verb answers at once over the channel, a second start is
-// refused while one runs, and the report is handed over once.
+// refused while one runs, and the report goes to the outbox, carrying the host's start, once the
+// run is over; a run starts again after it.
 func TestTheBackupRunsInTheBackground(t *testing.T) {
 	ctx := context.Background()
+	dir := useOutbox(t)
 	release := make(chan struct{})
 	f, _ := backupRig(map[string]func() ([]byte, error){
 		"backup": func() ([]byte, error) { <-release; return []byte(resticSummary), nil },
 	})
 	g := dial(t, f)
-	if ok, err := g.DataBackup(ctx, "http://10.0.0.129:7791/", "f1d", nil); err != nil || !ok {
+	at := time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
+	if ok, err := g.DataBackup(ctx, "http://10.0.0.129:7791/", "f1d", nil, at); err != nil || !ok {
 		t.Fatalf("the backup did not start: %v %v", ok, err)
 	}
-	if ok, err := g.DataBackup(ctx, "http://10.0.0.129:7791/", "f1d", nil); err != nil || ok {
+	if ok, err := g.DataBackup(ctx, "http://10.0.0.129:7791/", "f1d", nil, at); err != nil || ok {
 		t.Fatalf("a second backup started beside the first: %v %v", ok, err)
 	}
-	if s, err := g.DataBackupResult(ctx); err != nil || !s.Running || s.Report != nil {
-		t.Fatalf("state %+v %v, want running with no report", s, err)
+	if ms, _ := outbox.Take(dir, nil); len(ms) != 0 {
+		t.Fatalf("a report before the run is over: %+v", ms)
 	}
 	close(release)
+	var rep BackupReport
+	awaitReport(t, dir, outbox.KindBackupReport, &rep)
+	want := BackupReport{Snapshot: "abc123", Apps: []string{"home-assistant", "mosquitto"}, Files: 42, BytesAdded: 1234, Started: at}
+	if !slices.Equal(rep.Apps, want.Apps) || rep.Snapshot != want.Snapshot ||
+		rep.Files != want.Files || rep.BytesAdded != want.BytesAdded || rep.Error != "" || !rep.Started.Equal(at) {
+		t.Fatalf("report %+v, want %+v", rep, want)
+	}
 	deadline := time.Now().Add(5 * time.Second)
-	var s BackupState
-	for s, _ = g.DataBackupResult(ctx); s.Report == nil && time.Now().Before(deadline); s, _ = g.DataBackupResult(ctx) {
+	for {
+		ok, err := g.DataBackup(ctx, "http://10.0.0.129:7791/", "f1d", nil, at.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no run starts once the last one's report is in the outbox")
+		}
 		time.Sleep(10 * time.Millisecond)
-	}
-	if s.Running || s.Report == nil {
-		t.Fatalf("state %+v, want a finished report", s)
-	}
-	want := BackupReport{Snapshot: "abc123", Apps: []string{"home-assistant", "mosquitto"}, Files: 42, BytesAdded: 1234}
-	if !slices.Equal(s.Report.Apps, want.Apps) || s.Report.Snapshot != want.Snapshot ||
-		s.Report.Files != want.Files || s.Report.BytesAdded != want.BytesAdded || s.Report.Error != "" {
-		t.Fatalf("report %+v, want %+v", *s.Report, want)
-	}
-	if again, _ := g.DataBackupResult(ctx); again.Report != nil {
-		t.Fatal("the report was handed over twice")
 	}
 }
 

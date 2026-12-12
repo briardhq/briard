@@ -226,7 +226,9 @@ func askRecorder(cfg Config, g fakeStatus, d *dbChecker, n *fakeNotifier, at tim
 		st = newAlertStore(filepath.Join(os.TempDir(), fmt.Sprintf("briard-alerts-%d.json", time.Now().UnixNano())), n, func(string, ...any) {})
 		recorderStores[n] = st
 	}
-	cfg.checkRecorder(context.Background(), g, d, cfg.Apps, true, at.UTC(), st, func(string, ...any) {})
+	quiet := func(string, ...any) {}
+	cfg.takeReports(context.Background(), g, &outboxCollector{recorder: d}, st, quiet)
+	cfg.checkRecorder(context.Background(), g, d, cfg.Apps, true, at.UTC(), quiet)
 }
 
 // TestTheRecorderCheckStartsOnceANightAtHalfPastFive: after the update window and Home
@@ -257,8 +259,8 @@ func TestTheRecorderCheckStartsOnceANightAtHalfPastFive(t *testing.T) {
 	}
 }
 
-// TestTheRecorderCheckNeverWaitsInTheLoop: starting it and asking for its report are each one
-// short call; a check still running is asked again next cycle, never waited for.
+// TestTheRecorderCheckNeverWaitsInTheLoop: starting it is one short call, and its report comes
+// through the outbox whenever it is done, never waited for.
 func TestTheRecorderCheckNeverWaitsInTheLoop(t *testing.T) {
 	cfg, g, db, d, n := dbFixture(t)
 	askRecorder(cfg, g, d, n, localAt(1, 5, 30))
@@ -275,16 +277,12 @@ func TestTheRecorderCheckNeverWaitsInTheLoop(t *testing.T) {
 	}
 }
 
-// TestALostCheckIsGivenUpOn: a check whose report never comes (the guest agent restarted) stops
-// being waited for, and the next night starts afresh.
-func TestALostCheckIsGivenUpOn(t *testing.T) {
+// TestALostCheckHoldsUpNoNight: a check whose report never comes (the guest agent restarted)
+// keeps the next night from nothing.
+func TestALostCheckHoldsUpNoNight(t *testing.T) {
 	cfg, g, db, d, n := dbFixture(t)
 	askRecorder(cfg, g, d, n, localAt(1, 5, 30))
 	db.running = false // gone without a report
-	askRecorder(cfg, g, d, n, localAt(1, 5, 31))
-	if !d.waiting.IsZero() {
-		t.Fatal("still waiting for a check the guest no longer runs")
-	}
 	askRecorder(cfg, g, d, n, localAt(2, 5, 30))
 	if db.starts != 2 {
 		t.Fatalf("the next night did not start a check: starts=%d", db.starts)
@@ -294,9 +292,9 @@ func TestALostCheckIsGivenUpOn(t *testing.T) {
 // TestTheRecorderCheckNeedsTheVolumeAndHomeAssistant: only the serving node holds the ring, and
 // a node without Home Assistant has nothing to check.
 func TestTheRecorderCheckNeedsTheVolumeAndHomeAssistant(t *testing.T) {
-	cfg, g, db, d, n := dbFixture(t)
-	cfg.checkRecorder(context.Background(), g, d, cfg.Apps, false, localAt(1, 5, 31), n, func(string, ...any) {})
-	cfg.checkRecorder(context.Background(), g, d, []model.AppSpec{{Name: "mosquitto"}}, true, localAt(1, 5, 31), n, func(string, ...any) {})
+	cfg, g, db, d, _ := dbFixture(t)
+	cfg.checkRecorder(context.Background(), g, d, cfg.Apps, false, localAt(1, 5, 31), func(string, ...any) {})
+	cfg.checkRecorder(context.Background(), g, d, []model.AppSpec{{Name: "mosquitto"}}, true, localAt(1, 5, 31), func(string, ...any) {})
 	if db.starts != 0 {
 		t.Fatalf("started %d times on a node that should not", db.starts)
 	}
@@ -335,7 +333,7 @@ func TestADamagedRecorderReachesTheHousehold(t *testing.T) {
 }
 
 // TestALongCheckIsWaitedFor: the walk back through the copies has no deadline, so the host keeps
-// asking for as long as the guest says it is running, past the window and past midnight, and
+// waiting for as long as the guest runs it, past the window and past midnight, and
 // starts no second check meanwhile.
 func TestALongCheckIsWaitedFor(t *testing.T) {
 	cfg, g, db, d, n := dbFixture(t)
@@ -343,8 +341,8 @@ func TestALongCheckIsWaitedFor(t *testing.T) {
 	for h := 1; h <= 26; h++ {
 		askRecorder(cfg, g, d, n, localAt(1, 5, 30).Add(time.Duration(h)*time.Hour))
 	}
-	if db.starts != 1 || d.waiting.IsZero() {
-		t.Fatalf("starts=%d waiting=%v: a long check was abandoned or doubled", db.starts, d.waiting)
+	if db.starts != 1 {
+		t.Fatalf("starts=%d: a long check was doubled", db.starts)
 	}
 	db.finish(hass.DBReport{Verdict: hass.VerdictCorrupt, Candidate: "/m", CandidateAt: localAt(1, 1, 0)})
 	askRecorder(cfg, g, d, n, localAt(2, 8, 0))
@@ -353,8 +351,8 @@ func TestALongCheckIsWaitedFor(t *testing.T) {
 	}
 }
 
-// fakeFilesTick is a guest's files tier tick: started in the background, its report handed over
-// once it is done.
+// fakeFilesTick is a guest's files tier tick: started in the background, its report in the
+// outbox once it is done.
 type fakeFilesTick struct {
 	starts  int
 	running bool
@@ -362,7 +360,7 @@ type fakeFilesTick struct {
 }
 
 func (f *fakeFilesTick) FilesTick(context.Context) (bool, error) {
-	if f.running || f.report != nil {
+	if f.running {
 		return false, nil
 	}
 	f.starts++
@@ -370,16 +368,21 @@ func (f *fakeFilesTick) FilesTick(context.Context) (bool, error) {
 	return true, nil
 }
 
-func (f *fakeFilesTick) FilesTickResult(context.Context) (guestagent.FilesTickState, error) {
-	s := guestagent.FilesTickState{Running: f.running, Report: f.report}
-	f.report = nil
-	return s, nil
-}
-
 func (f *fakeFilesTick) SupportsFilesTick() bool { return true }
 
 // finish ends the running tick with this report.
 func (f *fakeFilesTick) finish(r guestagent.FilesTickReport) { f.running, f.report = false, &r }
+
+// tickCycle is one turn of the loop for the files tier: the outbox take, which hands over a
+// finished tick's report once, then the tick.
+func tickCycle(ctx context.Context, cfg Config, g *fakeFilesTick, u *filesTickScheduler, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
+	if g.report != nil {
+		rep := *g.report
+		g.report = nil
+		cfg.filesTickReported(ctx, u, rep, now, n, logf)
+	}
+	cfg.tickFiles(ctx, g, u, serving, now, logf)
+}
 
 // Every five minutes, on the node that holds the volume, and never waited for: the loop starts a
 // tick, keeps cycling while it runs, collects its report, and starts the next one five minutes
@@ -387,25 +390,25 @@ func (f *fakeFilesTick) finish(r guestagent.FilesTickReport) { f.running, f.repo
 func TestTheUserTickRunsEveryFiveMinutesAndIsNeverWaitedFor(t *testing.T) {
 	cfg, g, u, n := Config{Node: "n1"}, &fakeFilesTick{}, &filesTickScheduler{}, &fakeNotifier{}
 	at := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
-	cfg.tickFiles(context.Background(), g, u, false, at, n, t.Logf)
+	tickCycle(context.Background(), cfg, g, u, false, at, n, t.Logf)
 	if g.starts != 0 {
 		t.Fatal("a node that does not hold the volume started a tick")
 	}
-	cfg.tickFiles(context.Background(), g, u, true, at, n, t.Logf)
-	cfg.tickFiles(context.Background(), g, u, true, at.Add(5*time.Second), n, t.Logf) // still running
+	tickCycle(context.Background(), cfg, g, u, true, at, n, t.Logf)
+	tickCycle(context.Background(), cfg, g, u, true, at.Add(5*time.Second), n, t.Logf) // still running
 	if g.starts != 1 || len(n.alerts) != 0 {
 		t.Fatalf("starts %d alerts %v", g.starts, n.alerts)
 	}
 	g.finish(guestagent.FilesTickReport{Volume: 100e9, FilesCap: 86e9, FilesFree: 80e9, Target: 4e9})
-	cfg.tickFiles(context.Background(), g, u, true, at.Add(10*time.Second), n, t.Logf)
+	tickCycle(context.Background(), cfg, g, u, true, at.Add(10*time.Second), n, t.Logf)
 	if len(n.alerts) != 1 || n.alerts[0].Kind != notify.Resolved {
 		t.Fatalf("a tick with room did not assert the condition resolved: %v", n.alerts)
 	}
-	cfg.tickFiles(context.Background(), g, u, true, at.Add(4*time.Minute), n, t.Logf)
+	tickCycle(context.Background(), cfg, g, u, true, at.Add(4*time.Minute), n, t.Logf)
 	if g.starts != 1 {
 		t.Error("a tick started before five minutes had passed")
 	}
-	cfg.tickFiles(context.Background(), g, u, true, at.Add(5*time.Minute), n, t.Logf)
+	tickCycle(context.Background(), cfg, g, u, true, at.Add(5*time.Minute), n, t.Logf)
 	if g.starts != 2 {
 		t.Error("no tick five minutes after the last")
 	}
@@ -420,9 +423,9 @@ func TestAShortUserTierReachesTheHousehold(t *testing.T) {
 		{Volume: 100e9, FilesCap: 20e9, FilesFree: 0.4e9, Target: 1e9, Short: true},
 	} {
 		g, u := &fakeFilesTick{}, &filesTickScheduler{}
-		cfg.tickFiles(context.Background(), g, u, true, time.Now(), n, t.Logf)
+		tickCycle(context.Background(), cfg, g, u, true, time.Now(), n, t.Logf)
 		g.finish(rep)
-		cfg.tickFiles(context.Background(), g, u, true, time.Now(), n, t.Logf)
+		tickCycle(context.Background(), cfg, g, u, true, time.Now(), n, t.Logf)
 	}
 	if len(n.alerts) != 1 {
 		t.Fatalf("alerts %v, want one: the unmeasured tick says nothing", n.alerts)
@@ -441,7 +444,7 @@ func TestAResizeThatEndsStartsTheFilesTick(t *testing.T) {
 	g, u, n := &fakeFilesTick{}, &filesTickScheduler{}, &fakeNotifier{}
 	at := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	tick := func(after time.Duration) {
-		rig.cfg.tickFiles(context.Background(), g, u, true, at.Add(after), n, t.Logf)
+		tickCycle(context.Background(), rig.cfg, g, u, true, at.Add(after), n, t.Logf)
 	}
 	grow := func(amount string, confirm bool) {
 		t.Helper()
@@ -487,10 +490,10 @@ func TestAResizeThatEndsStartsTheFilesTick(t *testing.T) {
 	// A guest found with a tick of its own running, as after an agent restart.
 	g2, u2 := &fakeFilesTick{running: true}, &filesTickScheduler{last: at}
 	grow("+1G", true)
-	rig.cfg.tickFiles(context.Background(), g2, u2, true, at.Add(time.Minute), n, t.Logf)
+	tickCycle(context.Background(), rig.cfg, g2, u2, true, at.Add(time.Minute), n, t.Logf)
 	g2.finish(guestagent.FilesTickReport{})
-	rig.cfg.tickFiles(context.Background(), g2, u2, true, at.Add(time.Minute+5*time.Second), n, t.Logf)
-	rig.cfg.tickFiles(context.Background(), g2, u2, true, at.Add(time.Minute+10*time.Second), n, t.Logf)
+	tickCycle(context.Background(), rig.cfg, g2, u2, true, at.Add(time.Minute+5*time.Second), n, t.Logf)
+	tickCycle(context.Background(), rig.cfg, g2, u2, true, at.Add(time.Minute+10*time.Second), n, t.Logf)
 	if g2.starts != 1 {
 		t.Errorf("starts %d: the guest's own tick was taken for the one owed", g2.starts)
 	}
