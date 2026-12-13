@@ -1249,3 +1249,91 @@ func TestARunThisLoopDidNotStartIsAwaited(t *testing.T) {
 		}
 	}
 }
+
+// A run lost every night records no failed night, so the folder is asked: newest snapshot older
+// than three days in the hour after the window opens the backup alert, once a day; a good night
+// ends it. Not asked of a machine off in that hour, a folder with no repository, a backup turned
+// off, a node with no app, or one that does not serve. With no snapshot, the repository's own
+// age counts: every run lost from the first night.
+func TestNoBackupForThreeDaysIsTold(t *testing.T) {
+	ctx := context.Background()
+	repo := func(t *testing.T, folder string, config time.Time, snaps ...time.Time) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(folder, "snapshots"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]time.Time{"config": config}
+		for i, s := range snaps {
+			files[filepath.Join("snapshots", strings.Repeat(string(rune('a'+i)), 64))] = s
+		}
+		for p, at := range files {
+			p = filepath.Join(folder, p)
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	night := tonightAt("02:30")
+	day := 24 * time.Hour
+	for name, c := range map[string]struct {
+		config  time.Time
+		snaps   []time.Time
+		noRepo  bool
+		off     bool
+		noApp   bool
+		serving bool
+		at      string
+		want    bool
+	}{
+		"newest four days old":           {config: night.Add(-30 * day), snaps: []time.Time{night.Add(-30 * day), night.Add(-4 * day)}, serving: true, at: "03:05", want: true},
+		"newest two days old":            {config: night.Add(-30 * day), snaps: []time.Time{night.Add(-4 * day), night.Add(-2 * day)}, serving: true, at: "03:05"},
+		"none finished, made 4 days ago": {config: night.Add(-4 * day), serving: true, at: "03:05", want: true},
+		"none finished, made last night": {config: night.Add(-day), serving: true, at: "03:05"},
+		"asked in the window":            {config: night.Add(-30 * day), snaps: []time.Time{night.Add(-4 * day)}, serving: true, at: "02:40"},
+		"woken after the hour":           {config: night.Add(-30 * day), snaps: []time.Time{night.Add(-4 * day)}, serving: true, at: "09:00"},
+		"no repository":                  {noRepo: true, serving: true, at: "03:05"},
+		"turned off":                     {config: night.Add(-30 * day), snaps: []time.Time{night.Add(-4 * day)}, off: true, serving: true, at: "03:05"},
+		"no app":                         {config: night.Add(-30 * day), snaps: []time.Time{night.Add(-4 * day)}, noApp: true, serving: true, at: "03:05"},
+		"not serving":                    {config: night.Add(-30 * day), snaps: []time.Time{night.Add(-4 * day)}, at: "03:05"},
+	} {
+		cfg, g, b := backupRig(t)
+		if !c.noRepo {
+			repo(t, cfg.BackupDir, c.config, c.snaps...)
+		}
+		if !c.noApp {
+			cfg.AppCache = t.TempDir()
+			raw, _ := json.Marshal(testManifest())
+			if err := cfg.cacheApp("home-assistant", raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.off {
+			cfg.BackupDir = ""
+		}
+		g.backup.running = true // a run awaited, hung: the age is asked all the same
+		b.waiting = tonightAt("02:01")
+		n := &fakeNotifier{}
+		backupCycle(ctx, cfg, g, b, c.serving, tonightAt(c.at), n, quiet)
+		backupCycle(ctx, cfg, g, b, c.serving, tonightAt(c.at).Add(10*time.Minute), n, quiet)
+		a := backupAlerts(n)
+		if !c.want {
+			if len(a) != 0 {
+				t.Errorf("%s: told %+v", name, a)
+			}
+			continue
+		}
+		if len(a) != 1 || a[0].Kind != notify.Open || a[0].Severity != notify.Warning || !strings.Contains(a[0].Body, "has finished since") {
+			t.Errorf("%s: %+v, want one Warning, once a day", name, a)
+			continue
+		}
+		// A good night ends it.
+		g.backup.running, g.backup.report = false, &guestagent.BackupReport{Snapshot: "s"}
+		backupCycle(ctx, cfg, g, b, c.serving, tonightAt(c.at).Add(20*time.Minute), n, quiet)
+		if a := backupAlerts(n); len(a) != 2 || a[1].Kind != notify.Resolved {
+			t.Errorf("%s: after a good night %+v", name, a)
+		}
+	}
+}

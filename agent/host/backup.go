@@ -56,6 +56,7 @@ type backupScheduler struct {
 	loc     *time.Location
 	done    string
 	waiting time.Time // zero when no report is awaited
+	aged    string    // the local date the newest backup's age was last asked (backupAged)
 	offsite offsiteCheck
 }
 
@@ -75,7 +76,11 @@ func (b *backupScheduler) over(day string) bool {
 // records nothing.
 func (cfg Config) backup(ctx context.Context, g backupRunner, b *backupScheduler, serving bool, now time.Time, n notify.Notifier, logf func(string, ...any)) {
 	cfg.refreshDocuments(userDocuments, logf) // a registry read: where the backup folder is, if Documents moved
-	if cfg.stateDir() == "" || cfg.hostNodeIP() == "" || !serving || !b.waiting.IsZero() {
+	if cfg.stateDir() == "" || cfg.hostNodeIP() == "" || !serving {
+		return
+	}
+	cfg.backupAged(ctx, b, now, n, logf)
+	if !b.waiting.IsZero() {
 		return
 	}
 	b.offsite.tick(cfg.backupFolder(), cfg.readBackupRecord().Nights, now, logf)
@@ -217,6 +222,58 @@ func (cfg Config) recordNight(ctx context.Context, night dashboard.BackupRun, n 
 // NAS rebooting, a sync drive not mounted yet; two is something to fix.
 const backupAlertAfter = 2
 
+// backupStaleAfter is how old the newest backup may be at the window's close before the household
+// is told, whatever the recorded nights say.
+const backupStaleAfter = 3 * 24 * time.Hour
+
+// backupAged opens the backup alert when no backup has finished for backupStaleAfter. A run lost
+// with the guest agent (killed for memory, the guest restarted) reports nothing, so it is no
+// failed night, and one lost every night would leave the copy to age with nobody told. Asked once
+// a day, in the hour after the window: only a machine that was up after tonight's run had its chance is
+// asked, so one switched off for a weekend, whose apps changed nothing meanwhile, is not told on
+// waking. Asked while a run is awaited too, since a run that hangs never reports. A good night
+// ends the alert, as it ends the failed nights' (recordNight).
+func (cfg Config) backupAged(ctx context.Context, b *backupScheduler, now time.Time, n notify.Notifier, logf func(string, ...any)) {
+	local := now.In(b.loc)
+	day := local.Format(time.DateOnly)
+	mins := local.Hour()*60 + local.Minute()
+	folder := cfg.backupFolder()
+	if folder == "" || b.aged == day || mins < backupAt+backupWindow || mins >= backupAt+2*backupWindow {
+		return
+	}
+	b.aged = day
+	newest, ok := newestBackup(folder)
+	if !ok || now.Sub(newest) < backupStaleAfter {
+		return
+	}
+	// A node with no app left has nothing to back up, and its runs end saying so, with no snapshot.
+	if apps, _, _ := cfg.installedApps(logf); len(apps) == 0 {
+		return
+	}
+	logf("backup: no backup has finished into %s since %s", folder, newest.Format(time.RFC3339))
+	fireAlert(ctx, n, logf, backupStale(cfg.Node, newest.In(b.loc)))
+}
+
+// newestBackup is when the newest snapshot in the repository at folder was written, read from the
+// folder itself rather than the record, so that a run lost from the very first night counts too:
+// with no snapshot it is when the repository was made, which the first run does before it reads
+// anything. False when the folder holds no repository: no run has reached it, because no app has
+// data yet or the folder is not there, and a missing folder is a failed night of its own.
+func newestBackup(folder string) (time.Time, bool) {
+	c, err := os.Stat(filepath.Join(folder, "config"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	newest := c.ModTime()
+	snaps, _ := os.ReadDir(filepath.Join(folder, "snapshots"))
+	for _, e := range snaps {
+		if fi, err := e.Info(); err == nil && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+		}
+	}
+	return newest, true
+}
+
 // backupFailure says what went wrong in the household's terms, from what the host can see of the
 // folder itself rather than from the run's own words: a folder that is not there wants a disk
 // plugged in, one that cannot be written wants its permissions, anything else is the run's.
@@ -243,6 +300,19 @@ func backupFailing(node string, runs int, why string) notify.Alert {
 		Title:    "Briard: the nightly backup is not working",
 		Body: fmt.Sprintf("The last %d backups on machine %s did not happen: %s. Your apps and their data are fine; "+
 			"the backup copy is what is getting old.", runs, node, why),
+	}
+}
+
+// backupStale is the same alert when no night failed but none finished either: the runs ended
+// without a word.
+func backupStale(node string, since time.Time) notify.Alert {
+	return notify.Alert{
+		Key:      "backup",
+		Kind:     notify.Open,
+		Severity: notify.Warning,
+		Title:    "Briard: the nightly backup is not working",
+		Body: fmt.Sprintf("No backup on machine %s has finished since %s: the nightly runs stop before they end. "+
+			"Your apps and their data are fine; the backup copy is what is getting old.", node, since.Format("Mon 2 Jan, 15:04")),
 	}
 }
 
