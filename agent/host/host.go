@@ -452,6 +452,10 @@ type Config struct {
 	// backupEnded is how the scheduler's newest run ended, for `briard backup` to wait on: the run
 	// stays the scheduler's, so a run asked for and the night's are never two runs at once.
 	backupEnded *atomic.Pointer[dashboard.BackupEnd]
+	// backupAsked is the local date the newest backup's age was last asked (backupAged): the
+	// agent process's, so a guest agent that restarts in every run is asked once a day, not once a
+	// session. nil (every unit test that does not set it) asks never.
+	backupAsked *atomic.Pointer[string]
 	// catalog is what this node knows of the catalog's index and the household's wishes
 	// (catalog.go): refreshed by its own watcher, toggled by dispatch, pushed by the loop.
 	// nil where it cannot exist, and every caller is nil-safe.
@@ -601,6 +605,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	cfg.disksLive.Store(&diskPaths{data: cfg.DataDisk, state: cfg.StateDisk})
 	cfg.backupKick = &atomic.Bool{}
 	cfg.backupEnded = &atomic.Pointer[dashboard.BackupEnd]{}
+	cfg.backupAsked = &atomic.Pointer[string]{}
 	cfg.backupCandidate = &atomic.Pointer[string]{}
 	cfg.backupDocs = &atomic.Pointer[string]{}
 	if docs := cfg.readBackupRecord().Documents; docs != "" {
