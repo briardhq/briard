@@ -165,10 +165,10 @@ func (cfg Config) newestMember(ctx context.Context, g memberTaker, app string) (
 // asks for the restore a corrupt report names, and tells the household.
 //
 // The check never blocks this loop: it reads read-only members and can take minutes, so the guest
-// runs it in the background, and while the guest says it is running one ordinary short call a
-// cycle asks for the report. The walk back through the copies has no deadline, because it only
-// reads; the restore runs in line, leased for its budget, because it stops the app and must not
-// overlap any other operation on it. Once a night per agent life: a failure is logged and waits a
+// runs it in the background, and its report comes through the guest's outbox when it is over. The
+// walk back through the copies has no deadline, because it only reads; the restore runs in line,
+// leased for its budget, because it stops the app and must not overlap any other operation on
+// it. Once a night per agent life: a failure is logged and waits a
 // day; an agent down at 05:30 still starts it within the window, one down for the whole window
 // skips that night. The night's "done" is held in memory, so an agent restarted inside the window
 // -- the update timer can fire until 06:00 -- checks again; that costs minutes of reads, since
