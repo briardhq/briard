@@ -119,6 +119,7 @@ import ./fixture-app.nix {
   container = c.name;
   inherit (c) mounts port healthPath;
   env = c.env or { };
+  command = c.command or [ ];
   # The schema's default: silence means private.
   network = m.network or "private";
   ports = m.ports or [ ];

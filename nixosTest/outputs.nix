@@ -138,6 +138,11 @@ let
   # for, a project in the data tier, and a clean stop.
   dockerFixture = import ./catalog-fixture.nix { inherit pkgs catalog; app = "docker"; };
   dockerTest = import ./docker.nix { inherit pkgs guestModule dockerFixture; };
+  # ESPHome as a catalogued app, on a lone node with a LAN host beside it: Device Builder's trusted
+  # site alone on the loopback, reached through the reverse proxy gated by address, its state in
+  # the data tier and its cache recorded for its release.
+  esphomeFixture = import ./catalog-fixture.nix { inherit pkgs catalog; app = "esphome"; };
+  esphomeTest = import ./esphome.nix { inherit pkgs guestModule esphomeFixture; };
   # FreshRSS as a catalogued app, on a lone node with a LAN host beside it: its Apache file over the
   # image's hook, the user signed in by header from the reverse proxy's address alone, and its
   # Google Reader API open to the API password "On your phone" keeps.
@@ -513,6 +518,7 @@ in
       freshrss = freshrssTest; # feeds, signed in by the reverse proxy's address, its Google Reader API open to phones
       audiobookshelf = audiobookshelfTest; # audiobooks, signed in by the dashboard's provider, its own password for phones
       docker = dockerTest; # any container, the engine nested with Arcane beside it, a published port from the LAN
+      esphome = esphomeTest; # device firmware, its trusted site on the loopback, signed in by the reverse proxy's address
     };
     # Each app's contract: the tests of Briard's own code for one catalogued app (agent/hass,
     # agent/mosquitto, its agent/apps entry), on the entry the catalog ships. The tier runs them
@@ -542,6 +548,9 @@ in
     };
     app-docker = {
       docker = dockerTest;
+    };
+    app-esphome = {
+      esphome = esphomeTest;
     };
     # Real Home Assistant as an installed app (2.4 GB image boot).
     ha = {

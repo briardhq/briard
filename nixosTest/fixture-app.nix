@@ -35,6 +35,8 @@
   port ? 8080,
   healthPath ? "/healthz",
   env ? { },
+  # The primary's command, as the manifest says it; none, the default, runs the image's own.
+  command ? [ ],
   version ? "0.0.0",
   # The pod networking, host by default rather than the schema default: this fixture is the
   # substrate of the DRBD, promoter and converge tests, and a new networking mode under tests
@@ -122,6 +124,8 @@ let
   # A `$` is escaped for the heredoc the manifest is written through, so a value reaches the
   # manifest as the caller wrote it.
   envJSON = e: if e == { } then "" else '',"env":${builtins.replaceStrings [ "$" ] [ "\\$" ] (builtins.toJSON e)}'';
+  # A container's command, omitted when empty so a fixture with none keeps its exact bytes.
+  commandJSON = c: if c == [ ] then "" else '',"command":${builtins.toJSON c}'';
   # Published ports, omitted when empty so a host-networked fixture keeps its exact manifest
   # bytes; the schema refuses `ports` alongside host networking.
   portsJSON = ps: if ps == [ ] then "" else '',"ports":${builtins.toJSON ps}'';
@@ -172,7 +176,8 @@ let
   # A further container's fields beyond its name and image, as they follow in its manifest entry.
   extraFields =
     k:
-    lib.optionalString (k ? mounts) '',"mounts":${builtins.toJSON k.mounts}''
+    commandJSON (k.command or [ ])
+    + lib.optionalString (k ? mounts) '',"mounts":${builtins.toJSON k.mounts}''
     + envJSON (k.env or { });
   # The podman store, prebuilt: every archive is `podman load`ed once, here, and the store ships
   # as a read-only disk the node mounts as an additional image store. Loading on every node at
@@ -254,7 +259,7 @@ let
       extra="$extra",${lib.escapeShellArg ''{"name":"${k.name}","image":"${k.imageName}@''}"$d"${lib.escapeShellArg ''"${extraFields k}}''}
     '') p.extra}
     cat > $out/${p.dir}/manifest.json <<EOF
-    {"name":"${name}","version":"${p.version}","network":"${network}"${portsJSON ports},"containers":[$lead{"name":"${container}","image":"$ref","mounts":${builtins.toJSON mounts},"primary":true,"port":${toString port},"healthPath":"${healthPath}"${envJSON p.env}}$extra]${p.mem}${sizeJSON}}
+    {"name":"${name}","version":"${p.version}","network":"${network}"${portsJSON ports},"containers":[$lead{"name":"${container}","image":"$ref"${commandJSON command},"mounts":${builtins.toJSON mounts},"primary":true,"port":${toString port},"healthPath":"${healthPath}"${envJSON p.env}}$extra]${p.mem}${sizeJSON}}
     EOF
     # The heredoc is indented for readability; the manifest bytes are its identity, so strip the
     # indentation rather than ship it into the content hash.
