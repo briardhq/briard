@@ -47,7 +47,8 @@ python3 /briard/ensure-token.py /config /briard/token || true
 
 # briard's own integration: the stub package into /config/custom_components,
 # the `briard:` line into configuration.yaml, and — on a node's first boot only — Home
-# Assistant's own default config, so that line has a file to live in before HA reads it.
-python3 /briard/plant.py /config /briard/stub || true
+# Assistant's own default config, so that line has a file to live in before HA reads it. And
+# ESPHome's stored address dropped once the node's copy of its apps lists no ESPHome.
+python3 /briard/plant.py /config /briard/stub /briard-alerts/apps.json || true
 
 exec /briard/run.original

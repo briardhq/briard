@@ -2479,9 +2479,15 @@ func clearCache(ctx context.Context, x Executor, run func(string, ...string) err
 	return nil
 }
 
-// cacheAtStart empties the app's cache as it starts, when its space is short (spaceShort). Only
-// at a start that happens anyway -- no restart is forced for it -- and only for an app of one
-// container: a second may be running, holding the cache open.
+// cacheAtStart empties the app's cache as it starts, when it was made for another release of the
+// app (apps.CacheRelease) or its space is short (spaceShort). Only at a start that happens anyway
+// -- no restart is forced for it -- and only for an app of one container: a second may be
+// running, holding the cache open.
+//
+// The release the cache was made for is a file in the cache area's root, which no container
+// mounts, so it goes when the cache does. A cache is emptied for its release only on reading
+// another one there: a cache with no such file, or one that cannot be read, is kept, and the
+// file written.
 func cacheAtStart(ctx context.Context, x Executor, app string) (string, error) {
 	raw, err := x.ReadFile(manifestPath(app))
 	if err != nil {
@@ -2494,24 +2500,49 @@ func cacheAtStart(ctx context.Context, x Executor, app string) (string, error) {
 	if !m.UsesTier(manifest.TierCache) || len(m.Containers) != 1 {
 		return "", nil
 	}
-	tree, err := readQgroups(ctx, x)
-	if err != nil {
-		return "", err
+	release, marker := apps.CacheRelease(m), quadlet.Area(manifest.TierCache, app)+"/"+cacheReleaseFile
+	why := ""
+	if release != "" {
+		if made, err := x.ReadFile(marker); err == nil {
+			if was := strings.TrimSpace(string(made)); was != "" && was != release {
+				why = "it was made for " + was + ", and this is " + release
+			}
+		}
 	}
-	if g, ok := tree[appQgroup(tierData, app)]; !ok || !spaceShort(g) {
+	if why == "" {
+		tree, err := readQgroups(ctx, x)
+		if err != nil {
+			return "", err
+		}
+		if g, ok := tree[appQgroup(tierData, app)]; ok && spaceShort(g) {
+			why = "its space is short"
+		}
+	}
+	if why != "" {
+		run := func(name string, args ...string) error {
+			if out, err := x.Run(ctx, name, args...); err != nil {
+				return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+		if err := clearCache(ctx, x, run, app); err != nil {
+			return "", err
+		}
+	}
+	if release != "" {
+		if err := x.WriteFile(marker, []byte(release+"\n")); err != nil {
+			return "", fmt.Errorf("record the release %s's cache is made for: %w", app, err)
+		}
+	}
+	if why == "" {
 		return "", nil
 	}
-	run := func(name string, args ...string) error {
-		if out, err := x.Run(ctx, name, args...); err != nil {
-			return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-		}
-		return nil
-	}
-	if err := clearCache(ctx, x, run, app); err != nil {
-		return "", err
-	}
-	return "its space is short: emptied its cache", nil
+	return why + ": emptied its cache", nil
 }
+
+// cacheReleaseFile names, in an app's cache area, the release its cache was made for. A dot-name,
+// so clearCache, which makes again the directories it finds, does not make it a directory.
+const cacheReleaseFile = ".release"
 
 // spaceShort: the app's data group -- its data, cache and unversioned areas, and its History --
 // has less than a tenth of its limit left.

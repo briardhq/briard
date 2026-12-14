@@ -133,7 +133,7 @@ func (f *fake) ran(argv ...string) bool {
 // digest the manifest pins.
 func TestPrepareMaterialisesTheChannel(t *testing.T) {
 	f := withImage()
-	if err := Prepare(context.Background(), f, ha(), 1883); err != nil {
+	if err := Prepare(context.Background(), f, ha(), 1883, 6052); err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
 	for _, p := range []string{TokenPath, scriptPath, planterPath, notifierPath, wrapperPath, implPath} {
@@ -176,7 +176,7 @@ func TestPrepareIsOnlyForHomeAssistant(t *testing.T) {
 	m := ha()
 	m.Name = "sample-app"
 	f := &fake{}
-	if err := Prepare(context.Background(), f, m, 1883); err != nil {
+	if err := Prepare(context.Background(), f, m, 1883, 6052); err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
 	if len(f.runs) != 0 || len(f.files) != 0 {
@@ -194,11 +194,11 @@ func TestPrepareIsOnlyForHomeAssistant(t *testing.T) {
 func TestTokenIsEnsuredNotRotated(t *testing.T) {
 	f := withImage()
 	ctx := context.Background()
-	if err := Prepare(ctx, f, ha(), 1883); err != nil {
+	if err := Prepare(ctx, f, ha(), 1883, 6052); err != nil {
 		t.Fatalf("first Prepare: %v", err)
 	}
 	first := f.files[TokenPath]
-	if err := Prepare(ctx, f, ha(), 1883); err != nil {
+	if err := Prepare(ctx, f, ha(), 1883, 6052); err != nil {
 		t.Fatalf("second Prepare: %v", err)
 	}
 	if f.files[TokenPath] != first {
@@ -212,7 +212,7 @@ func TestTokenIsEnsuredNotRotated(t *testing.T) {
 func TestShortTokenIsReplaced(t *testing.T) {
 	f := withImage()
 	f.files = map[string]string{TokenPath: "\n"}
-	if err := Prepare(context.Background(), f, ha(), 1883); err != nil {
+	if err := Prepare(context.Background(), f, ha(), 1883, 6052); err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
 	if got := strings.TrimSpace(f.files[TokenPath]); len(got) != 2*tokenBytes {
@@ -232,7 +232,7 @@ func TestPrepareFailsLoudly(t *testing.T) {
 		}
 		return nil
 	}}
-	err := Prepare(context.Background(), f, ha(), 1883)
+	err := Prepare(context.Background(), f, ha(), 1883, 6052)
 	if err == nil {
 		t.Fatal("a failed extraction was swallowed")
 	}
@@ -287,7 +287,7 @@ func TestWrapperHandsOverToTheImagesOwnScript(t *testing.T) {
 		t.Fatalf("the mint is not fenced; a token failure would stop HA from starting:\n%s", wrapperSource)
 	}
 	// The paths the wrapper uses are the ones the binds actually deliver.
-	for _, p := range []string{mountPoint + "/ensure-token.py", mountPoint + "/token"} {
+	for _, p := range []string{mountPoint + "/ensure-token.py", mountPoint + "/token", alertsMount + "/" + filepath.Base(dashboard.AppsPath)} {
 		if !strings.Contains(wrapperSource, p) {
 			t.Fatalf("the wrapper does not use %s:\n%s", p, wrapperSource)
 		}
@@ -344,7 +344,7 @@ func TestExtractionRefusesWhatIsNotAScript(t *testing.T) {
 		{"an empty file", ""},
 	} {
 		f := &fake{extracted: tc.extracted}
-		err := Prepare(context.Background(), f, ha(), 1883)
+		err := Prepare(context.Background(), f, ha(), 1883, 6052)
 		if err == nil {
 			t.Fatalf("%s: extraction was accepted", tc.name)
 		}
@@ -370,7 +370,7 @@ func TestExtractionFailureNamesTheLayout(t *testing.T) {
 		}
 		return nil
 	}
-	err := Prepare(context.Background(), f, ha(), 1883)
+	err := Prepare(context.Background(), f, ha(), 1883, 6052)
 	if err == nil {
 		t.Fatal("a failed extraction was accepted")
 	}
@@ -390,7 +390,7 @@ func TestExtractionFailureNamesTheLayout(t *testing.T) {
 // app, so it arrives from the registry, and this checks that it lands.
 func TestPrepareMaterialisesTheIntegration(t *testing.T) {
 	f := withImage()
-	if err := Prepare(context.Background(), f, ha(), 1883); err != nil {
+	if err := Prepare(context.Background(), f, ha(), 1883, 6052); err != nil {
 		t.Fatal(err)
 	}
 	src, ok := f.files[implPath]
@@ -402,6 +402,9 @@ func TestPrepareMaterialisesTheIntegration(t *testing.T) {
 	}
 	if !strings.Contains(src, "BROKER_PORT = 1883") {
 		t.Error("the broker's port did not reach the integration")
+	}
+	if strings.Contains(src, esphomePortToken) || !strings.Contains(src, "ESPHOME_PORT = 6052") {
+		t.Error("ESPHome's dashboard's port did not reach the integration")
 	}
 	// The Repairs mirror's two facts arrive the same way: where the alert copy is inside the
 	// container (the bind Volumes writes) and the dashboard its issues link to.
@@ -459,7 +462,7 @@ func TestPrepareRefusesAnIntegrationThatLostItsPlaceholder(t *testing.T) {
 	saved := implSource
 	t.Cleanup(func() { implSource = saved })
 	implSource = "BROKER_PORT = 1883\n"
-	if err := writeIntegration(context.Background(), withImage(), 1883); err == nil {
+	if err := writeIntegration(context.Background(), withImage(), 1883, 6052); err == nil {
 		t.Fatal("an integration with no placeholder was installed; the port would be whatever it says")
 	}
 }
@@ -548,9 +551,9 @@ func TestWrapperIsAWellFormedScript(t *testing.T) {
 func TestPrepareRefusesAnIntegrationMissingAnyPlaceholder(t *testing.T) {
 	saved := implSource
 	t.Cleanup(func() { implSource = saved })
-	for _, tok := range []string{mqttPortToken, alertsPathToken, dashboardURLToken, externalURLPathToken} {
+	for _, tok := range []string{mqttPortToken, esphomePortToken, alertsPathToken, dashboardURLToken, externalURLPathToken} {
 		implSource = strings.Replace(saved, tok, "x", 1)
-		if err := writeIntegration(context.Background(), withImage(), 1883); err == nil || !strings.Contains(err.Error(), tok) {
+		if err := writeIntegration(context.Background(), withImage(), 1883, 6052); err == nil || !strings.Contains(err.Error(), tok) {
 			t.Errorf("an integration without %s: err = %v, want a refusal naming it", tok, err)
 		}
 	}

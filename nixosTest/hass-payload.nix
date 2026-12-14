@@ -844,6 +844,28 @@ pkgs.testers.runNixOSTest {
     )
     print("re-wired in place, no restart: " + _zj.dumps(rewired[0]))
 
+    # ESPHome's dashboard, told to Home Assistant with the message Supervisor sends. Nothing was
+    # listening at any start so far, so nothing was told; a stand-in on the dashboard's port
+    # (agent/esphome's, which the unit test holds the integration to) is enough for HA's own step
+    # to store the address, and the nudge is enough to send it. Taking a device in is the device
+    # test's, with the real dashboard.
+    esphome_store = f"{dataroot}/${fixture.dataDir}/.storage/esphome.dashboard"
+    node1.fail(f"test -e {esphome_store}")
+    node1.succeed(
+        "systemd-run --unit esphome-standin ${pkgs.python3}/bin/python3 "
+        "-m http.server 6052 --bind 127.0.0.1 --directory /var/empty"
+    )
+    node1.wait_for_open_port(6052)
+    node1.succeed("hass-nudge ${toString fixture.port}")
+    node1.wait_until_succeeds(f"test -e {esphome_store}", timeout=120)
+    stored = _zj.loads(node1.succeed(f"cat {esphome_store}"))["data"]["info"]
+    assert stored == {"addon_slug": "esphome", "host": "127.0.0.1", "port": 6052}, stored
+    # And gone: the node's copy of its apps lists no ESPHome (push_apps, above), so the planter
+    # drops the address before Home Assistant's next start reads it -- asserted after the restart
+    # in (e), with the stand-in stopped so the integration does not give it again.
+    node1.succeed("systemctl stop esphome-standin")
+    print("Home Assistant stored ESPHome's dashboard from the hassio message: " + _zj.dumps(stored))
+
     # ── (e) Onboarding through the dashboard, resumable by HA's own frontend ──
     #
     # The install ends by handing the household a logged-in Home Assistant: briard creates the
@@ -1111,6 +1133,8 @@ pkgs.testers.runNixOSTest {
         f"curl -fsS -H 'Authorization: Bearer {system}' ${ha}/api/config | grep -qE '\"state\": ?\"RUNNING\"'",
         timeout=300,
     )
+    node1.fail(f"test -e {esphome_store}")
+    print("the planter dropped ESPHome's address at the restart: no ESPHome on the node")
     shown, dialog = on_phone()
     assert shown == ["http://briard-home-assistant.local", "kostas", kept], f"after a restart the dialog shows {shown}: {dialog}"
     assert login(kept).get("type") == "create_entry", "the kept words stopped signing in at a restart"

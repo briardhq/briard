@@ -129,6 +129,10 @@ const implPath = implDir + "/briard_ha.py"
 // step with the catalog.
 const mqttPortToken = "@MQTT_PORT@"
 
+// esphomePortToken is the placeholder for ESPHome's dashboard's port, agent/esphome's, handed down
+// by the registry for the broker's reason.
+const esphomePortToken = "@ESPHOME_PORT@"
+
 // alertsPathToken, appsPathToken, dashboardURLToken and externalURLPathToken are the
 // integration's other placeholders: where it reads the alert copy and the apps' releases inside
 // the container, the page its Repairs issues and updates link to, and where it reads the
@@ -296,8 +300,9 @@ const RestoreMarker = ".HA_RESTORE"
 //
 // mqttPort is the broker's port, passed in by the registry (agent/apps) because it belongs to the
 // other app. Zero means "this build knows of no broker": the integration is then materialised with
-// nothing to dial -- it still loads, and its own socket check is what stops it.
-func Prepare(ctx context.Context, x Executor, m manifest.Manifest, mqttPort int) error {
+// nothing to dial -- it still loads, and its own socket check is what stops it. esphomePort is
+// ESPHome's dashboard's, for the same reason and with the same zero.
+func Prepare(ctx context.Context, x Executor, m manifest.Manifest, mqttPort, esphomePort int) error {
 	if m.Name != Name {
 		return nil
 	}
@@ -320,7 +325,7 @@ func Prepare(ctx context.Context, x Executor, m manifest.Manifest, mqttPort int)
 	if err := write(ctx, x, planterPath, planterSource, "0644"); err != nil {
 		return err
 	}
-	if err := writeIntegration(ctx, x, mqttPort); err != nil {
+	if err := writeIntegration(ctx, x, mqttPort, esphomePort); err != nil {
 		return err
 	}
 	if err := write(ctx, x, wrapperPath, wrapperSource, "0755"); err != nil {
@@ -438,10 +443,11 @@ func write(ctx context.Context, x Executor, path, content, mode string) error {
 // of an absent token is a silent no-op, so a check only after it catches a second placeholder and
 // never a missing one -- and a missing one installs an integration dialling a port named
 // "@MQTT_PORT@", failing silently at every Home Assistant start in the fleet.
-func writeIntegration(ctx context.Context, x Executor, mqttPort int) error {
+func writeIntegration(ctx context.Context, x Executor, mqttPort, esphomePort int) error {
 	src := implSource
 	for _, t := range [][2]string{
 		{mqttPortToken, strconv.Itoa(mqttPort)},
+		{esphomePortToken, strconv.Itoa(esphomePort)},
 		{alertsPathToken, alertsMount + "/" + filepath.Base(dashboard.AlertsPath)},
 		{appsPathToken, alertsMount + "/" + filepath.Base(dashboard.AppsPath)},
 		{dashboardURLToken, "http://" + routes.BareFlockHostName + "/"},

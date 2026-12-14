@@ -309,3 +309,60 @@ func TestAStartEmptiesTheCacheWhenSpaceIsShort(t *testing.T) {
 		}
 	}
 }
+
+// A start empties ESPHome's cache when it was made for another monthly release, and only on
+// reading that release: the same month keeps it, and so does a cache with no release recorded.
+// Every start leaves the release it runs recorded. An app with no such rule records nothing.
+func TestAStartEmptiesTheCacheMadeForAnotherRelease(t *testing.T) {
+	const esp = `{"name":"esphome","version":"2026.12.1","network":"host","containers":[{"name":"app","image":"ghcr.io/x/e@sha256:` +
+		`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mounts":[{"tier":"data","dir":"config","path":"/config"},` +
+		`{"tier":"cache","dir":"cache","path":"/cache"}],"primary":true,"port":6052,"healthPath":"/version"}]}`
+	cache := quadlet.Area("cache", "esphome")
+	marker := cache + "/" + cacheReleaseFile
+	group := appQgroup(tierData, "esphome")
+	for _, c := range []struct {
+		name, recorded string
+		emptied        bool
+	}{
+		{"another month", "2026.11", true},
+		{"the same month", "2026.12", false},
+		{"nothing recorded", "", false},
+	} {
+		f := &fakeExec{files: map[string]string{manifestPath("esphome"): esp}}
+		if c.recorded != "" {
+			f.files[marker] = c.recorded + "\n"
+		}
+		f.dirs = map[string][]string{cache: {"cache"}}
+		f.qgroups = map[string][]string{tierQgroup(tierData): nil, group: {tierQgroup(tierData)}}
+		f.qused = map[string]int64{group: 1}
+		f.runFn = func(name string, args []string) ([]byte, error) {
+			if name == "btrfs" && args[1] == "show" {
+				return []byte(args[2]), nil
+			}
+			return nil, nil
+		}
+		done, err := cacheAtStart(context.Background(), f, "esphome")
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := runIndex(f, 0, "btrfs", "subvolume", "delete", cache) >= 0; got != c.emptied {
+			t.Errorf("%s: emptied %t, want %t: %v", c.name, got, c.emptied, f.runs)
+		}
+		if c.emptied && !strings.Contains(done, "made for 2026.11") {
+			t.Errorf("%s: the log says %q", c.name, done)
+		}
+		if got := f.files[marker]; got != "2026.12\n" {
+			t.Errorf("%s: recorded %q, want 2026.12", c.name, got)
+		}
+	}
+	// An app with no rule: nothing recorded, nothing emptied with room to spare.
+	other := strings.ReplaceAll(esp, "esphome", "navidrome")
+	f := &fakeExec{files: map[string]string{manifestPath("navidrome"): other}}
+	f.qgroups = map[string][]string{tierQgroup(tierData): nil}
+	if _, err := cacheAtStart(context.Background(), f, "navidrome"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.files[quadlet.Area("cache", "navidrome")+"/"+cacheReleaseFile]; ok {
+		t.Error("an app with no release rule had one recorded")
+	}
+}

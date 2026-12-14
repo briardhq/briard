@@ -212,7 +212,9 @@ const AlertsDir = "/run/briard/alerts"
 // AppsPath is the installed apps' releases as Home Assistant's integration reads them
 // ([]AppRelease): beside the alert copy because that is the directory the container sees, and
 // written with the page's catalog view, so the two never disagree. Like the alerts, nothing
-// reads it to act: an update is taken from the page.
+// reads it to act on an app: an update is taken from the page. The one act on it is Home
+// Assistant's own: its planter drops the ESPHome dashboard's address Home Assistant stored, once
+// the copy lists no ESPHome (agent/hass's plant.py).
 const AppsPath = AlertsDir + "/apps.json"
 
 // AppRelease is one installed, listed app: what it runs and what the catalog offers. Latest is

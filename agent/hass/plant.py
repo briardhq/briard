@@ -5,6 +5,9 @@ Run one-shot, on the image's own python, in a STOPPED window — the wrapper run
 `custom_components` at boot and reads configuration.yaml once, so a directory or a line that
 appears later is a directory or a line HA will not see until something restarts it.
 
+And it drops one thing: the address of ESPHome's dashboard that Home Assistant stored, once
+ESPHome is no longer installed (forget_gone_dashboard).
+
 It plants THREE things, all of them repeatedly, because every one of them is wiped by a config
 restore and re-planting is how they come back:
 
@@ -34,12 +37,18 @@ because briard could not plant a file would be a far worse trade than an integra
 there.
 """
 
+import json
 import os
 import shutil
 import sys
 
 DOMAIN = "briard"
 YAML = "configuration.yaml"
+
+# Where Home Assistant's esphome integration stores its dashboard's address, and the add-on slug
+# briard's integration gives it (briard_ha.py's ESPHOME_SLUG).
+ESPHOME = "esphome"
+ESPHOME_DASHBOARD = os.path.join(".storage", "esphome.dashboard")
 
 
 def ensure_default_config(config_dir):
@@ -107,11 +116,47 @@ def plant_stub(config_dir, src):
         shutil.copyfile(os.path.join(src, name), os.path.join(dst, name))
 
 
+def forget_gone_dashboard(config_dir, apps_path):
+    """Drop the ESPHome dashboard's address Home Assistant stored, once ESPHome is gone.
+
+    On HAOS, Home Assistant drops a stored dashboard whose add-on is no longer installed at its
+    next start, by asking Supervisor; without one it never does, and polls the address every five
+    minutes for good, logging each failure and leaving every device's update entity unavailable.
+    So this does what that check does, in the same window: before Home Assistant reads it.
+
+    ONLY ON A POSITIVE ANSWER: the node's copy of its installed apps is read, parses, and lists no
+    ESPHome; and the stored address is the one briard's integration gave (the slug). A copy that
+    is missing or unreadable says nothing, and the address stays; so does one stored by anything
+    else. What is dropped is re-derived: while ESPHome is installed, the integration gives the
+    address again at every start.
+    """
+    try:
+        with open(apps_path, encoding="utf-8") as fh:
+            records = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if not isinstance(records, list):
+        return
+    if any(isinstance(r, dict) and r.get("name") == ESPHOME for r in records):
+        return
+    path = os.path.join(config_dir, ESPHOME_DASHBOARD)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            stored = json.load(fh)
+    except (OSError, ValueError):
+        return
+    info = (stored.get("data") or {}).get("info") if isinstance(stored, dict) else None
+    if not isinstance(info, dict) or info.get("addon_slug") != ESPHOME:
+        return
+    os.remove(path)
+
+
 def main():
-    config_dir, stub = sys.argv[1], sys.argv[2]
+    config_dir, stub, apps = sys.argv[1], sys.argv[2], sys.argv[3]
     ensure_default_config(config_dir)
     ensure_yaml_key(config_dir)
     plant_stub(config_dir, stub)
+    forget_gone_dashboard(config_dir, apps)
 
 
 main()

@@ -33,6 +33,7 @@ import (
 	"briard.io/agent/appdir"
 	"briard.io/agent/audiobookshelf"
 	"briard.io/agent/docker"
+	"briard.io/agent/esphome"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/guestagent/outbox"
@@ -166,6 +167,8 @@ type entry struct {
 	open             []string
 	// householdWrites are the files-tier folders the household fills (HouseholdWrites).
 	householdWrites []string
+	// cacheRelease is the release of the app's versions its cache is good for (CacheRelease).
+	cacheRelease func(version string) string
 	// unfronted keeps the reverse proxy from serving the app under its name (Fronted); protocol
 	// is what a client speaks to its published port (Reach); announce is what the app says of
 	// itself on the household LAN, the instance name filled in when asked (Announce).
@@ -196,9 +199,10 @@ var known = map[string]entry{
 		// The broker's port travels from one app's package to the other's here, the only place
 		// that sees both: Home Assistant needs to be told where the broker is, and neither
 		// package may reach into the other (agent/hass would then carry mosquitto knowledge, and
-		// a second copy of the port is a second thing to keep in step with the catalog).
+		// a second copy of the port is a second thing to keep in step with the catalog). ESPHome's
+		// dashboard's port travels the same way, for the same reason.
 		prepare: func(ctx context.Context, x Executor, m manifest.Manifest, _ string) error {
-			return hass.Prepare(ctx, x, m, mosquitto.MQTTPort)
+			return hass.Prepare(ctx, x, m, mosquitto.MQTTPort, esphome.Port)
 		},
 		appDir:         true,
 		inbound:        true,
@@ -281,6 +285,12 @@ var known = map[string]entry{
 		},
 		gateByAddress: true,
 		open:          freshrss.Open,
+	},
+	esphome.Name: {
+		// Its trusted site, on the guest's loopback, refuses any caller but loopback, and the
+		// reverse proxy is one; it has no user to be told.
+		gateByAddress: true,
+		cacheRelease:  esphome.Release,
 	},
 }
 
@@ -733,6 +743,17 @@ func Open(m manifest.Manifest) []string { return known[m.Name].open }
 // writes it. Navidrome's library is: the household fills it, and Navidrome only reads it.
 func HouseholdWrites(m manifest.Manifest, dir string) bool {
 	return slices.Contains(known[m.Name].householdWrites, dir)
+}
+
+// CacheRelease is the release of an app's versions that its cache is good for, "" for an app whose
+// cache outlives its updates. A start that finds the cache made for another release empties it,
+// so an app that keeps every toolchain it ever downloaded keeps one release's. ESPHome's is the
+// month: its toolchains move only at a monthly release, and it never removes one.
+func CacheRelease(m manifest.Manifest) string {
+	if f := known[m.Name].cacheRelease; f != nil {
+		return f(m.Version)
+	}
+	return ""
 }
 
 // Reach is the sentence `briard app install` ends on: where the household now finds the

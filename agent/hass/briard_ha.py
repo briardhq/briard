@@ -34,12 +34,13 @@ from homeassistant.components import zeroconf as ha_zeroconf
 from homeassistant.components.auth import create_auth_code
 from homeassistant.components.http import KEY_HASS, KEY_HASS_USER, HomeAssistantView
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant.config_entries import SOURCE_HASSIO, SOURCE_USER
 from homeassistant.core import CoreState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.discovery import async_load_platform
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from zeroconf.asyncio import AsyncServiceInfo
@@ -257,6 +258,11 @@ EVENT_RECONSIDER = "briard_reconsider"
 BROKER_HOST = "127.0.0.1"
 BROKER_PORT = @MQTT_PORT@
 
+# ESPHome's dashboard, as Home Assistant reaches it: its trusted site, on the guest's loopback,
+# whose port the node substitutes from ESPHome's package as it does the broker's.
+ESPHOME_HOST = "127.0.0.1"
+ESPHOME_PORT = @ESPHOME_PORT@
+
 async def async_setup(hass, config):
     """Set up briard from its `briard:` line in configuration.yaml."""
 
@@ -272,6 +278,10 @@ async def async_setup(hass, config):
                 await _wire_mqtt(hass)
             except Exception:  # noqa: BLE001 — nothing in here may cost a household its Home Assistant
                 _LOGGER.warning("briard: could not offer the node's MQTT broker", exc_info=True)
+            try:
+                await _wire_esphome(hass)
+            except Exception:  # noqa: BLE001 — the same
+                _LOGGER.warning("briard: could not tell Home Assistant where ESPHome is", exc_info=True)
 
     async def _started(_hass):
         await _reconsider()
@@ -618,6 +628,48 @@ async def _wire_mqtt(hass):
         _LOGGER.warning("briard: Home Assistant did not accept the broker: %s", result.get("type"))
         return
     _LOGGER.info("briard: pointed Home Assistant at the node's MQTT broker")
+
+def _esphome_listening():
+    """Is ESPHome's dashboard on the node? Blocking; called in the executor."""
+    try:
+        with socket.create_connection((ESPHOME_HOST, ESPHOME_PORT), timeout=5):
+            return True
+    except OSError:
+        return False
+
+async def _wire_esphome(hass):
+    """Tell Home Assistant where ESPHome's dashboard is, with the message Supervisor sends.
+
+    On HAOS the ESPHome add-on announces itself through Supervisor's discovery, and Home
+    Assistant's esphome integration takes it in its `hassio` step, which stores the address and
+    asks nothing: from then on it reads each device's key from the dashboard when a device is
+    adopted, and offers each device's firmware update. This starts that same step with the same
+    message, so what Home Assistant does with it is its own code's. Nothing in the step asks
+    whether a Supervisor exists.
+
+    At every start and nudge while the dashboard answers: the step does nothing when it already
+    holds this address, so the cost of asking again is a socket and an aborted flow, which the
+    household never sees. A dashboard that does not answer is not told: a node without ESPHome
+    never loads the esphome integration on its account. When ESPHome is gone, the planter drops
+    the address Home Assistant stored, before its next start (plant.py), since without a
+    Supervisor nothing else would.
+    """
+    if not await hass.async_add_executor_job(_esphome_listening):
+        return
+    await hass.config_entries.flow.async_init(
+        "esphome",
+        context={"source": SOURCE_HASSIO},
+        data=HassioServiceInfo(
+            config={"host": ESPHOME_HOST, "port": ESPHOME_PORT},
+            name="ESPHome",
+            slug=ESPHOME_SLUG,
+            uuid="briard-esphome",
+        ),
+    )
+
+# The slug Home Assistant stores the dashboard under, which the planter reads back to know the
+# stored address is the one this wrote.
+ESPHOME_SLUG = "esphome"
 
 def _abort(hass, flow_id):
     """Drop a flow that is still in progress; a finished one is already gone."""
