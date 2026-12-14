@@ -273,6 +273,12 @@ func (p *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			// The app's own credential is the way in here; the dashboard's session and every
 			// sign-in header a client brings are taken off, so none of them reaches the app.
 			unsigned(req, r)
+		} else if routes.CrossOrigin(req) {
+			// Another origin's page, riding the session the browser holds for this name: the
+			// app is never asked (routes.CrossOrigin says what passes).
+			log.Printf("reverse-proxy: %s: refused a %s %s from another origin", r.name, req.Method, req.URL.Path)
+			http.Error(w, "refused: a request from another site\n", http.StatusForbidden)
+			return
 		} else if !p.gate.admit(w, req, r) {
 			return
 		}

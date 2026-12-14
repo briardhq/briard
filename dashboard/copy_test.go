@@ -389,3 +389,41 @@ func TestAWebAppWithNoManifestIsAddedToTheHomeScreenByAnyName(t *testing.T) {
 		t.Errorf("ESPHome's dialog does not open it: %s", body)
 	}
 }
+
+// Another origin's page cannot ride the household's session to the dashboard: its POST is
+// refused before the session is read, while the dashboard's own requests, a link to it from
+// anywhere, and the provider's endpoints (which take the client's own credential) pass.
+func TestTheDashboardRefusesAnotherOriginsRequest(t *testing.T) {
+	r := gateRig(t)
+	c := r.trust()
+	send := func(method, path string, h map[string]string) int {
+		req, _ := http.NewRequest(method, r.srv.URL+path, nil)
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+		req.AddCookie(c)
+		resp, err := noRedirect.Do(req)
+		must(t, err)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	evil := map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Origin": "https://x.brave-elf.briard.casa"}
+	if code := send("POST", "/phone/files", evil); code != http.StatusForbidden {
+		t.Errorf("another origin's POST got %d, want 403", code)
+	}
+	r.app.copyMu.Lock()
+	made := len(r.app.copyPages)
+	r.app.copyMu.Unlock()
+	if made != 0 {
+		t.Error("a refused request made a copy page")
+	}
+	if code := send("POST", "/phone/files", map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "HX-Request": "true"}); code != http.StatusOK {
+		t.Errorf("the dashboard's own POST got %d", code)
+	}
+	if code := send("GET", "/", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}); code != http.StatusOK {
+		t.Errorf("a link to the dashboard from elsewhere got %d", code)
+	}
+	if code := send("POST", "/oidc/token", evil); code == http.StatusForbidden {
+		t.Error("the provider's token endpoint was refused for its origin; it takes the client's own credential")
+	}
+}

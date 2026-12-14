@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -192,6 +193,37 @@ type App struct {
 // from a reverse proxy: one name, which the reverse proxy sends and every such app is told to
 // read.
 const UserHeader = "X-Forwarded-User"
+
+// CrossOrigin says a request comes from a page on another origin and is refused, by Fetch
+// Metadata's resource isolation: what the reverse proxy asks of every request to a gated app
+// that is not on an open path, and the dashboard of every request it answers with the session.
+// The session cookie is SameSite=Lax, which stops a page on another site but not one on the same
+// site, and under a .casa name every app is the same site.
+//
+// Allowed: a request the browser says is same-origin or that no page made (a typed address, a
+// bookmark), and a GET or HEAD navigation from anywhere, which is how a link or a redirect from
+// the dashboard arrives, and an app shown in another app's frame. Refused: anything else another
+// origin's page makes: a WebSocket, a POST, a script's fetch, an image or a script. A request
+// with no Fetch Metadata (a client that is not a browser, or an old one) is refused only for a
+// WebSocket or a method other than GET and HEAD whose Origin names another host than the one
+// asked.
+func CrossOrigin(req *http.Request) bool {
+	safe := req.Method == http.MethodGet || req.Method == http.MethodHead
+	upgrade := strings.EqualFold(req.Header.Get("Upgrade"), "websocket")
+	switch req.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return false
+	case "":
+		origin := req.Header.Get("Origin")
+		if (safe && !upgrade) || origin == "" {
+			return false
+		}
+		u, err := url.Parse(origin)
+		return err != nil || !strings.EqualFold(u.Host, req.Host)
+	default:
+		return !safe || upgrade || req.Header.Get("Sec-Fetch-Mode") != "navigate"
+	}
+}
 
 // Gated reports whether the reverse proxy admits only the dashboard's session to this app.
 func (a App) Gated() bool { return a.Gate != "" || a.GateByAddress }

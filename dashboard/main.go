@@ -252,6 +252,15 @@ const (
 
 func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", csp)
+	// Another origin's page cannot ride the household's session here (routes.CrossOrigin says
+	// what passes). The provider is the exception, as an app's open paths are at the reverse
+	// proxy: its authorize is a navigation, which passes anyway, and its other endpoints take the
+	// client's own secret, code or token, which another origin's page does not hold.
+	if !strings.HasPrefix(r.URL.Path, oidcPath) && routes.CrossOrigin(r) {
+		log.Printf("dashboard: refused a %s %s from another origin", r.Method, r.URL.Path)
+		http.Error(w, "refused: a request from another site\n", http.StatusForbidden)
+		return
+	}
 	// A hop answered with a code (hop.go): the code becomes this host's cookie, whatever the
 	// page. An empty or spent one falls through to the page, which refuses an untrusted browser.
 	if code := r.URL.Query().Get("hop"); code != "" && r.Method == http.MethodGet && a.redeemHop(w, r, code) {

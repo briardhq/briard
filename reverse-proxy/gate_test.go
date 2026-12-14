@@ -482,3 +482,61 @@ func TestAnOpenPathPassesUnsignedAndStripped(t *testing.T) {
 		}
 	}
 }
+
+// Another origin's page cannot ride the session a browser holds for a gated app: its POST and
+// its WebSocket are refused before the app or the dashboard is asked, while the app's own page,
+// a link from anywhere, an open path and an ungated app pass.
+func TestAnotherOriginsRequestIsRefusedAtAGatedApp(t *testing.T) {
+	var seen []string
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = append(seen, r.Method+" "+r.URL.Path) }))
+	t.Cleanup(app.Close)
+	dash := newGateDashboard(t)
+	dash.valid["tok-1"] = true
+	gated := fronted("esphome", "briard-esphome.local", app.URL)
+	gated.GateByAddress, gated.Open = true, []string{"/api/"}
+	open := fronted("home-assistant", "briard-home-assistant.local", app.URL)
+	du, _ := url.Parse(dash.srv.URL)
+	proxy := httptest.NewServer(newRouter(fixed(routes.Table{Apps: []routes.App{gated, open}}), du))
+	t.Cleanup(proxy.Close)
+	send := func(method, path, host string, h map[string]string) int {
+		req, _ := http.NewRequest(method, proxy.URL+path, nil)
+		req.Host = host
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "tok-1"})
+		c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	evil := map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Origin": "http://evil.local"}
+	socket := map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "websocket", "Origin": "https://evil.brave-elf.briard.casa", "Upgrade": "websocket", "Connection": "Upgrade"}
+	for _, h := range []map[string]string{evil, socket} {
+		if code := send("POST", "/compile", "briard-esphome.local", h); code != http.StatusForbidden {
+			t.Errorf("another origin's request got %d, want 403", code)
+		}
+	}
+	if len(seen) != 0 || len(dash.asked) != 0 {
+		t.Fatalf("a refused request reached the app %v or the dashboard %v", seen, dash.asked)
+	}
+	for _, c := range []struct {
+		method, path, host string
+		h                  map[string]string
+	}{
+		{"POST", "/compile", "briard-esphome.local", map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors"}},
+		{"GET", "/", "briard-esphome.local", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}},
+		{"POST", "/api/x", "briard-esphome.local", evil},
+		{"POST", "/api/x", "briard-home-assistant.local", evil},
+	} {
+		if code := send(c.method, c.path, c.host, c.h); code != http.StatusOK {
+			t.Errorf("%s %s%s got %d, want it passed", c.method, c.host, c.path, code)
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("the app saw %v, want the four that pass", seen)
+	}
+}

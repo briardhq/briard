@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -394,5 +395,45 @@ func TestOthers(t *testing.T) {
 	want := []string{filepath.Join(dir, "routes.a.json"), filepath.Join(dir, "routes.docker.json")}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("Others = %v, want %v", got, want)
+	}
+}
+
+// Every row of the policy: what a browser sends for each kind of request, and what a client that
+// is not a browser sends.
+func TestCrossOriginIsRefusedAndEverythingElsePasses(t *testing.T) {
+	for _, c := range []struct {
+		name, method, site, mode, origin string
+		upgrade, refused                 bool
+	}{
+		{"the page's own fetch", "POST", "same-origin", "cors", "http://a.local", false, false},
+		{"the page's own WebSocket", "GET", "same-origin", "websocket", "http://a.local", true, false},
+		{"a typed address", "GET", "none", "navigate", "", false, false},
+		{"a link from another site", "GET", "cross-site", "navigate", "", false, false},
+		{"a redirect from the same site", "GET", "same-site", "navigate", "", false, false},
+		{"a form posted from another site", "POST", "cross-site", "navigate", "http://evil.local", false, true},
+		{"a form posted from the same site", "POST", "same-site", "navigate", "https://x.brave-elf.briard.casa", false, true},
+		{"a WebSocket from the same site", "GET", "same-site", "websocket", "https://x.brave-elf.briard.casa", true, true},
+		{"another site's fetch", "GET", "cross-site", "cors", "http://evil.local", false, true},
+		{"another site's image", "GET", "cross-site", "no-cors", "", false, true},
+		{"a native client's GET", "GET", "", "", "", false, false},
+		{"a native client's PUT", "PUT", "", "", "", false, false},
+		{"an old browser's own POST", "POST", "", "", "http://a.local", false, false},
+		{"an old browser's own WebSocket", "GET", "", "", "http://a.local", true, false},
+		{"an old browser's POST from elsewhere", "POST", "", "", "http://evil.local", false, true},
+		{"an old browser's WebSocket from elsewhere", "GET", "", "", "http://evil.local", true, true},
+		{"an opaque origin's POST", "POST", "", "", "null", false, true},
+	} {
+		req := httptest.NewRequest(c.method, "http://a.local/x", nil)
+		for k, v := range map[string]string{"Sec-Fetch-Site": c.site, "Sec-Fetch-Mode": c.mode, "Origin": c.origin} {
+			if v != "" {
+				req.Header.Set(k, v)
+			}
+		}
+		if c.upgrade {
+			req.Header.Set("Upgrade", "websocket")
+		}
+		if got := CrossOrigin(req); got != c.refused {
+			t.Errorf("%s: refused %t, want %t", c.name, got, c.refused)
+		}
 	}
 }
