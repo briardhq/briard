@@ -101,16 +101,16 @@ const (
 // the guest's network, so a Docker network there would hide part of the LAN from the guest.
 const AddressPool = "172.16.0.0/12"
 
-// EngineCommand is the engine's command line. Given whole because the image's entrypoint, given
-// none, also listens on TCP on every interface, which under host networking is the household's
-// LAN. Two sockets: the one Arcane and the guest agent share, and the usual path inside the
+// EngineCommand is the engine's command line, which Docker's catalog entry gives it and the
+// catalog's test holds the entry to. Given whole because the image's entrypoint, given none, also
+// listens on TCP on every interface, which under host networking is the household's LAN. Two sockets: the one Arcane and the guest agent share, and the usual path inside the
 // engine, which a container that binds /var/run/docker.sock is given. The classic overlay2
 // store, named: Docker 29 would otherwise keep its images in containerd's store, and on a btrfs
 // filesystem its classic drivers pick btrfs, a subvolume per layer. And a config file the guest
 // writes before every start (record.go), which holds the engine's own start of its containers
 // when a reconcile is due.
-func EngineCommand() string {
-	return strings.Join([]string{
+func EngineCommand() []string {
+	return []string{
 		"dockerd",
 		"--host=unix://" + Socket,
 		"--host=unix:///var/run/docker.sock",
@@ -119,7 +119,7 @@ func EngineCommand() string {
 		"--config-file=" + ConfigMount,
 		"--default-address-pool=base=" + AddressPool + ",size=24",
 		fmt.Sprintf("--shutdown-timeout=%d", shutdownSeconds),
-	}, " ")
+	}
 }
 
 // shutdownSeconds is how long the engine waits, at its own stop, for its containers to stop;

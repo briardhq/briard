@@ -64,6 +64,13 @@ func ValidName(name string) bool { return slug.MatchString(name) }
 // envKey mirrors the shell/systemd convention. Values are free-form apart from the newline ban.
 var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// commandArg is what one argument of a container's command may hold: letters, digits and the
+// punctuation of flags, paths and addresses. Closed rather than escaped, because the node writes
+// the arguments into a unit's command line, where a space splits one in two, a quote or a
+// backslash changes what follows, `$` names a variable and `%` a specifier, and a lone `;` once
+// began a second command. None of those has a use in a flag that escaping would be worth.
+var commandArg = regexp.MustCompile(`^[A-Za-z0-9._,:=+/@-]+$`)
+
 // digestRef matches a fully digest-pinned OCI reference (repo@sha256:<64 hex>). A tag is
 // deliberately not accepted: it is mutable, so a tagged manifest would make the app identity a
 // promise someone else can silently change, the one thing the content-hash identity exists to
@@ -183,6 +190,13 @@ type Container struct {
 	// Env is the container's environment. A value is opaque but for UserPlaceholder, the one
 	// meaning a `$` may carry; newlines are forbidden.
 	Env map[string]string `json:"env,omitempty"`
+	// Command is the container's command line, its image's own when empty: the arguments its
+	// entrypoint is given, never the entrypoint. For an image whose own command would listen where
+	// the product does not want it to (Docker's engine, ESPHome's dashboard); it runs inside the
+	// container's confinement, in an image this entry already pins, so it grants nothing. Each
+	// argument is one word of commandArg's characters: what the node writes is a unit's command line,
+	// where a space splits, a quote quotes, and `$` and `%` expand.
+	Command []string `json:"command,omitempty"`
 	// Primary marks the container the reverse proxy forwards to and the health gate probes.
 	// Exactly one container carries it, because "is the app serving?" must have one answer.
 	Primary bool `json:"primary,omitempty"`
@@ -408,6 +422,11 @@ func (m Manifest) Validate() error {
 			// would reach the app as something the entry never wrote.
 			if strings.Contains(strings.ReplaceAll(v, UserPlaceholder, ""), "$") {
 				return fmt.Errorf("%w: container %q env %s holds a $ that is not %s", ErrInvalid, c.Name, k, UserPlaceholder)
+			}
+		}
+		for _, a := range c.Command {
+			if !commandArg.MatchString(a) {
+				return fmt.Errorf("%w: container %q command argument %q holds more than one plain word", ErrInvalid, c.Name, a)
 			}
 		}
 		if c.Primary {

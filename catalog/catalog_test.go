@@ -407,6 +407,14 @@ func TestDockerEntryMatchesWhatTheProductAssumes(t *testing.T) {
 	if engine.Primary || !arcane.Primary || !engine.UsesTier(manifest.TierData) {
 		t.Error("Arcane is the primary, and the engine holds the start, mounting the data")
 	}
+	// The engine's command names the sockets, the config file and the address pool the guest
+	// agent sets up and reads; the image's own would listen on TCP on every interface.
+	if !slices.Equal(engine.Command, docker.EngineCommand()) {
+		t.Errorf("the engine's command is %q, want %q", engine.Command, docker.EngineCommand())
+	}
+	if len(arcane.Command) != 0 {
+		t.Errorf("Arcane is given a command, %q; its image's own serves it", arcane.Command)
+	}
 	at := func(c manifest.Container, path string) manifest.Mount {
 		for _, mt := range c.Mounts {
 			if mt.Path == path {

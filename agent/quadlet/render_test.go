@@ -743,7 +743,7 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 	m := manifest.Manifest{
 		Name: docker.Name, Version: "1", Network: manifest.NetworkHost,
 		Containers: []manifest.Container{
-			{Name: docker.EngineContainer, Image: digestA, Mounts: []manifest.Mount{
+			{Name: docker.EngineContainer, Image: digestA, Command: docker.EngineCommand(), Mounts: []manifest.Mount{
 				{Tier: manifest.TierUnversioned, Dir: "store", Path: "/var/lib/docker"},
 				{Tier: manifest.TierData, Dir: "volumes", Path: "/var/lib/docker/volumes"},
 			}},
@@ -755,7 +755,7 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 	engine := r.Files["briard-docker-engine.container"]
 	for _, want := range []string{
 		"ReadOnly=true\n", "AddCapability=ALL\n", "Unmask=ALL\n",
-		"Exec=" + docker.EngineCommand() + "\n",
+		"Exec=" + strings.Join(docker.EngineCommand(), " ") + "\n",
 		fmt.Sprintf("StopTimeout=%d\n", docker.StopSeconds),
 		"Volume=" + docker.Dir + ":" + docker.SocketMount + "\n",
 		"Volume=/etc/zoneinfo/UTC:/etc/localtime:ro\n",

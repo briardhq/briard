@@ -119,6 +119,14 @@ func TestValidateRejects(t *testing.T) {
 		{"env naming a variable", func(m *Manifest) { m.Containers[0].Env = map[string]string{"K": "--user ${HOME}"} }},
 		{"env with a bare dollar", func(m *Manifest) { m.Containers[0].Env = map[string]string{"K": "costs $5"} }},
 		{"env with a doubled dollar", func(m *Manifest) { m.Containers[0].Env = map[string]string{"K": "$" + UserPlaceholder} }},
+		{"command argument with a space", func(m *Manifest) { m.Containers[0].Command = []string{"serve --privileged"} }},
+		{"command argument with a newline", func(m *Manifest) { m.Containers[0].Command = []string{"serve\nPodmanArgs=--privileged"} }},
+		{"command naming a variable", func(m *Manifest) { m.Containers[0].Command = []string{"--home=$HOME"} }},
+		{"command with a specifier", func(m *Manifest) { m.Containers[0].Command = []string{"--host=%H"} }},
+		{"command with a quote", func(m *Manifest) { m.Containers[0].Command = []string{`--name="x"`} }},
+		{"command with a backslash", func(m *Manifest) { m.Containers[0].Command = []string{`a\b`} }},
+		{"command with a lone semicolon", func(m *Manifest) { m.Containers[0].Command = []string{"serve", ";", "rm"} }},
+		{"command with an empty argument", func(m *Manifest) { m.Containers[0].Command = []string{""} }},
 		{"port zero", func(m *Manifest) { m.Containers[0].Port = 0 }},
 		{"port too high", func(m *Manifest) { m.Containers[0].Port = 70000 }},
 		{"health path relative", func(m *Manifest) { m.Containers[0].HealthPath = "healthz" }},
@@ -353,6 +361,19 @@ func TestAnEnvValueMayNameTheUser(t *testing.T) {
 	}
 	if !m.NamesUser() || !m.Containers[0].NamesUser() {
 		t.Fatal("a manifest holding the placeholder is not read as naming the user")
+	}
+}
+
+// The commands the catalog gives, Docker's engine's and ESPHome's dashboard's, are what the
+// argument pattern must let through.
+func TestACommandOfFlagsPathsAndAddresses(t *testing.T) {
+	m := good()
+	m.Containers[0].Command = []string{
+		"dockerd", "--host=unix:///run/briard/docker.sock", "--default-address-pool=base=172.16.0.0/12,size=24",
+		"dashboard", "/config", "--ha-addon", "--ingress-host", "127.0.0.1", "--ingress-port", "6052",
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Validate refused a command of flags, paths and addresses: %v", err)
 	}
 }
 

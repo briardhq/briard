@@ -153,10 +153,10 @@ type entry struct {
 	// user is who the primary container runs as (User), and capabilities what it gets beyond
 	// podman's default set (Capabilities).
 	user, capabilities string
-	// engine is the container that runs a container engine of its own (Engine), command its
-	// command line (Command), and stopSeconds how long it is given to stop (StopTimeout).
-	engine, command string
-	stopSeconds     int
+	// engine is the container that runs a container engine of its own (Engine), and stopSeconds
+	// how long it is given to stop (StopTimeout).
+	engine      string
+	stopSeconds int
 	// How the reverse proxy signs the user in. gate is the file of the secret it signs with
 	// (Gate), gateHeader the header an app takes the secret itself in (GateHeader),
 	// gateByAddress an app that checks no secret but the sender's address (GateByAddress); open
@@ -264,7 +264,6 @@ var known = map[string]entry{
 		// No quiesce: the engine cannot hold still, and its record is already in the data, kept
 		// current by the engine's follower (agent/docker).
 		engine:      docker.EngineContainer,
-		command:     docker.EngineCommand(),
 		stopSeconds: docker.StopSeconds,
 		health:      dockerHealth,
 		// What its containers serve or read, the household puts in /files.
@@ -903,15 +902,6 @@ func NeedsAppDir(m manifest.Manifest, c manifest.Container) bool {
 func Engine(m manifest.Manifest, c manifest.Container) bool {
 	e := known[m.Name]
 	return e.engine != "" && c.Name == e.engine
-}
-
-// Command is a container's command line, "" for its image's own. Only an engine's is given: the
-// image's own would listen where the product does not want it to (agent/docker).
-func Command(m manifest.Manifest, c manifest.Container) string {
-	if Engine(m, c) {
-		return known[m.Name].command
-	}
-	return ""
 }
 
 // StopTimeout is how many seconds podman gives a container to stop before it kills it, 0 for
