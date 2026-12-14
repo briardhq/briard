@@ -248,8 +248,8 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 		}
 		// The entry's command, given to the image's entrypoint. Validate holds each argument to one
 		// plain word, so joined by spaces they are the arguments the entry wrote and no others.
-		if len(c.Command) > 0 {
-			lines = append(lines, "Exec="+strings.Join(c.Command, " "))
+		if cmd := apps.Command(m, c); len(cmd) > 0 {
+			lines = append(lines, "Exec="+strings.Join(cmd, " "))
 		}
 		if s := apps.StopTimeout(m, c); s > 0 {
 			lines = append(lines, fmt.Sprintf("StopTimeout=%d", s))

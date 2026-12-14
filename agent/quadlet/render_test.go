@@ -812,3 +812,33 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 		t.Errorf("agent/docker reaches the engine as %s, which is not its container", docker.EngineName)
 	}
 }
+
+// TestACommandIsTheEntrysAndDockersFirstEntryKeepsItsEngines: a container runs the command its
+// entry gives, and its image's own when the entry gives none; Docker's first entry gives its engine
+// none, and the engine still gets the one its later entries give.
+func TestACommandIsTheEntrysAndDockersFirstEntryKeepsItsEngines(t *testing.T) {
+	m := ha()
+	m.Containers[0].Command = []string{"serve", "--port=8123"}
+	if f := mustRender(t, m).Files["briard-home-assistant-ha.container"]; !strings.Contains(f, "Exec=serve --port=8123\n") {
+		t.Errorf("the entry's command is not the container's:\n%s", f)
+	}
+	for name, f := range mustRender(t, ha()).Files {
+		if strings.Contains(f, "Exec=") {
+			t.Errorf("%s, given no command, is given one:\n%s", name, f)
+		}
+	}
+	old := manifest.Manifest{
+		Name: docker.Name, Version: "1", Network: manifest.NetworkHost,
+		Containers: []manifest.Container{
+			{Name: docker.EngineContainer, Image: digestA},
+			{Name: docker.ArcaneContainer, Image: digestB, Primary: true, Port: 3552, HealthPath: "/api/health"},
+		},
+	}
+	r := mustRender(t, old)
+	if f := r.Files["briard-docker-engine.container"]; !strings.Contains(f, "Exec="+strings.Join(docker.EngineCommand(), " ")+"\n") {
+		t.Errorf("the engine of Docker's first entry runs its image's own command:\n%s", f)
+	}
+	if f := r.Files["briard-docker-arcane.container"]; strings.Contains(f, "Exec=") {
+		t.Errorf("Arcane of Docker's first entry is given a command:\n%s", f)
+	}
+}

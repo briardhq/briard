@@ -904,6 +904,17 @@ func Engine(m manifest.Manifest, c manifest.Container) bool {
 	return e.engine != "" && c.Name == e.engine
 }
 
+// Command is a container's command line: its entry's, and nil for its image's own. One exception
+// carries an installed node across: Docker's first entry predates the field, and its engine,
+// started with its image's own command, would listen on TCP where Arcane cannot find it; given
+// none, it gets the command its later entries give.
+func Command(m manifest.Manifest, c manifest.Container) []string {
+	if len(c.Command) == 0 && Engine(m, c) {
+		return docker.EngineCommand()
+	}
+	return c.Command
+}
+
 // StopTimeout is how many seconds podman gives a container to stop before it kills it, 0 for
 // podman's own 10. An engine's stop is its containers' stops too, each with a timeout of its own.
 func StopTimeout(m manifest.Manifest, c manifest.Container) int {
