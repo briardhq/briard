@@ -69,7 +69,8 @@
 {{define "copy-field"}}<div class="item"><section><h3>{{.Label}}</h3><p class="key" id="{{.ID}}">{{.Value}}</p></section><aside><button type="button" class="btn" data-variant="outline" data-copy="{{.ID}}">Copy</button></aside></div>{{end}}
 {{define "phone-steps"}}{{if .Error}}<p>{{.Error}}</p>{{else if .Clients.Web}}<ol class="steps">
     <li><h3>Open {{.Title}}</h3>{{if .Copy}}<form method="post" action="/copy/{{.Copy}}"><button type="submit" class="btn">Open</button></form>{{else}}<a class="btn" href="/open/{{.Name}}" target="_blank" rel="noopener">Open</a>{{end}}</li>
-    <li><h3>Install on your home screen</h3>{{if .HTTPS}}<p>Android: ⋮ › Install and create shortcut › Install</p><p>iPhone: Share › Add to Home Screen</p>{{else}}<p>Not supported without encryption. {{if .Copy}}Get a .casa address{{else}}<a href="/secure">Get a .casa address</a>{{end}} to enable it.</p>{{end}}</li>
+    {{if .Clients.Shortcut}}<li><h3>Add to your home screen</h3><p>Android: ⋮ › Add to Home screen</p><p>iPhone: Share › Add to Home Screen</p></li>
+    {{else}}<li><h3>Install on your home screen</h3>{{if .HTTPS}}<p>Android: ⋮ › Install and create shortcut › Install</p><p>iPhone: Share › Add to Home Screen</p>{{else}}<p>Not supported without encryption. {{if .Copy}}Get a .casa address{{else}}<a href="/secure">Get a .casa address</a>{{end}} to enable it.</p>{{end}}</li>{{end}}
   </ol>{{else}}<ol class="steps">
     <li><h3>Install {{.Clients.Noun}}</h3><p>{{range $i, $c := .Clients.Recommended}}{{if $i}} · {{end}}<a href="{{$c.URL}}" target="_blank" rel="noopener noreferrer">{{$c.Label}}</a>{{end}}{{with .Clients.Others}} · <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Label}}</a>{{end}}</p></li>
     <li><h3>Copy these settings into it</h3><div class="item-group">

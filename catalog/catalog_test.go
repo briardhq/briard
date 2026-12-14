@@ -19,12 +19,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"briard.io/agent/apps"
 	"briard.io/agent/audiobookshelf"
 	"briard.io/agent/docker"
+	"briard.io/agent/esphome"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/hass"
@@ -482,6 +484,48 @@ func TestDockerEntryMatchesWhatTheProductAssumes(t *testing.T) {
 	}
 	if _, ok := arcane.Env["ARCANE_DEFAULT_ADMIN_DISABLED"]; ok {
 		t.Error("Arcane's first admin is turned off; it is the one a phone signs in with")
+	}
+}
+
+// ESPHome's entry is what agent/esphome, the registry and Home Assistant's integration assume:
+// the dashboard's trusted site alone, on the guest's loopback at the port Home Assistant is told,
+// so it is reached only through the reverse proxy, gated by address, and by Home Assistant;
+// compiles held to two jobs; its toolchain in the cache tier, which the registry empties when
+// the monthly release changes, and the devices' YAML in the data tier. It names the oldest briard
+// that runs a container's command: an older one refuses the entry.
+func TestESPHomeEntryMatchesWhatTheProductAssumes(t *testing.T) {
+	m, _, err := manifest.Parse(current(t, esphome.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.HostNetwork() || len(m.Ports) != 0 {
+		t.Errorf("ESPHome wants the guest's network, where Home Assistant reaches it, and publishes nothing: network %q, ports %v", m.Network, m.Ports)
+	}
+	if m.MinBriard == "" {
+		t.Error("ESPHome names no minBriard")
+	}
+	if len(m.Containers) != 1 {
+		t.Fatalf("ESPHome's containers are %v, want the dashboard alone", m.Containers)
+	}
+	p := m.Primary()
+	want := []string{"dashboard", "/config", "--ha-addon", "--ingress-host", "127.0.0.1", "--ingress-port", strconv.Itoa(esphome.Port)}
+	if !slices.Equal(p.Command, want) || p.Port != esphome.Port {
+		t.Errorf("ESPHome runs %q on %d, want %q: its trusted site alone, on loopback, at agent/esphome's port", p.Command, p.Port, want)
+	}
+	if p.Env["ESPHOME_DEFAULT_COMPILE_PROCESS_LIMIT"] != "2" {
+		t.Errorf("ESPHome's compiles are not held to two jobs: %v", p.Env)
+	}
+	for _, mt := range []manifest.Mount{
+		{Tier: manifest.TierData, Dir: "config", Path: "/config"},
+		{Tier: manifest.TierCache, Dir: "cache", Path: "/cache"},
+		{Tier: manifest.TierCache, Dir: "build", Path: "/build"},
+	} {
+		if !slices.Contains(p.Mounts, mt) {
+			t.Errorf("ESPHome does not mount %v: %v", mt, p.Mounts)
+		}
+	}
+	if got := apps.CacheRelease(m); got == "" || !strings.HasPrefix(m.Version, got+".") {
+		t.Errorf("ESPHome's cache is kept for release %q of version %s", got, m.Version)
 	}
 }
 

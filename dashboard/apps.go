@@ -22,6 +22,7 @@ import (
 
 	"briard.io/agent/audiobookshelf"
 	"briard.io/agent/docker"
+	"briard.io/agent/esphome"
 	"briard.io/agent/files"
 	"briard.io/agent/freshrss"
 	"briard.io/agent/hass"
@@ -56,7 +57,7 @@ type appEntry struct {
 // project keeps, and that list for the rest. Navidrome's Android players are two: Symfonium, the
 // one its users recommend most (paid), and Tempus, free. Home Assistant's is its own companion
 // app, in each store. Docker's is Arcane's own, Arcane Mobile, which Arcane's page links.
-// Mealie and Files are web apps.
+// Mealie and Files are web apps, and ESPHome is one with no manifest, kept as a link.
 var appEntries map[string]appEntry
 
 // Filled at start: the entries name functions that read the table back.
@@ -66,12 +67,16 @@ func init() {
 			clients: &phoneClients{"Home Assistant", []phoneLink{
 				{"Android", "https://play.google.com/store/apps/details?id=io.homeassistant.companion.android"},
 				{"iPhone", "https://apps.apple.com/app/home-assistant/id1099568401"},
-			}, nil, false},
+			}, nil, false, false},
 			phone: homeAssistantPhone,
 		},
 		files.Name: {
 			gated:   true,
 			clients: &phoneClients{Web: true},
+		},
+		esphome.Name: {
+			gated:   true,
+			clients: &phoneClients{Web: true, Shortcut: true},
 		},
 		mealie.Name: {
 			gated:   true,
@@ -87,7 +92,7 @@ func init() {
 				{"Symfonium for Android", "https://symfonium.app/"},
 				{"Tempus for Android", "https://eddyizm.github.io/tempus/"},
 				{"Amperfy for iPhone", "https://apps.apple.com/app/amperfy-music/id1530145038"},
-			}, &phoneLink{"Other players", "https://www.navidrome.org/apps/"}, false},
+			}, &phoneLink{"Other players", "https://www.navidrome.org/apps/"}, false, false},
 			phone: navidromePhone,
 		},
 		freshrss.Name: {
@@ -99,14 +104,14 @@ func init() {
 			clients: &phoneClients{"a reader", []phoneLink{
 				{"Capy Reader for Android", "https://capyreader.com/"},
 				{"NetNewsWire for iPhone", "https://netnewswire.com/"},
-			}, &phoneLink{"Other readers", "https://github.com/FreshRSS/FreshRSS#apis--native-apps"}, false},
+			}, &phoneLink{"Other readers", "https://github.com/FreshRSS/FreshRSS#apis--native-apps"}, false, false},
 			phone: freshrssPhone,
 		},
 		audiobookshelf.Name: {
 			clients: &phoneClients{"a player", []phoneLink{
 				{"Audiobookshelf for Android", "https://play.google.com/store/apps/details?id=com.audiobookshelf.app"},
 				{"AudioBooth for iPhone", "https://apps.apple.com/app/id6753017503"},
-			}, nil, false},
+			}, nil, false, false},
 			phone: audiobookshelfPhone,
 			oidc: &oidcClient{
 				callbacks: audiobookshelf.Callbacks, secret: audiobookshelf.SecretPath,
@@ -116,7 +121,7 @@ func init() {
 		docker.Name: {
 			clients: &phoneClients{"Arcane Mobile", []phoneLink{
 				{"Android and iPhone", "https://getarcane.app/docs/settings/mobile-app"},
-			}, nil, false},
+			}, nil, false, false},
 			phone: dockerPhone,
 			oidc: &oidcClient{
 				callbacks: docker.Callbacks, secret: docker.SecretPath,

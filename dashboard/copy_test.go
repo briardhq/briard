@@ -19,6 +19,7 @@ import (
 
 	"rsc.io/qr"
 
+	"briard.io/agent/esphome"
 	"briard.io/shared/casa"
 	"briard.io/shared/dashboard"
 	"briard.io/shared/routes"
@@ -362,5 +363,29 @@ func TestAWebAppOpensByTheLocalNameAndOnlyItsPageOpens(t *testing.T) {
 	}
 	if resp, _ := open(t, r, tok); resp.StatusCode != http.StatusOK {
 		t.Errorf("FreshRSS's page after a refused Open answered %d", resp.StatusCode)
+	}
+}
+
+// A web app with no manifest (ESPHome's dashboard) is kept on a phone's home screen as a link,
+// which needs no https: its dialog by the `.local` name says how, where Files' says why not.
+func TestAWebAppWithNoManifestIsAddedToTheHomeScreenByAnyName(t *testing.T) {
+	r := gateRig(t)
+	raw, _ := os.ReadFile(filepath.Join(r.dir, "routes.json"))
+	var tbl routes.Table
+	must(t, json.Unmarshal(raw, &tbl))
+	tbl.Apps = append(tbl.Apps, routes.App{
+		Name: esphome.Name, Hosts: routes.HostNames("brave-elf", esphome.Name), Address: "127.0.0.1",
+		Health: "http://:6052/version", Routes: []routes.Route{{Listen: routes.ListenName, To: "http://:6052"}},
+		GateByAddress: true,
+	})
+	raw, _ = json.Marshal(tbl)
+	must(t, os.WriteFile(filepath.Join(r.dir, "routes.json"), raw, 0o644))
+	c := r.trust()
+	_, body := press(t, r, "/phone/"+esphome.Name, c, true)
+	if !strings.Contains(body, "<h3>Add to your home screen</h3><p>Android: ⋮ › Add to Home screen</p><p>iPhone: Share › Add to Home Screen</p>") || strings.Contains(body, "Not supported") || strings.Contains(body, "Install on your home screen") || len(keys(body)) != 0 {
+		t.Errorf("ESPHome's dialog by .local does not say how to add it, or has fields: %s", body)
+	}
+	if !strings.Contains(body, `<a class="btn" href="/open/esphome" target="_blank" rel="noopener">Open</a>`) {
+		t.Errorf("ESPHome's dialog does not open it: %s", body)
 	}
 }
