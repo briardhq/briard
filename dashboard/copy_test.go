@@ -382,7 +382,7 @@ func TestAWebAppWithNoManifestIsAddedToTheHomeScreenByAnyName(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(r.dir, "routes.json"), raw, 0o644))
 	c := r.trust()
 	_, body := press(t, r, "/phone/"+esphome.Name, c, true)
-	if !strings.Contains(body, "<h3>Add to your home screen</h3><p>Android: ⋮ › Add to Home screen</p><p>iPhone: Share › Add to Home Screen</p>") || strings.Contains(body, "Not supported") || strings.Contains(body, "Install on your home screen") || len(keys(body)) != 0 {
+	if !strings.Contains(body, "<h3>Add to your home screen</h3><p>Android: ⋮ › Install and create shortcut › Create shortcut</p><p>iPhone: Share › Add to Home Screen</p>") || strings.Contains(body, "Not supported") || strings.Contains(body, "Install on your home screen") || len(keys(body)) != 0 {
 		t.Errorf("ESPHome's dialog by .local does not say how to add it, or has fields: %s", body)
 	}
 	if !strings.Contains(body, `<a class="btn" href="/open/esphome" target="_blank" rel="noopener">Open</a>`) {
