@@ -44,7 +44,7 @@ import (
 // phoneClients is what the first step installs: its words ("Install a reader"), the recommended
 // clients, and the link to the others, nil for none. Web is a web app's, which has none; Shortcut
 // is a web app with no manifest, which a phone keeps on its home screen as a link, with or
-// without https. Each app's are in its entry (apps.go).
+// without https, as it keeps any web app by http. Each app's are in its entry (apps.go).
 type phoneClients struct {
 	Noun        string
 	Recommended []phoneLink
@@ -72,7 +72,8 @@ type phoneView struct {
 	QR                          template.URL
 	Settings                    bool
 	Copy                        string
-	// HTTPS is a web app's address by https, the only one a phone installs a web app from.
+	// HTTPS is a web app's address by https, the only one a phone installs a web app from;
+	// by http the steps are a shortcut's.
 	HTTPS bool
 }
 

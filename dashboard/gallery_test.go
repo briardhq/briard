@@ -626,7 +626,7 @@ var galleryStates = []galleryState{
 			routeFiles(t, r)
 			return "/phone/files?", c
 		}},
-	{"phone-files-local", "On your phone for Files by the .local name: Open, and in place of the install lines the one that says a phone installs it only by https, linking to Secure access.",
+	{"phone-files-local", "On your phone for Files by the .local name: Open, and in place of the install lines the shortcut's, since a phone installs a web app only by https, and below them the line that the casa name would install it, linking to Secure access.",
 		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
 			routeFiles(t, r)
 			return "/phone/files?", c

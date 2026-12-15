@@ -319,9 +319,9 @@ func TestAWebAppsPageOpensItWithASessionOfItsOwn(t *testing.T) {
 }
 
 // By the `.local` name a web app's "On your phone" opens it as by the casa name, over http, and in
-// place of the install lines says that a phone installs it only by https, linking the dialog to
-// the casa name's page (the copy page has no session to follow it with). And a page with settings
-// to copy has no Open to spend it on.
+// place of the install lines gives the shortcut's, since a phone installs a web app only by https
+// and keeps a link by either, and says that the casa name would install it, linking the dialog to
+// the casa name's page (the copy page has no session to follow it with). And a page with settings to copy has no Open to spend it on.
 func TestAWebAppOpensByTheLocalNameAndOnlyItsPageOpens(t *testing.T) {
 	r := gateRig(t)
 	installFreshRSS(t, r)
@@ -330,12 +330,14 @@ func TestAWebAppOpensByTheLocalNameAndOnlyItsPageOpens(t *testing.T) {
 		t.Errorf("Files does not offer On your phone by the .local name: %s", card)
 	}
 	body, tok := pressForWebApp(t, r, c)
-	if !strings.Contains(body, `<p>Not supported without encryption. <a href="/secure">Get a .casa address</a> to enable it.</p>`) || strings.Contains(body, "Android:") {
-		t.Errorf("the dialog by .local offers the install or does not say why not: %s", body)
+	if !strings.Contains(body, "<h3>Add to your home screen</h3><p>Android: ⋮ › Install and create shortcut › Create shortcut</p>") || strings.Contains(body, "Install on your home screen") ||
+		!strings.Contains(body, `<p>Files can be installed as a real app, but that needs https with a <a href="/secure">.casa address</a>.</p>`) {
+		t.Errorf("the dialog by .local offers the install, or not the shortcut and the casa name: %s", body)
 	}
 	_, page := open(t, r, tok)
-	if !strings.Contains(page, "<p>Not supported without encryption. Get a .casa address to enable it.</p>") || strings.Contains(page, "Android:") {
-		t.Errorf("the page by .local offers the install or does not say why not: %s", page)
+	if !strings.Contains(page, "<h3>Add to your home screen</h3><p>Android: ⋮ › Install and create shortcut › Create shortcut</p>") || strings.Contains(page, "Install on your home screen") ||
+		!strings.Contains(page, "<p>Files can be installed as a real app, but that needs https with a .casa address.</p>") {
+		t.Errorf("the page by .local offers the install, or not the shortcut and the casa name: %s", page)
 	}
 	resp, err := noRedirect.Post(r.srv.URL+"/copy/"+tok, "application/x-www-form-urlencoded", nil)
 	must(t, err)
@@ -382,7 +384,7 @@ func TestAWebAppWithNoManifestIsAddedToTheHomeScreenByAnyName(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(r.dir, "routes.json"), raw, 0o644))
 	c := r.trust()
 	_, body := press(t, r, "/phone/"+esphome.Name, c, true)
-	if !strings.Contains(body, "<h3>Add to your home screen</h3><p>Android: ⋮ › Install and create shortcut › Create shortcut</p><p>iPhone: Share › Add to Home Screen</p>") || strings.Contains(body, "Not supported") || strings.Contains(body, "Install on your home screen") || len(keys(body)) != 0 {
+	if !strings.Contains(body, "<h3>Add to your home screen</h3><p>Android: ⋮ › Install and create shortcut › Create shortcut</p><p>iPhone: Share › Add to Home Screen</p>") || strings.Contains(body, "real app") || strings.Contains(body, "Install on your home screen") || len(keys(body)) != 0 {
 		t.Errorf("ESPHome's dialog by .local does not say how to add it, or has fields: %s", body)
 	}
 	if !strings.Contains(body, `<a class="btn" href="/open/esphome" target="_blank" rel="noopener">Open</a>`) {
