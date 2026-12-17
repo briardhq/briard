@@ -202,10 +202,32 @@ type Container struct {
 	Primary bool `json:"primary,omitempty"`
 	// Port is the primary container's listening port, and HealthPath its readiness path. Both
 	// are meaningful only on the primary; the routing table's route and health URL are built
-	// from them (agent/guestagent's routesFor).
+	// from them (agent/guestagent's routesFor). On a container started on connect (Start), Port
+	// is the one whose first connection starts it.
 	Port       int    `json:"port,omitempty"`
 	HealthPath string `json:"healthPath,omitempty"`
+	// Start says when the container runs: empty for with its app, StartOnConnect for at the first
+	// connection to its Port on the guest's loopback. For a container that only another of the
+	// app's containers talks to, and that a household may never use (Home Assistant's Matter
+	// Server): installed with the app, and holding no memory until it is asked for. Named for
+	// the property rather than the mechanism, so that another way to start on demand is another
+	// value.
+	Start string `json:"start,omitempty"`
 }
+
+// StartOnConnect is Container.Start for a container started by the first connection to its
+// port. The node holds the port on the guest's loopback and passes each connection to
+// OnConnectSocket, which the container listens on: a unix socket, so that what holds the port
+// before the container runs and what answers on it once it does are never two listeners on one
+// address.
+const StartOnConnect = "on-connect"
+
+// OnConnectSocket is where a container started on connect listens, inside the container: the
+// node's to fix, and the entry's to name in the command it gives the container.
+const OnConnectSocket = "/run/briard-socket/socket"
+
+// OnConnect reports whether the container is started by the first connection to its port.
+func (c Container) OnConnect() bool { return c.Start == StartOnConnect }
 
 // Mount is one directory of the app's area in a tier, at Path inside the container. Two
 // containers naming the same tier and Dir share the directory. A mount is a rename and an rmdir
@@ -428,6 +450,27 @@ func (m Manifest) Validate() error {
 			if !commandArg.MatchString(a) {
 				return fmt.Errorf("%w: container %q command argument %q holds more than one plain word", ErrInvalid, c.Name, a)
 			}
+		}
+		switch c.Start {
+		case "":
+		case StartOnConnect:
+			// The node holds the port on the guest's loopback, which is the pod's only under host
+			// networking; a private pod has a loopback of its own, out of the guest's reach.
+			if !m.HostNetwork() {
+				return fmt.Errorf("%w: container %q is started on connect in a pod that is not on the guest's network", ErrInvalid, c.Name)
+			}
+			// Started by a connection, the primary would be started by the health probe, and an
+			// app whose serving container is not running is down.
+			if c.Primary {
+				return fmt.Errorf("%w: primary container %q cannot be started on connect", ErrInvalid, c.Name)
+			}
+			if c.Port < 1 || c.Port > 65535 {
+				return fmt.Errorf("%w: container %q is started on connect with port %d, out of range", ErrInvalid, c.Name, c.Port)
+			}
+		default:
+			// A closed enum, refused rather than defaulted, as Network is: a misspelt value read as
+			// "with the app" would start what the entry meant to keep stopped.
+			return fmt.Errorf("%w: container %q start %q is not %q (or absent, meaning with its app)", ErrInvalid, c.Name, c.Start, StartOnConnect)
 		}
 		if c.Primary {
 			primaries++

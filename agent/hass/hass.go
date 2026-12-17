@@ -67,6 +67,16 @@ import (
 // knowledge encoded here app-specific by construction rather than by discipline.
 const Name = "home-assistant"
 
+// MatterContainer is the entry's Matter Server, as the catalog entry names it: started by the
+// first connection to its port, which is Home Assistant's Matter integration being set up
+// (manifest.StartOnConnect). Its image runs as a user of its own, and a stop in its first seconds
+// waits on what it fetches at its start, so it is given MatterStopSeconds to stop: a stop of the
+// app is then a clean one, never a kill that leaves its unit failed.
+const (
+	MatterContainer   = "matter"
+	MatterStopSeconds = 30
+)
+
 // Dir is where the control channel's files live: node-local, tmpfs, re-derived by every converge.
 // Nothing here is replicated and nothing survives a guest reboot — deliberately, since the token
 // rotates per boot and the extracted script must match the digest this node is running.

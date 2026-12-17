@@ -22,6 +22,7 @@ package quadlet
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
@@ -39,6 +40,10 @@ import (
 // storing rendered units instead would replay one podman version's output onto a node that may
 // run another.
 const Dir = "/run/containers/systemd"
+
+// SystemDir is where the units that are not podman's go (Rendered.SystemFiles): systemd's own
+// runtime directory, on /run for Dir's reasons.
+const SystemDir = "/run/systemd/system"
 
 // ImagePullTimeout bounds one `.image` unit's pull when the manifest does not say how big the
 // image is. It is long on purpose: an expiry throws away the layer in flight, so the bound
@@ -77,12 +82,21 @@ const MemoryLimitFactor = 2
 type Rendered struct {
 	// Files maps a filename under Dir to its content.
 	Files map[string]string
+	// SystemFiles maps a filename under SystemDir to its content: the units of a container started
+	// on connect that are not podman's (its socket and its proxy), which quadlet does not read.
+	// Only converge writes them, since only converge starts anything; nil for an app with no such
+	// container.
+	SystemFiles map[string]string
 	// Units is the ordered list of generated systemd units converge starts for this app (run by
 	// briard-apps, after the data mount and the VIP). Order matters: the pod must exist before its
-	// members.
+	// members. A container started on connect is started by its socket, which takes its place.
 	Units []string
 	// ContainerUnits are the per-container .service units without the pod: they hold the data
-	// Volume bind and are the only units a maintenance op may stop to release it. Never the pod:
+	// Volume bind and are the only units a maintenance op may stop to release it, last first. A
+	// container started on connect adds its socket and its proxy after it, so a stop takes them
+	// first: with the socket still listening, a connection would start the container again, and
+	// a maintenance op stops each unit alone, so the socket's stop does not take the others.
+	// Never the pod:
 	// `systemctl stop <pod>` makes podman `pod stop`, which kills the containers out from under
 	// their units, so each exits non-zero into `failed`; stopping a container is a graceful stop
 	// (systemd → `podman stop` → clean exit) that releases the bind and disturbs nothing else.
@@ -202,9 +216,19 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 	holder := slices.IndexFunc(m.Containers, func(c manifest.Container) bool { return c.UsesTier(manifest.TierData) })
 	for i, c := range m.Containers {
 		unit := base + "-" + c.Name
-		var lines []string
+		var unitLines []string
 		if holder >= 0 && i != holder {
-			lines = append(lines, "[Unit]", "After="+base+"-"+m.Containers[holder].Name+".service", "")
+			unitLines = append(unitLines, "After="+base+"-"+m.Containers[holder].Name+".service")
+		}
+		// A container started on connect is its socket's: a stop of the socket stops it, and
+		// waits for it, since a stop runs in the reverse of the start's order (measured: without
+		// the After=, `systemctl stop` of the socket returns with the container still stopping).
+		if c.OnConnect() {
+			unitLines = append(unitLines, "After="+unit+".proxy.socket", "PartOf="+unit+".proxy.socket")
+		}
+		var lines []string
+		if len(unitLines) > 0 {
+			lines = append(append([]string{"[Unit]"}, unitLines...), "")
 		}
 		lines = append(lines,
 			"[Container]",
@@ -213,6 +237,16 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 			"Pod="+base+".pod",
 			"Pull=never",
 		)
+		// A pod's unit starts every member it has, unless a member says otherwise.
+		if c.OnConnect() {
+			lines = append(lines, "StartWithPod=false")
+		}
+		// `:U` chowns a bind to the container's user at each start, for an image that runs as a
+		// user of its own (apps.OwnUser): every directory the node makes is root's.
+		own := ""
+		if apps.OwnUser(m, c) {
+			own = ":U"
+		}
 		// Each mount is a plain directory of the app's area in its tier, never a subvolume of
 		// its own: data.restore runs `btrfs subvolume delete`, which refuses on a subvolume
 		// containing nested subvolumes, so rollback would break outright. Parent first, so a
@@ -221,7 +255,12 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 		mounts := slices.Clone(c.Mounts)
 		slices.SortFunc(mounts, func(a, b manifest.Mount) int { return strings.Compare(a.Path, b.Path) })
 		for _, mt := range mounts {
-			lines = append(lines, "Volume="+Area(mt.Tier, m.Name)+"/"+mt.Dir+":"+mt.Path)
+			lines = append(lines, "Volume="+Area(mt.Tier, m.Name)+"/"+mt.Dir+":"+mt.Path+own)
+		}
+		// The directory of the socket the container listens on, which the proxy connects to. `:U`
+		// whatever the image's user, since the container makes the socket in it.
+		if c.OnConnect() {
+			lines = append(lines, "Volume="+onConnectDir(unit)+":"+path.Dir(manifest.OnConnectSocket)+":U")
 		}
 		// The binds one catalogued app needs beyond its own data — Home Assistant's control
 		// channel, mosquitto's config (agent/apps). They cannot come from the manifest — the
@@ -331,9 +370,52 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 			// marker could not be written.
 			lines = append(lines, "ExecStopPost=-"+agentBin()+" --app-stopped="+m.Name)
 		}
+		if !c.OnConnect() {
+			out.Units = append(out.Units, unit+".service")
+			out.ContainerUnits = append(out.ContainerUnits, unit+".service")
+		} else {
+			// The socket's directory is made empty at each start and removed at each stop, by
+			// the unit: a socket left by a container that was killed would answer the proxy with a
+			// refusal while the new one starts. Not RuntimeDirectory=: systemd gives that
+			// directory back to the unit's own user (root) at each of the unit's commands,
+			// ExecStartPost's included, undoing the `:U` above before the container makes its
+			// socket (measured: EACCES).
+			//
+			// The container is started when its socket is there, not when podman says it runs:
+			// the proxy is started after it and connects at once, and a connection the container
+			// is not yet listening for is refused.
+			dir := onConnectDir(unit)
+			sock := dir + "/" + path.Base(manifest.OnConnectSocket)
+			lines = append(lines,
+				"ExecStartPre="+guestBin+"rm -rf "+dir,
+				"ExecStartPre="+guestBin+"mkdir "+dir,
+				"ExecStartPost="+guestBin+"sh -c 'while [ ! -S "+sock+" ]; do "+guestBin+"sleep 0.1; done'",
+				"ExecStopPost="+guestBin+"rm -rf "+dir,
+			)
+			// systemd holds the port on the guest's loopback, and its first connection starts the
+			// proxy, which needs the container and passes every connection to its socket. The
+			// socket and the proxy share a name, which is how systemd pairs them, and it is not one
+			// a container's unit can have, since a container's name is a slug and a slug has no dot.
+			proxy := unit + ".proxy.service"
+			if out.SystemFiles == nil {
+				out.SystemFiles = map[string]string{}
+			}
+			out.SystemFiles[unit+".proxy.socket"] = join(
+				"[Socket]",
+				"ListenStream=127.0.0.1:"+strconv.Itoa(c.Port),
+			)
+			out.SystemFiles[proxy] = join(
+				"[Unit]",
+				"Requires="+unit+".service",
+				"After="+unit+".service",
+				"",
+				"[Service]",
+				"ExecStart="+socketProxy+" "+sock,
+			)
+			out.Units = append(out.Units, unit+".proxy.socket")
+			out.ContainerUnits = append(out.ContainerUnits, unit+".service", unit+".proxy.socket", proxy)
+		}
 		out.Files[unit+".container"] = join(lines...)
-		out.Units = append(out.Units, unit+".service")
-		out.ContainerUnits = append(out.ContainerUnits, unit+".service")
 
 		// One .image unit per container; two containers sharing a ref get two idempotent, harmless
 		// oneshot units, cheaper to read than a dedup table keyed on a digest. No [Install]: a
@@ -724,6 +806,18 @@ func agentBin() string { return guestfirmware.BinDir() + "/briard-guest-agent" }
 
 // systemdRun starts the work an app does once it has started, in a unit of its own.
 const systemdRun = "/run/current-system/sw/bin/systemd-run"
+
+// guestBin is where the guest's commands are, for an Exec line, whose first word systemd wants
+// absolute, and for the commands a shell it starts runs, which find no PATH in a unit.
+const guestBin = "/run/current-system/sw/bin/"
+
+// socketProxy passes the connections systemd accepts on a socket to another address: systemd's
+// own, not on the guest's PATH.
+const socketProxy = "/run/current-system/systemd/lib/systemd/systemd-socket-proxyd"
+
+// onConnectDir is the directory of the socket a container started on connect listens on, on the
+// guest: one per container, named for its unit.
+func onConnectDir(unit string) string { return "/run/" + unit }
 
 // SnapshotEntry is one ring member as a reader sees it: where it is, and what its sidecar says.
 //

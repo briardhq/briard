@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -60,6 +61,12 @@ const startedFile = "/run/briard/apps.started"
 // unitPrefix namespaces everything the renderer writes into quadletDir. Converge owns the files
 // carrying it and no others: a file a user put there is theirs, and must survive.
 const unitPrefix = "briard-"
+
+// systemFilesFile records the units converge wrote into systemd's own runtime directory
+// (quadlet.Rendered.SystemFiles), one name per line. That directory holds the guest's own units
+// too (briard-apps.service, the chain's), so converge removes there only what this record names
+// and its rendering no longer does: a file matched by unitPrefix there may be the chain's.
+const systemFilesFile = "/run/briard/apps.system"
 
 // convergeLock serialises converges, and a converge with its stop, across processes. The
 // promotion's converge runs as briard-apps, a process of its own, while an install or an
@@ -504,6 +511,11 @@ func (s convergedApp) touched(changed map[string]bool) bool {
 			return true
 		}
 	}
+	for f := range s.r.SystemFiles {
+		if changed[f] {
+			return true
+		}
+	}
 	return false
 }
 
@@ -569,26 +581,49 @@ func writeUnits(ctx context.Context, x Executor, r quadlet.Rendered) (map[string
 			return nil, fmt.Errorf("converge: remove orphan %s: %w", n, err)
 		}
 	}
-	names := make([]string, 0, len(r.Files))
-	for n := range r.Files {
-		names = append(names, n)
+	// The units that are not podman's, in systemd's own directory: an orphan there is one the
+	// record names (systemFilesFile), and the record names what is written next before it is.
+	var prevSystem []string
+	if raw, err := x.ReadFile(systemFilesFile); err == nil {
+		prevSystem = nonEmptyLines(raw)
 	}
-	sort.Strings(names)       // deterministic write order, so a part-way failure is reproducible
-	started := readStarted(x) // what this node last started, empty after a guest reboot
-	changed := map[string]bool{}
-	for _, n := range names {
+	for _, n := range prevSystem {
+		if _, keep := r.SystemFiles[n]; keep {
+			continue
+		}
 		if err := safeUnitName(n); err != nil {
 			return nil, err
 		}
-		path := quadletDir + "/" + n
-		// Changed against what converge last started, never against what is on disk -- see
-		// startedFile. A unit converge has not started with exactly these bytes counts as changed,
-		// which after a guest reboot is all of them, correctly: nothing is running.
-		if started[n] != sum(r.Files[n]) {
-			changed[n] = true
+		if _, err := x.Run(ctx, "rm", "-f", quadlet.SystemDir+"/"+n); err != nil {
+			return nil, fmt.Errorf("converge: remove orphan %s: %w", n, err)
 		}
-		if err := x.WriteFile(path, []byte(r.Files[n])); err != nil {
-			return nil, fmt.Errorf("converge: write %s: %w", n, err)
+	}
+	systemNames := slices.Sorted(maps.Keys(r.SystemFiles))
+	if len(systemNames) > 0 || len(prevSystem) > 0 {
+		if err := x.WriteFile(systemFilesFile, []byte(strings.Join(systemNames, "\n")+"\n")); err != nil {
+			return nil, fmt.Errorf("converge: record the units written to %s: %w", quadlet.SystemDir, err)
+		}
+	}
+	started := readStarted(x) // what this node last started, empty after a guest reboot
+	changed := map[string]bool{}
+	for _, set := range []struct {
+		dir   string
+		files map[string]string
+	}{{quadletDir, r.Files}, {quadlet.SystemDir, r.SystemFiles}} {
+		// Deterministic write order, so a part-way failure is reproducible.
+		for _, n := range slices.Sorted(maps.Keys(set.files)) {
+			if err := safeUnitName(n); err != nil {
+				return nil, err
+			}
+			// Changed against what converge last started, never against what is on disk -- see
+			// startedFile. A unit converge has not started with exactly these bytes counts as
+			// changed, which after a guest reboot is all of them, correctly: nothing is running.
+			if started[n] != sum(set.files[n]) {
+				changed[n] = true
+			}
+			if err := x.WriteFile(set.dir+"/"+n, []byte(set.files[n])); err != nil {
+				return nil, fmt.Errorf("converge: write %s: %w", n, err)
+			}
 		}
 	}
 	if _, err := x.Run(ctx, "systemctl", "daemon-reload"); err != nil {
@@ -644,6 +679,12 @@ func mergeInto(all *quadlet.Rendered, r quadlet.Rendered) {
 	for name, body := range r.Files {
 		all.Files[name] = body
 	}
+	for name, body := range r.SystemFiles {
+		if all.SystemFiles == nil {
+			all.SystemFiles = map[string]string{}
+		}
+		all.SystemFiles[name] = body
+	}
 	all.Units = append(all.Units, r.Units...)
 	all.ImageUnits = append(all.ImageUnits, r.ImageUnits...)
 	all.ContainerUnits = append(all.ContainerUnits, r.ContainerUnits...)
@@ -684,14 +725,11 @@ func readStarted(x Executor) map[string]string {
 // promotion. Written after the units are started: a record written first would make a failed
 // start look, to the next converge, like something already running.
 func writeStarted(x Executor, r quadlet.Rendered) error {
-	names := make([]string, 0, len(r.Files))
-	for n := range r.Files {
-		names = append(names, n)
-	}
-	sort.Strings(names)
+	all := maps.Clone(r.Files)
+	maps.Copy(all, r.SystemFiles)
 	var b strings.Builder
-	for _, n := range names {
-		b.WriteString(n + " " + sum(r.Files[n]) + "\n")
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		b.WriteString(n + " " + sum(all[n]) + "\n")
 	}
 	return x.WriteFile(startedFile, []byte(b.String()))
 }

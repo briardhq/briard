@@ -10,6 +10,7 @@ import (
 
 	apps "briard.io/agent/apps"
 	"briard.io/agent/docker"
+	"briard.io/agent/hass"
 	"briard.io/shared/manifest"
 )
 
@@ -840,5 +841,70 @@ func TestACommandIsTheEntrysAndDockersFirstEntryKeepsItsEngines(t *testing.T) {
 	}
 	if f := r.Files["briard-docker-arcane.container"]; strings.Contains(f, "Exec=") {
 		t.Errorf("Arcane of Docker's first entry is given a command:\n%s", f)
+	}
+}
+
+// TestAContainerStartedOnConnectIsItsSockets: Home Assistant's Matter Server is rendered as its
+// socket's: out of the pod's start, started and stopped by the socket on its port, listening
+// where the proxy connects, its binds chowned to its image's user and a stop it is given time
+// for; the app's start starts the socket in its place, and a stop takes the socket and the
+// proxy before it. Home Assistant's own container gets none of it, and neither does a container
+// of the same name in another app.
+func TestAContainerStartedOnConnectIsItsSockets(t *testing.T) {
+	m := ha()
+	m.Network = manifest.NetworkHost
+	m.Containers = append(m.Containers, manifest.Container{
+		Name: hass.MatterContainer, Image: digestB, Start: manifest.StartOnConnect, Port: 5580,
+		Mounts:  []manifest.Mount{{Tier: manifest.TierData, Dir: "matter", Path: "/data"}},
+		Command: []string{"--listen-address", manifest.OnConnectSocket},
+	})
+	r := mustRender(t, m)
+	const unit = "briard-home-assistant-matter"
+	matter := r.Files[unit+".container"]
+	for _, want := range []string{
+		"After=briard-home-assistant-ha.service\n",
+		"After=" + unit + ".proxy.socket\nPartOf=" + unit + ".proxy.socket\n",
+		"StartWithPod=false\n",
+		"Volume=" + DataRoot(m.Name) + "/matter:/data:U\n",
+		"Volume=/run/" + unit + ":/run/briard-socket:U\n",
+		fmt.Sprintf("StopTimeout=%d\n", hass.MatterStopSeconds),
+		"ExecStartPre=" + guestBin + "rm -rf /run/" + unit + "\nExecStartPre=" + guestBin + "mkdir /run/" + unit + "\n",
+		"ExecStartPost=" + guestBin + "sh -c 'while [ ! -S /run/" + unit + "/socket ]; do " + guestBin + "sleep 0.1; done'\n",
+		"ExecStopPost=" + guestBin + "rm -rf /run/" + unit + "\n",
+	} {
+		if !strings.Contains(matter, want) {
+			t.Errorf("the Matter Server lacks %q:\n%s", want, matter)
+		}
+	}
+	if strings.Contains(matter, "--app-") {
+		t.Errorf("the Matter Server takes the app's start member:\n%s", matter)
+	}
+	if want := (map[string]string{
+		unit + ".proxy.socket": "[Socket]\nListenStream=127.0.0.1:5580\n",
+		unit + ".proxy.service": "[Unit]\nRequires=" + unit + ".service\nAfter=" + unit + ".service\n\n[Service]\nExecStart=" +
+			socketProxy + " /run/" + unit + "/socket\n",
+	}); fmt.Sprint(r.SystemFiles) != fmt.Sprint(want) {
+		t.Errorf("SystemFiles = %v, want %v", r.SystemFiles, want)
+	}
+	if want := []string{"briard-home-assistant-pod.service", "briard-home-assistant-ha.service", unit + ".proxy.socket"}; !slices.Equal(r.Units, want) {
+		t.Errorf("Units = %v, want %v", r.Units, want)
+	}
+	if want := []string{"briard-home-assistant-ha.service", unit + ".service", unit + ".proxy.socket", unit + ".proxy.service"}; !slices.Equal(r.ContainerUnits, want) {
+		t.Errorf("ContainerUnits = %v, want %v", r.ContainerUnits, want)
+	}
+	for _, refused := range []string{":U\n", "StartWithPod=", ".socket", "StopTimeout="} {
+		if f := r.Files["briard-home-assistant-ha.container"]; strings.Contains(f, refused) {
+			t.Errorf("Home Assistant's own container is given %q:\n%s", refused, f)
+		}
+	}
+	if r := mustRender(t, ha()); r.SystemFiles != nil {
+		t.Errorf("an app with no container started on connect has system files: %v", r.SystemFiles)
+	}
+	other := m
+	other.Name = "other"
+	for _, refused := range []string{"/data:U\n", "StopTimeout="} {
+		if f := mustRender(t, other).Files["briard-other-matter.container"]; strings.Contains(f, refused) {
+			t.Errorf("another app's container named %s is given %q:\n%s", hass.MatterContainer, refused, f)
+		}
 	}
 }

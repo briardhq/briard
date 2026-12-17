@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"briard.io/agent/hass"
+	"briard.io/agent/quadlet"
 	"briard.io/shared/routes"
 )
 
@@ -986,5 +987,74 @@ func TestConvergeStopsWhatItNoLongerRenders(t *testing.T) {
 	// the unrendered app goes, first, containers before its pod.
 	if len(stopped) < 2 || fmt.Sprint(stopped[:2]) != fmt.Sprint(want) {
 		t.Fatalf("stopped %v, want %v -- the forgotten app's container, then its pod, before anything else", stopped, want)
+	}
+}
+
+// A dummy whose second container is started by the first connection to its port.
+const onConnectManifest = `{"name":"dummy","version":"1","network":"host","containers":[{"name":"app",` +
+	`"image":"localhost/briard-dummy@sha256:1111111111111111111111111111111111111111111111111111111111111111",` +
+	`"mounts":[{"tier":"data","dir":"app","path":"/data"}],"primary":true,"port":8080,"healthPath":"/healthz"},` +
+	`{"name":"door","image":"localhost/briard-door@sha256:2222222222222222222222222222222222222222222222222222222222222222",` +
+	`"start":"on-connect","port":5599}]}`
+
+// TestConvergeStartsASocketInItsContainersPlace: converge writes a container's socket and proxy
+// where systemd reads them, starts the socket and never the container, and stops the socket
+// first, which takes the container with it. When the app no longer has them, it removes what its
+// own record names there, and nothing else: that directory holds the guest's own units too.
+func TestConvergeStartsASocketInItsContainersPlace(t *testing.T) {
+	x := dummyNode(t)
+	x.fakeExec.files[manifestDir+"/dummy.json"] = onConnectManifest
+	if _, err := Converge(context.Background(), x, ""); err != nil {
+		t.Fatalf("Converge: %v", err)
+	}
+	system := []string{"briard-dummy-door.proxy.service", "briard-dummy-door.proxy.socket"}
+	for _, f := range system {
+		if _, ok := x.fakeExec.files[quadlet.SystemDir+"/"+f]; !ok {
+			t.Fatalf("converge did not write %s; wrote %v", f, keys(x.fakeExec.files))
+		}
+	}
+	if got, want := x.fakeExec.files[systemFilesFile], strings.Join(system, "\n")+"\n"; got != want {
+		t.Fatalf("the record says %q, want %q", got, want)
+	}
+	if !x.ran("systemctl", "start", "briard-dummy-door.proxy.socket") {
+		t.Fatalf("converge did not start the socket; ran %v", x.fakeExec.runs)
+	}
+	for _, u := range []string{"briard-dummy-door.service", "briard-dummy-door.proxy.service"} {
+		if x.ran("systemctl", "start", u) {
+			t.Fatalf("converge started %s, which the first connection starts", u)
+		}
+	}
+
+	before := len(x.fakeExec.runs)
+	if err := ConvergeStop(context.Background(), x); err != nil {
+		t.Fatalf("ConvergeStop: %v", err)
+	}
+	var stopped []string
+	for _, r := range x.fakeExec.runs[before:] {
+		if len(r) == 3 && r[0] == "systemctl" && r[1] == "stop" {
+			stopped = append(stopped, r[2])
+		}
+	}
+	if want := []string{"briard-dummy-door.proxy.socket", "briard-dummy-app.service", "briard-dummy-pod.service"}; !slices.Equal(stopped, want) {
+		t.Fatalf("stopped %v, want %v", stopped, want)
+	}
+
+	x.fakeExec.files[manifestDir+"/dummy.json"] = dummyManifest
+	x.fakeExec.files[quadlet.SystemDir+"/briard-apps.service"] = "the chain's"
+	if _, err := Converge(context.Background(), x, ""); err != nil {
+		t.Fatalf("Converge: %v", err)
+	}
+	for _, f := range system {
+		if !x.ran("rm", "-f", quadlet.SystemDir+"/"+f) {
+			t.Fatalf("converge left %s behind; ran %v", f, x.fakeExec.runs)
+		}
+	}
+	for _, r := range x.fakeExec.runs {
+		if r[0] == "rm" && strings.HasPrefix(r[len(r)-1], quadlet.SystemDir+"/briard-apps") {
+			t.Fatalf("converge removed a unit of the guest's own: %v", r)
+		}
+	}
+	if got := x.fakeExec.files[systemFilesFile]; got != "\n" {
+		t.Fatalf("the record still says %q", got)
 	}
 }

@@ -399,3 +399,35 @@ func TestPeakIsDeclaredOrDerived(t *testing.T) {
 		t.Errorf("a typical figure with no ceiling is refused: %v", err)
 	}
 }
+
+// A container started on connect is a second container of a host-networked app, with the port
+// that starts it; anything else is refused, as is a value that is not the one the node knows.
+func TestStartOnConnect(t *testing.T) {
+	onConnect := func() Manifest {
+		m := good()
+		m.Network = NetworkHost
+		m.Containers = append(m.Containers, Container{Name: "matter", Image: digestB, Start: StartOnConnect, Port: 5580,
+			Command: []string{"--listen-address", OnConnectSocket}})
+		return m
+	}
+	m := onConnect()
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Validate refused a container started on connect: %v", err)
+	}
+	if !m.Containers[1].OnConnect() || m.Containers[0].OnConnect() {
+		t.Fatal("OnConnect does not read Start")
+	}
+	for name, spoil := range map[string]func(*Manifest){
+		"a private pod":    func(m *Manifest) { m.Network = "" },
+		"the primary":      func(m *Manifest) { m.Containers[0].Start = StartOnConnect },
+		"no port":          func(m *Manifest) { m.Containers[1].Port = 0 },
+		"a port too large": func(m *Manifest) { m.Containers[1].Port = 70000 },
+		"another value":    func(m *Manifest) { m.Containers[1].Start = "on-demand" },
+	} {
+		m := onConnect()
+		spoil(&m)
+		if err := m.Validate(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: Validate = %v, want ErrInvalid", name, err)
+		}
+	}
+}

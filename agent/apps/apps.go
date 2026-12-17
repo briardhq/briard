@@ -154,10 +154,12 @@ type entry struct {
 	// user is who the primary container runs as (User), and capabilities what it gets beyond
 	// podman's default set (Capabilities).
 	user, capabilities string
-	// engine is the container that runs a container engine of its own (Engine), and stopSeconds
-	// how long it is given to stop (StopTimeout).
+	// engine is the container that runs a container engine of its own (Engine); stopSeconds how
+	// long a container is given to stop, by its name (StopTimeout); ownUser the container that runs
+	// as its image's own user rather than root (OwnUser).
 	engine      string
-	stopSeconds int
+	stopSeconds map[string]int
+	ownUser     string
 	// How the reverse proxy signs the user in. gate is the file of the secret it signs with
 	// (Gate), gateHeader the header an app takes the secret itself in (GateHeader),
 	// gateByAddress an app that checks no secret but the sender's address (GateByAddress); open
@@ -207,6 +209,8 @@ var known = map[string]entry{
 		appDir:         true,
 		inbound:        true,
 		capabilities:   "NET_RAW NET_ADMIN",
+		stopSeconds:    map[string]int{hass.MatterContainer: hass.MatterStopSeconds},
+		ownUser:        hass.MatterContainer,
 		quiesce:        hassQuiesce,
 		health:         hassHealth,
 		restoreMarkers: hassRestoreMarkers,
@@ -268,7 +272,7 @@ var known = map[string]entry{
 		// No quiesce: the engine cannot hold still, and its record is already in the data, kept
 		// current by the engine's follower (agent/docker).
 		engine:      docker.EngineContainer,
-		stopSeconds: docker.StopSeconds,
+		stopSeconds: map[string]int{docker.EngineContainer: docker.StopSeconds},
 		health:      dockerHealth,
 		// What its containers serve or read, the household puts in /files.
 		householdWrites: []string{docker.Files},
@@ -939,8 +943,14 @@ func Command(m manifest.Manifest, c manifest.Container) []string {
 // StopTimeout is how many seconds podman gives a container to stop before it kills it, 0 for
 // podman's own 10. An engine's stop is its containers' stops too, each with a timeout of its own.
 func StopTimeout(m manifest.Manifest, c manifest.Container) int {
-	if Engine(m, c) {
-		return known[m.Name].stopSeconds
-	}
-	return 0
+	return known[m.Name].stopSeconds[c.Name]
+}
+
+// OwnUser reports whether a container runs as its image's own user rather than root. Its binds
+// are chowned to that user at each start (agent/quadlet): every directory the node makes is
+// root's, and containers here run without a user namespace, so the image's user could write none
+// of them.
+func OwnUser(m manifest.Manifest, c manifest.Container) bool {
+	e := known[m.Name]
+	return e.ownUser != "" && c.Name == e.ownUser
 }

@@ -178,7 +178,8 @@ let
     k:
     commandJSON (k.command or [ ])
     + lib.optionalString (k ? mounts) '',"mounts":${builtins.toJSON k.mounts}''
-    + envJSON (k.env or { });
+    + envJSON (k.env or { })
+    + lib.optionalString (k ? start) '',"start":"${k.start}","port":${toString k.port}'';
   # The podman store, prebuilt: every archive is `podman load`ed once, here, and the store ships
   # as a read-only disk the node mounts as an additional image store. Loading on every node at
   # every boot costs, for the 2.4 GB HA archive, ~8 GB of host disk writes and ~100 s per node,
