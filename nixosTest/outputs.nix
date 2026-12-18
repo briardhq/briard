@@ -461,6 +461,7 @@ in
     # minority-refuses-to-promote) with the other promoter and storage mechanisms on lib.nix nodes.
     drbd = {
       guest-drbd9 = import ./guest-drbd9.nix { inherit pkgs guestModule; };
+      guest-router-advert = import ./guest-router-advert.nix { inherit pkgs guestModule; }; # the service NIC takes a border router's route, the DRBD NIC no advertisement
       drbd-replicate = import ./drbd-replicate.nix { inherit pkgs guestModule; };
       drbd-promote = import ./drbd-promote.nix { inherit pkgs fixture guestModule; };
       drbd-failover = import ./drbd-failover.nix { inherit pkgs fixture guestModule; };

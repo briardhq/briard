@@ -471,6 +471,17 @@ in
       "net.ipv4.conf.default.arp_ignore" = 1;
       "net.ipv4.conf.all.arp_announce" = 2;
       "net.ipv4.conf.default.arp_announce" = 2;
+      # The service NIC takes a router advertisement's route options up to a /64: a Thread
+      # border router announces the route to its mesh that way, and the kernel's default (0)
+      # drops the option. With a leased address dhcpcd reads the advertisement and installs the
+      # route itself; with a fixed one the kernel reads it, and without the route the mesh's
+      # prefix leaves by the default route, eth0's, where nothing answers.
+      "net.ipv6.conf.eth2.accept_ra_rt_info_max_plen" = 64;
+      # The DRBD NIC takes nothing from a router, for the reason it is denied a DHCP lease above.
+      # Where it shares the household's LAN (macvtap), an advertisement gives it addresses of the
+      # LAN's prefix and an on-link route that outranks the service NIC's, so the guest's own
+      # traffic to its LAN leaves by the replication link, from an address nobody knows.
+      "net.ipv6.conf.eth1.accept_ra" = 0;
       # Swap here is zram (below), where bringing a page back is a decompression, not a disk read:
       # 100 tells reclaim that parking an anonymous page costs the same as dropping a cache page,
       # instead of the disk-swap default of 60 that protects anonymous memory at the cache's expense.
