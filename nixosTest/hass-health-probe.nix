@@ -77,7 +77,9 @@ pkgs.testers.runNixOSTest {
     # The known-good copy, taken with Home Assistant stopped so every fault starts from the same
     # flushed state. Stopping the container releases the subvolume's bind; the pod stays up.
     units = fixture_units(node1)
-    node1.succeed(f"systemctl stop {units[-1]}")
+    # Home Assistant's own container, wherever the entry lists the units of its others.
+    app_unit = "briard-${fixture.appName}-${fixture.container}.service"
+    node1.succeed(f"systemctl stop {app_unit}")
     node1.succeed(f"btrfs subvolume snapshot {dataroot} /var/lib/briard/.probe-pristine")
 
     out = node1.succeed("python3 ${driver} 2>/tmp/health-probe.log", timeout=5400)

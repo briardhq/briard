@@ -60,6 +60,24 @@ let
 
   # The Repairs probe: Briard's issues and the issue strings HA loaded for the domain, as one JSON
   # object. Repairs has no REST listing, so this speaks HA's websocket, on HA's own aiohttp.
+  # Connects to the Matter Server as Home Assistant's integration does and prints the greeting
+  # the server sends first.
+  matterProbe = pkgs.writeText "matter-probe.py" ''
+    """Connect to ws://127.0.0.1:$PORT/ws and print the server's first message."""
+    import asyncio
+    import json
+    import os
+
+    import aiohttp
+
+
+    async def main():
+        async with aiohttp.ClientSession() as s:
+            async with s.ws_connect(f"ws://127.0.0.1:{os.environ['PORT']}/ws") as ws:
+                print(json.dumps(await ws.receive_json(timeout=120)))
+
+    asyncio.run(main())
+  '';
   repairsProbe = pkgs.writeText "repairs-probe.py" ''
     import asyncio
     import json
@@ -132,6 +150,15 @@ pkgs.testers.runNixOSTest {
       # 4096 would follow); at 2048 it is 2143 MB resident and the same 129s.
       virtualisation.memorySize = 2048;
       virtualisation.diskSize = 10240;
+      # The guest's service NIC, as a node's guest has it: the Matter Server is told to use it,
+      # and exits at its start on a machine where it is missing or holds no address. Naming an
+      # interface drops the default vlan, so eth1 is stated too; eth2 is on a vlan of its own,
+      # whose address is the framework's.
+      virtualisation.vlans = [ 1 ];
+      virtualisation.interfaces.eth2 = {
+        vlan = 2;
+        assignIP = true;
+      };
     };
 
   # HA boot is slow and the promoter selects the primary dynamically.
@@ -186,6 +213,25 @@ pkgs.testers.runNixOSTest {
     # The unit that runs HA came from the renderer, not from this file.
     for unit in fixture_units(node1):
         node1.succeed(f"systemctl is-active {unit}")
+
+    # The Matter Server, where the entry runs one: nothing runs it until a client connects to its
+    # port, and the first connection is answered by the server as the entry starts it. Fails if
+    # an upstream release renames an argument, stops listening where the entry says, or the
+    # entry starts it with Home Assistant.
+    import json as _mj
+    for k in _mj.loads(node1.succeed(f"cat {fixture_dir()}/manifest.json"))["containers"]:
+        if k["name"] != "matter":
+            continue
+        unit = f"briard-home-assistant-{k['name']}.service"
+        state = node1.execute(f"systemctl is-active {unit}")[1].strip()
+        assert state == "inactive", f"{unit} is {state} before anything connected"
+        greeting = node1.succeed(
+            f"podman exec -i -e PORT={k['port']} briard-home-assistant-app python3 - < ${matterProbe}"
+        )
+        info = _mj.loads(greeting.strip().splitlines()[-1])
+        assert info.get("fabric_id") == 2 and info.get("sdk_version", "").startswith("matter-server/"), info
+        node1.succeed(f"systemctl is-active {unit}")
+        print(f"the Matter Server: started by the first connection, which it answered: {info}")
 
     # The claim: the HA state (recorder SQLite and the `.storage` config) landed on the DRBD
     # subvolume, so they replicate + snapshot as one unit.

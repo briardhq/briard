@@ -18,7 +18,10 @@ ROOT = "/var/lib/briard/data/home-assistant"
 CONFIG = ROOT + "/app"
 PRISTINE = "/var/lib/briard/.probe-pristine"
 UNITS = open("/run/briard/fixture/units").read().split()
-APP = UNITS[-1]
+# Home Assistant's own container, wherever the entry lists the units of its others.
+APP = "briard-home-assistant-%s.service" % next(
+    c["name"] for c in json.load(open("/run/briard/fixture/manifest.json"))["containers"] if c.get("primary")
+)
 WINDOW, EVERY = 180, 5
 
 

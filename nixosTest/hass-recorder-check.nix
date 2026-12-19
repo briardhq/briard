@@ -84,6 +84,8 @@ pkgs.testers.runNixOSTest {
     dataroot = install_fixture(node1)
     assert dataroot == "${root}", f"the renderer chose {dataroot}"
     units = fixture_units(node1)
+    # Home Assistant's own container, wherever the entry lists the units of its others.
+    app_unit = "briard-${fixture.appName}-${fixture.container}.service"
 
     def healthy():
         node1.wait_until_succeeds("curl -fsS -o /dev/null ${ha}${fixture.healthPath}", timeout=360)
@@ -92,7 +94,7 @@ pkgs.testers.runNixOSTest {
 
     def restart():
         # The way converge bounces an app: stop the container, start the units in order.
-        node1.succeed(f"systemctl stop {units[-1]}")
+        node1.succeed(f"systemctl stop {app_unit}")
         for u in units:
             node1.succeed(f"systemctl start {u}")
 
@@ -164,7 +166,7 @@ pkgs.testers.runNixOSTest {
     node1.succeed("printf 'b31_script:\n  sequence: []\n' >> ${live}/scripts.yaml")
 
     # ---- 3. Latent damage: one leaf page of `states`, with Home Assistant stopped ----
-    node1.succeed(f"systemctl stop {units[-1]}")
+    node1.succeed(f"systemctl stop {app_unit}")
     node1.succeed("test ! -s ${db}-wal")  # a clean stop checkpoints: the main file is the database
     page, size = node1.succeed(f"{helper} leaf ${db}").split()
     node1.succeed(f"dd if=/dev/urandom of=${db} bs={size} seek={int(page) - 1} count=1 conv=notrunc")
@@ -228,7 +230,7 @@ pkgs.testers.runNixOSTest {
     assert row("${db}", 0, "sensor.b31_named", "before-damage") == named, "the history did not survive the full read"
 
     # ---- 8. The same read on the unchecked damaged copy: Home Assistant resets it ----
-    node1.succeed(f"systemctl stop {units[-1]}")
+    node1.succeed(f"systemctl stop {app_unit}")
     node1.succeed(f"cp {undodb} ${db} && rm -f ${db}-wal ${db}-shm")
     for u in units:
         node1.succeed(f"systemctl start {u}")

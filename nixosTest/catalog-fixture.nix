@@ -6,8 +6,8 @@
 # The edge (`edge = true`): the fixture is the app's published version (the one named by
 # catalog/latest.json, the catalog's copy of the list nodes are served), with the listed one as
 # its variant `next`, so a test can install one and upgrade to the other (app-edge.nix). The two
-# files may differ only where an upstream release moves them (version, image, size,
-# installedSize); anything else is a change somebody made, and evaluation refuses it.
+# files may differ only where an upstream release moves them (version, a container's version and
+# image, size, installedSize); anything else is a change somebody made, and evaluation refuses it.
 #
 # The image is pulled by the entry's own digest. The catalog pins the multi-arch index; pullImage
 # copies with `--override-arch`, so the amd64 image under it is resolved, never stored. The hash
@@ -34,7 +34,10 @@ let
   line = lib.findFirst (a: a.name == app && a.available or false)
     (throw "catalog-fixture: the catalog lists no installable version of ${app}")
     (lib.importJSON "${catalog}/catalog/main.json").apps;
-  entry = v: lib.importJSON "${catalog}/catalog/${app}/${v}.json";
+  # A file as the list names it: its version is that name, which a file naming its containers'
+  # versions does not carry (`2026.12.1.017e12b`, the first container's and its hash's), and
+  # which the test's own list serves it under.
+  entry = v: lib.importJSON "${catalog}/catalog/${app}/${v}.json" // { version = v; };
   current = entry line.version;
   # The published version: what a household upgrading to the listed version runs now. Not the
   # next lower version file: an app whose listed version waits to be published has two lines of
@@ -57,11 +60,17 @@ let
   hashes = lib.importJSON "${catalog}/catalog-images.json";
   repoOfC = k: lib.head (lib.splitString "@" k.image);
   repoOf = e: repoOfC (primaryOf e);
-  # A version names one part per container, in their order, joined by `-`: `2.0.2-4.25.1` is
-  # Files 2.0.2 with Samba 4.25.1. Each image is tagged with its own part and not the whole
-  # version: the archive's hash covers the tag, and an image two versions share (the other part
-  # moved) must keep the one hash its ref is recorded under.
-  partsOf = e: lib.splitString "-" e.version;
+  # Each container's version, in their order: its own, or in a file that names none, one part of
+  # the version per container, joined by `-` (`2.0.2-4.25.1` is Files 2.0.2 with Samba 4.25.1).
+  # Each image is tagged with its own part and not the whole version: the archive's hash covers
+  # the tag, and an image two versions share (the other part moved) must keep the one hash its
+  # ref is recorded under.
+  partsOf =
+    e:
+    if (lib.head e.containers) ? version then
+      map (k: k.version) e.containers
+    else
+      lib.splitString "-" e.version;
   # A part's release, its first three numbers, is the tag: a fourth is a change made by hand under
   # the same upstreams (a rebuild, or how the entry runs), and where it shares the image it must
   # keep that image's one hash.
@@ -101,14 +110,14 @@ let
   onePartEach = e: lib.length (partsOf e) == lib.length e.containers;
   # What an upstream release may move; the rest of the two files must be equal.
   upstreamless = e: removeAttrs e [ "version" "size" "installedSize" ] // {
-    containers = map (k: removeAttrs k [ "image" ]) e.containers;
+    containers = map (k: removeAttrs k [ "image" "version" ]) e.containers;
   };
 in
 assert lib.assertMsg (primaryAt m != null) "catalog-fixture: ${m.name} has no primary container";
 assert lib.assertMsg (lib.all (k: lib.length (lib.splitString "@" k.image) == 2) m.containers)
   "catalog-fixture: ${m.name} has a container not pinned by digest";
 assert lib.assertMsg (onePartEach m && (!edge || onePartEach current))
-  "catalog-fixture: ${app}'s version must name one part per container, joined by -";
+  "catalog-fixture: ${app}'s containers must each name a version, or its version one part per container, joined by -";
 assert lib.assertMsg (!edge || upstreamless previous == upstreamless current)
   "catalog-fixture: ${app} ${previous.version} -> ${current.version} differs in more than version, image, size and installedSize";
 assert lib.assertMsg (!edge || map repoOfC previous.containers == map repoOfC current.containers)
