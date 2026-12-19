@@ -14,6 +14,7 @@
 package catalog
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -54,6 +55,26 @@ func versionFiles(t *testing.T) []string {
 	return out
 }
 
+// strict decodes refusing fields Briard does not know, which a node ignores.
+func strict(t *testing.T, raw []byte, v any) {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		t.Errorf("a field Briard does not know, which a node would ignore: %v", err)
+	}
+}
+
+// fileVersion is the name a version file is served at: its own version, for a file written
+// before its containers carried theirs; else the version it shows and its identity's first seven
+// hex digits, `2026.12.1.3f9a2c1`.
+func fileVersion(m manifest.Manifest, id manifest.Identity) string {
+	if m.Version != "" {
+		return m.Version
+	}
+	return m.Shown() + "." + strings.TrimPrefix(string(id), "sha256:")[:7]
+}
+
 func TestEveryVersionFileParses(t *testing.T) {
 	for _, path := range versionFiles(t) {
 		t.Run(path, func(t *testing.T) {
@@ -62,14 +83,15 @@ func TestEveryVersionFileParses(t *testing.T) {
 			if err != nil {
 				t.Fatalf("a node would refuse this entry: %v", err)
 			}
+			strict(t, raw, &manifest.Manifest{})
 			// The path is what a list line names (`<name>/<version>.json`), so a file whose
 			// name or version differs is one no line can reach, or reaches as another app.
-			if dir, ver := filepath.Dir(path), strings.TrimSuffix(filepath.Base(path), ".json"); m.Name != dir || m.Version != ver {
-				t.Errorf("served as %s %s but names itself %s %s", dir, ver, m.Name, m.Version)
+			if dir, ver := filepath.Dir(path), strings.TrimSuffix(filepath.Base(path), ".json"); m.Name != dir || fileVersion(m, id) != ver {
+				t.Errorf("served as %s %s but is %s %s", dir, ver, m.Name, fileVersion(m, id))
 			}
 			// The identity is the hash of the bytes as published. Recording it in the log is how
 			// a reviewer sees that an edit here is a new app version, not a cosmetic change.
-			t.Logf("%s %s -> %s", m.Name, m.Version, id)
+			t.Logf("%s %s -> %s", m.Name, fileVersion(m, id), id)
 			// A trailing newline is a different identity for the same app (see the README).
 			if strings.HasSuffix(string(raw), "\n") {
 				t.Error("entry ends in a newline; the published bytes do not, and the bytes are the identity")
@@ -90,6 +112,7 @@ func TestTheListNamesItsVersionFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a node would refuse the list: %v", err)
 	}
+	strict(t, read(t, list), &manifest.Index{})
 	published := make(map[string]bool)
 	for _, path := range versionFiles(t) {
 		published[filepath.Dir(path)] = true
@@ -110,8 +133,8 @@ func TestTheListNamesItsVersionFiles(t *testing.T) {
 			switch {
 			case err != nil:
 				t.Errorf("%s %s: %v", a.Name, a.Version, err)
-			case a.Identity != id || a.Version != m.Version:
-				t.Errorf("%s: the list names %q %s, the file is %q %s", a.Name, a.Version, a.Identity, m.Version, id)
+			case a.Identity != id || a.Version != fileVersion(m, id):
+				t.Errorf("%s: the list names %q %s, the file is %q %s", a.Name, a.Version, a.Identity, fileVersion(m, id), id)
 			}
 		}
 	}
@@ -524,8 +547,8 @@ func TestESPHomeEntryMatchesWhatTheProductAssumes(t *testing.T) {
 			t.Errorf("ESPHome does not mount %v: %v", mt, p.Mounts)
 		}
 	}
-	if got := apps.CacheRelease(m); got == "" || !strings.HasPrefix(m.Version, got+".") {
-		t.Errorf("ESPHome's cache is kept for release %q of version %s", got, m.Version)
+	if got := apps.CacheRelease(m); got == "" || !strings.HasPrefix(m.Shown(), got+".") {
+		t.Errorf("ESPHome's cache is kept for release %q of version %s", got, m.Shown())
 	}
 }
 

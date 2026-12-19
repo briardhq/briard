@@ -193,3 +193,24 @@ func TestFetchRejectsUnsafeName(t *testing.T) {
 		}
 	}
 }
+
+// TestFetchAFileThatNamesNoVersion: a file whose containers carry their versions names none of
+// its own, and is named by its list line alone; the line's identity binds it.
+func TestFetchAFileThatNamesNoVersion(t *testing.T) {
+	m := good()
+	m.Version, m.Containers[0].Version = "", "2026.12.1"
+	body := raw(t, m)
+	line := listing(t, body)
+	line.Version = "2026.12.1." + string(line.Identity)[len("sha256:"):][:7]
+	c, asked := catalogServer(t, served{line: line, file: body, sign: true})
+	got, _, _, err := c.Fetch(context.Background(), "home-assistant")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if got.Shown() != "2026.12.1" {
+		t.Fatalf("shows %q, want 2026.12.1", got.Shown())
+	}
+	if w := "/catalog/home-assistant/" + line.Version + ".json"; !slices.Contains(*asked, w) {
+		t.Fatalf("asked %v; want %s", *asked, w)
+	}
+}

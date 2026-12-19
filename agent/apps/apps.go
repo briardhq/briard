@@ -755,7 +755,7 @@ func HouseholdWrites(m manifest.Manifest, dir string) bool {
 // month: its toolchains move only at a monthly release, and it never removes one.
 func CacheRelease(m manifest.Manifest) string {
 	if f := known[m.Name].cacheRelease; f != nil {
-		return f(m.Version)
+		return f(m.Shown())
 	}
 	return ""
 }

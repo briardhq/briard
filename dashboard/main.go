@@ -25,6 +25,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -57,6 +58,7 @@ import (
 	"briard.io/shared/atomicfile"
 	"briard.io/shared/casa"
 	"briard.io/shared/dashboard"
+	"briard.io/shared/manifest"
 	"briard.io/shared/routes"
 	"briard.io/shared/sdnotify"
 )
@@ -1214,7 +1216,7 @@ func (a *app) view(ctx context.Context, r *http.Request, self device) view {
 				Homepage: ca.Homepage, Icon: icon(ca.Icon), Available: ca.Available, Wished: ca.Wished, Installed: routed[ca.Name],
 				Running: ca.Running}
 			if ca.Update && av.Installed {
-				av.Offer = ca.Version
+				av.Offer = cmp.Or(ca.Offer, ca.Version)
 			}
 			cards = append(cards, av)
 		}
@@ -1433,4 +1435,11 @@ func (fileExec) ListDir(string) ([]string, error) {
 // Offering says the card offers the update: there is one, and it is not already under way.
 func (av *appView) Offering() bool {
 	return av.Offer != "" && (av.Install == nil || !av.Install.Running)
+}
+
+// OfferKeepsVersion says the offer keeps the version the app runs, and moves something under it
+// (`2026.12.1 · Matter update`), which the offer already names: the card need not say the version
+// twice.
+func (av *appView) OfferKeepsVersion() bool {
+	return av.Running != "" && strings.HasPrefix(av.Offer, av.Running+manifest.NoteSep)
 }

@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,12 +35,17 @@ func (r indexRing) Verify(artifact, sig []byte) error {
 
 // fakeCatalog is a published catalog: a signed index of two apps -- Home Assistant installable
 // from the start, Paperless-ngx when a test publishes it, which re-signs the index with the
-// mark. Nothing but the index is served: a refresh that asks for anything else fails the test.
+// mark. Beside the index it serves the version files a test puts in files, by path; a line's
+// file it does not hold is not found. A refresh that asks for anything the list does not name
+// fails the test: what a node reads never depends on what it runs.
 type fakeCatalog struct {
-	srv  *httptest.Server
-	priv ed25519.PrivateKey
-	mu   sync.Mutex
-	idx  string
+	srv   *httptest.Server
+	priv  ed25519.PrivateKey
+	mu    sync.Mutex
+	idx   string
+	files map[string][]byte
+	// asked is every version file asked for, by path.
+	asked []string
 	// fail is how many reads of the list are answered 503 before it is served; reads counts them all.
 	fail, reads int
 }
@@ -75,7 +82,21 @@ func newFakeCatalog(t *testing.T) (*fakeCatalog, *manifest.Catalog) {
 		w.Write(ed25519.Sign(f.priv, []byte(f.idx)))
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("the node asked the catalog for %s; the list is the whole read", r.URL.Path)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		idx, err := manifest.ParseIndex([]byte(f.idx))
+		named := false
+		for _, a := range idx.Apps {
+			named = named || err == nil && a.Available && r.URL.Path == "/catalog/"+a.Name+"/"+a.Version+".json"
+		}
+		if !named {
+			t.Errorf("the node asked the catalog for %s, which the list does not name", r.URL.Path)
+		}
+		f.asked = append(f.asked, r.URL.Path)
+		if b, ok := f.files[r.URL.Path]; ok && named {
+			w.Write(b)
+			return
+		}
 		http.NotFound(w, r)
 	})
 	f.srv = httptest.NewServer(mux)
@@ -567,4 +588,89 @@ func (f *fakeCatalog) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.reads
+}
+
+// TestCatalogViewSaysWhatAnUpdateMoved: the offer is said from the offered version file, read
+// with the list: a version that stays, with only the Matter Server under it moved, is
+// `2026.12.1 · Matter update` on every surface the view feeds. The file is kept by identity, so a
+// state over the same directory says the same with no network, and a later read of an unchanged
+// list does not read it again.
+func TestCatalogViewSaysWhatAnUpdateMoved(t *testing.T) {
+	ha := func(matter, image string) manifest.Manifest {
+		return manifest.Manifest{Name: "home-assistant", Network: manifest.NetworkHost, Containers: []manifest.Container{
+			{Name: "app", Version: "2026.12.1", Image: "ghcr.io/home-assistant/home-assistant@sha256:" + strings.Repeat("a", 64),
+				Primary: true, Port: 8123, HealthPath: "/manifest.json"},
+			{Name: "matter", Version: matter, Image: "ghcr.io/matter-js/matterjs-server@sha256:" + strings.Repeat(image, 64)},
+		}}
+	}
+	encode := func(m manifest.Manifest) ([]byte, manifest.Identity) {
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, id, err := manifest.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw, id
+	}
+	_, runningID := encode(ha("1.5.5", "b"))
+	offeredRaw, offeredID := encode(ha("1.5.6", "c"))
+	name := "2026.12.1." + string(offeredID)[len("sha256:"):][:7]
+	path := "/catalog/home-assistant/" + name + ".json"
+
+	f, cat := newFakeCatalog(t)
+	f.mu.Lock()
+	f.idx = strings.Replace(f.idx, `"version":"2026.9.4","identity":"`+listedID+`",`, `"version":"`+name+`","identity":"`+string(offeredID)+`",`, 1)
+	f.files = map[string][]byte{path: offeredRaw}
+	f.mu.Unlock()
+	s, now := newTestCatalog(t, cat)
+	ctx := context.Background()
+	s.refresh(ctx)
+
+	running := ha("1.5.5", "b")
+	installed := map[string]model.AppSpec{"home-assistant": {Name: "home-assistant", Manifest: string(runningID),
+		Version: running.Shown(), Parts: running.Release().Parts}}
+	const want = "2026.12.1 · Matter update"
+	a := appOf(t, s.view(installed), "home-assistant")
+	if !a.Update || a.Running != "2026.12.1" || a.Offer != want {
+		t.Fatalf("running %q, offered %q (update %v); want 2026.12.1 and %q", a.Running, a.Offer, a.Update, want)
+	}
+	if rel := s.view(installed).Releases(); len(rel) != 1 || rel[0].Running != "2026.12.1" || rel[0].Latest != want {
+		t.Fatalf("releases %+v; want Home Assistant 2026.12.1 -> %q", rel, want)
+	}
+
+	// The same directory, with no network: the kept file says the same.
+	again := newCatalogState(s.dir, &manifest.Catalog{URL: cat.URL, Verifier: cat.Verifier, Client: &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("unreachable") })}}, s.logf)
+	again.now = s.now
+	again.refresh(ctx)
+	if a := appOf(t, again.view(installed), "home-assistant"); a.Offer != want {
+		t.Fatalf("from the kept file, offered %q; want %q", a.Offer, want)
+	}
+
+	// A day later the list is read again, unchanged: its file is not.
+	*now = now.Add(catalogRefreshEvery)
+	s.refresh(ctx)
+	f.mu.Lock()
+	asked := slices.Clone(f.asked)
+	f.mu.Unlock()
+	if n := len(slices.DeleteFunc(asked, func(p string) bool { return p != path })); n != 1 {
+		t.Fatalf("the offered file was read %d times; want once, then kept", n)
+	}
+}
+
+// TestCatalogViewOffersTheListsVersionWithoutItsFile: an offered file this node could not read
+// leaves the offer standing, under the version the list names.
+func TestCatalogViewOffersTheListsVersionWithoutItsFile(t *testing.T) {
+	f, cat := newFakeCatalog(t)
+	f.mu.Lock()
+	f.idx = strings.Replace(f.idx, `"version":"2026.9.4"`, `"version":"2026.10.1"`, 1)
+	f.mu.Unlock()
+	s, _ := newTestCatalog(t, cat)
+	s.refresh(context.Background())
+	a := appOf(t, s.view(map[string]model.AppSpec{"home-assistant": {Name: "home-assistant", Manifest: "sha256:old", Version: "2026.9.4"}}), "home-assistant")
+	if !a.Update || a.Offer != "2026.10.1" {
+		t.Fatalf("offered %q (update %v); want the list's 2026.10.1", a.Offer, a.Update)
+	}
 }

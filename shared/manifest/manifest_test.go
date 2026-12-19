@@ -74,11 +74,85 @@ func TestIdentityIsTheBytes(t *testing.T) {
 	}
 }
 
-// TestParseRejectsUnknownFields: a field this build does not understand may be one that grants a
-// capability. Silently ignoring it lets a newer catalog widen what an older node runs, invisibly.
-func TestParseRejectsUnknownFields(t *testing.T) {
-	if _, _, err := Parse([]byte(`{"name":"x","version":"1","privileged":true,"containers":[]}`)); err == nil {
-		t.Fatal("Parse accepted an unknown field")
+// TestParseIgnoresUnknownFields: a field this build does not know is ignored, and grants
+// nothing: the app parses as the same app without it. What an older node must not run without
+// is held back by minBriard; the catalog's own check refuses unknown fields.
+func TestParseIgnoresUnknownFields(t *testing.T) {
+	plain := raw(t, good())
+	with := append(append([]byte{}, plain[:len(plain)-1]...), []byte(`,"privileged":true}`)...)
+	a, _, err := Parse(plain)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	b, _, err := Parse(with)
+	if err != nil {
+		t.Fatalf("an unknown field was refused: %v", err)
+	}
+	if ja, jb := raw(t, a), raw(t, b); string(ja) != string(jb) {
+		t.Fatalf("an unknown field changed the app:\n%s\n%s", ja, jb)
+	}
+}
+
+// TestShownIsTheFirstContainersVersion: an entry whose containers carry their versions shows
+// the first's; one written before shows its own.
+func TestShownIsTheFirstContainersVersion(t *testing.T) {
+	m := good()
+	if got := m.Shown(); got != "2026.7.1" {
+		t.Fatalf("an entry without container versions shows %q, want its own", got)
+	}
+	m.Version = ""
+	m.Containers[0].Version = "2026.12.1"
+	m.Containers = append(m.Containers, Container{Name: "matter", Version: "1.5.5", Image: digestB})
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if got := m.Shown(); got != "2026.12.1" {
+		t.Fatalf("shows %q, want the first container's 2026.12.1", got)
+	}
+}
+
+func TestValidateContainerVersionsAllOrNone(t *testing.T) {
+	m := good()
+	m.Version = ""
+	if err := m.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("an entry naming no version validated: %v", err)
+	}
+	m.Containers[0].Version = "2026.12.1"
+	m.Containers = append(m.Containers, Container{Name: "matter", Image: digestB})
+	if err := m.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a second container without a version validated: %v", err)
+	}
+	m.Containers[1].Version = "1.5.5\nPodmanArgs=--privileged"
+	if err := m.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a container version with a line break validated: %v", err)
+	}
+}
+
+// TestReleaseSince is the one wording: the new version when it moved and nothing of the rest;
+// when it did not, the version and a word for what did.
+func TestReleaseSince(t *testing.T) {
+	part := func(name, version, image string) Part { return Part{Name: name, Version: version, Image: image} }
+	ha := func(v, mv, img string) Release {
+		return Release{Version: v, Parts: []Part{part("app", v, digestA), part("matter", mv, img)}}
+	}
+	for _, tc := range []struct {
+		name     string
+		from, to Release
+		want     string
+	}{
+		{"the version moved, Matter too", ha("2026.12.1", "1.5.5", digestA), ha("2026.12.2", "1.5.6", digestB), "2026.12.2"},
+		{"the version moved alone", ha("2026.12.1", "1.5.5", digestA), ha("2026.12.2", "1.5.5", digestA), "2026.12.2"},
+		{"Matter moved alone", ha("2026.12.1", "1.5.5", digestA), ha("2026.12.1", "1.5.6", digestB), "2026.12.1 · Matter update"},
+		{"Matter rebuilt under its version", ha("2026.12.1", "1.5.5", digestA), ha("2026.12.1", "1.5.5", digestB), "2026.12.1 · Matter update"},
+		{"nothing moved", ha("2026.12.1", "1.5.5", digestA), ha("2026.12.1", "1.5.5", digestA), "2026.12.1 · settings update"},
+		{"Matter added", Release{Version: "2026.12.1", Parts: []Part{part("app", "", digestA)}}, ha("2026.12.1", "1.5.5", digestA), "2026.12.1 · Matter update"},
+		{"two moved", Release{Version: "2.1.0", Parts: []Part{part("app", "2.1.0", digestA), part("samba", "4.25.1", digestA), part("cache", "1", digestA)}},
+			Release{Version: "2.1.0", Parts: []Part{part("app", "2.1.0", digestA), part("samba", "4.25.2", digestB), part("cache", "2", digestB)}}, "2.1.0 · Samba and Cache update"},
+		{"entries written before", Release{Version: "2.1.0-4.25.1.1"}, Release{Version: "2.1.0-4.25.1.2"}, "2.1.0-4.25.1.2"},
+	} {
+		if got := tc.to.Since(tc.from); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

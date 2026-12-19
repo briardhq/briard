@@ -682,7 +682,21 @@ pkgs.testers.runNixOSTest {
         f"podman exec -i -e TOKEN={wired} briard-home-assistant-app python3 - < ${updatesProbe} | grep -q '\"state\": \"off\"'",
         timeout=120,
     )
-    print("the node's offered update became an update entity, and taking it turned the entity off")
+    # An update that keeps the version, with something under it moved, is an update too: the
+    # node's words differ from what runs, and the entity answers newer whenever Home Assistant asks.
+    push_apps([{"name": "home-assistant", "title": "Home Assistant", "running": "2026.10.1", "latest": "2026.10.1 · Matter update", "update": True}])
+    node1.wait_until_succeeds(
+        f"podman exec -i -e TOKEN={wired} briard-home-assistant-app python3 - < ${updatesProbe} | grep -q '\"state\": \"on\"'",
+        timeout=120,
+    )
+    attrs = updates()[0]["attributes"]
+    assert attrs["installed_version"] == "2026.10.1" and attrs["latest_version"] == "2026.10.1 · Matter update", attrs
+    push_apps([{"name": "home-assistant", "title": "Home Assistant", "running": "2026.10.1", "latest": "2026.10.1", "update": False}])
+    node1.wait_until_succeeds(
+        f"podman exec -i -e TOKEN={wired} briard-home-assistant-app python3 - < ${updatesProbe} | grep -q '\"state\": \"off\"'",
+        timeout=120,
+    )
+    print("the node's offered update became an update entity, one under the same version too, and taking it turned the entity off")
 
     # The external URL, from the file the guest agent writes for `dashboard.casa` (written by hand
     # here, the same way). An empty slot is filled live, with no restart. A set one is never

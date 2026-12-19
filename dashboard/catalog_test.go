@@ -340,3 +340,18 @@ func TestAWishOpensItsDialogInABrowser(t *testing.T) {
 		t.Errorf("the wish did not come back as the pressed button and an open dialog: %s", dom)
 	}
 }
+
+// An offer that keeps the version says what moves under it, once: the host's words
+// (manifest.Release.Since), with no second "you have" naming the same version.
+func TestAnOfferUnderTheSameVersionSaysWhatMoved(t *testing.T) {
+	r := newRig(t)
+	c := r.trust()
+	cat := offering(true)
+	cat.Apps[0].Running, cat.Apps[0].Version, cat.Apps[0].Offer = "2026.12.1", "2026.12.1.3f9a2c1", "2026.12.1 · Matter update"
+	r.hostLists(t, cat)
+	r.app.port = &fakePort{noPort: true}
+	body := r.page(c)
+	if !strings.Contains(body, "2026.12.1 · Matter update is available. You can undo") || strings.Contains(body, "you have") || strings.Contains(body, "3f9a2c1") {
+		t.Errorf("the card does not say the offer in the host's words, once: %s", body)
+	}
+}

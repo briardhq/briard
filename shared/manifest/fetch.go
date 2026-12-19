@@ -81,8 +81,18 @@ func (c *Catalog) Fetch(ctx context.Context, name string) (Manifest, Identity, [
 	if i < 0 || idx.Apps[i].Version == "" {
 		return Manifest{}, "", nil, fmt.Errorf("%w: the catalog lists no installable version of %q", ErrInvalid, name)
 	}
-	line := idx.Apps[i]
-	doc := name + "/" + line.Version + ".json" // the version is a path element: ParseIndex checked it
+	return c.FetchVersion(ctx, idx.Apps[i])
+}
+
+// FetchVersion downloads the version file a line of the signed list names, checked as Fetch
+// checks it: the line comes from a list whose signature was verified, so its identity binds
+// the bytes, which are hashed before they are parsed.
+func (c *Catalog) FetchVersion(ctx context.Context, line App) (Manifest, Identity, []byte, error) {
+	name := line.Name
+	if !slug.MatchString(name) || !versionRe.MatchString(line.Version) {
+		return Manifest{}, "", nil, fmt.Errorf("%w: catalog line %q %q cannot name a file", ErrInvalid, name, line.Version)
+	}
+	doc := name + "/" + line.Version + ".json" // both are path elements, checked above
 	u, err := besideList(c.URL, doc)
 	if err != nil {
 		return Manifest{}, "", nil, err
@@ -98,11 +108,12 @@ func (c *Catalog) Fetch(ctx context.Context, name string) (Manifest, Identity, [
 	if err != nil {
 		return Manifest{}, "", nil, err
 	}
-	if m.Name != name || m.Version != line.Version {
+	if m.Name != name || (m.Version != "" && m.Version != line.Version) {
 		// A manifest served at one name that calls itself another would install an app under
 		// a handle the operator never asked for — and, since the name is the subvolume, would
 		// point it at another app's data. The hash binds the bytes to the line; this binds the
-		// line to what the bytes say they are.
+		// line to what the bytes say they are. A file that names no version of its own is named
+		// by its line alone, which the hash already binds it to.
 		return Manifest{}, "", nil, fmt.Errorf("%w: manifest at %q declares name %q version %q", ErrInvalid, doc, m.Name, m.Version)
 	}
 	return m, id, raw, nil

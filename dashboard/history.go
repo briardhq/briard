@@ -138,7 +138,10 @@ type rowView struct {
 	Version string
 	// MovesCode says the point runs a different version of the app than the one running now,
 	// which is the difference between undoing an edit and the designed {code identity + data} rollback.
+	// Told by the manifests, never by the versions a person reads: the version may stay while what
+	// runs under it moves. Moved names what does when it stays (manifest.Release.Moved).
 	MovesCode bool
+	Moved     string
 	// Caption is the red-marked line under a row whose app did not start cleanly after it.
 	Caption string
 	// Offer says this row is the banner's undo (quadlet.Unhealthy).
@@ -159,7 +162,7 @@ type confirmView struct {
 	App, Title, Point, What, Back string
 	Note                          string
 	MovesCode                     bool
-	From, To                      string
+	From, To, Moved               string
 }
 
 // historyPage is the History page's view over the installed apps, in the order the Apps page
@@ -217,7 +220,7 @@ func (a *app) history(ctx context.Context, app string) historyView {
 	} else {
 		v.Rows, v.Timeline = rows, timeline(rows)
 		if running != nil {
-			v.Version = running.Version
+			v.Version = running.Shown()
 			if running.InstalledSize > 0 {
 				v.OnDisk = gb(running.InstalledSize)
 			}
@@ -257,16 +260,17 @@ func (a *app) rows(ctx context.Context, app string) ([]rowView, *manifest.Manife
 	if err := json.Unmarshal([]byte(o.Detail), &members); err != nil {
 		return nil, nil, fmt.Errorf("the machine's answer did not parse: %w", err)
 	}
-	newest := runningManifest(members)
+	newest, newestRaw := runningManifest(members)
 	var running string
 	if newest != nil {
-		running = newest.Version
+		running = newest.Shown()
 	}
 	offer, unhealthy := quadlet.Unhealthy(members)
 	var out []rowView
 	loc := zone()
 	for i, h := range quadlet.History(members, loc) {
-		v := versionOf(h.Point.Meta.Manifest)
+		pm, perr := manifestOf(h.Point.Meta.Manifest)
+		v := pm.Shown()
 		back, _ := quadlet.SnapshotMemberTime(h.Point.Member)
 		row := rowView{
 			Point:     h.Point.Member,
@@ -278,9 +282,12 @@ func (a *app) rows(ctx context.Context, app string) ([]rowView, *manifest.Manife
 			Note:      h.Point.Meta.Consistency.Note(),
 			Back:      back.In(loc).Format("Mon 2 Jan 2006, 15:04:05"),
 			Version:   v,
-			MovesCode: v != "" && running != "" && v != running,
+			MovesCode: perr == nil && newest != nil && h.Point.Meta.Manifest != newestRaw,
 			Caption:   h.Caption,
 			Offer:     unhealthy && h.Point.Member == offer.Member,
+		}
+		if row.MovesCode && v == running {
+			row.Moved = pm.Release().Moved(newest.Release())
 		}
 		if i == 0 && row.Kind == kindQuiet {
 			row.Kind = kindNow
@@ -373,7 +380,7 @@ func dayWords(at, now time.Time, loc *time.Location) string {
 // and an update always restarts the app — so the newest member is pinned to the identity running
 // now. An empty ring has no answer and marks nothing, the right failure: an unmarked row says
 // less, never something false.
-func runningManifest(members []quadlet.SnapshotEntry) *manifest.Manifest {
+func runningManifest(members []quadlet.SnapshotEntry) (*manifest.Manifest, string) {
 	var newest quadlet.SnapshotEntry
 	var at time.Time
 	for _, m := range members {
@@ -381,19 +388,18 @@ func runningManifest(members []quadlet.SnapshotEntry) *manifest.Manifest {
 			newest, at = m, t
 		}
 	}
-	m, _, err := manifest.Parse([]byte(newest.Meta.Manifest))
+	m, err := manifestOf(newest.Meta.Manifest)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
-	return &m
+	return &m, newest.Meta.Manifest
 }
 
-func versionOf(raw string) string {
+// manifestOf is a member's pinned manifest; the zero one, which shows no version, when it does
+// not parse.
+func manifestOf(raw string) (manifest.Manifest, error) {
 	m, _, err := manifest.Parse([]byte(raw))
-	if err != nil {
-		return ""
-	}
-	return m.Version
+	return m, err
 }
 
 // requestUndo is the button, and the page between it and the act -- always two steps: an undo
@@ -467,11 +473,11 @@ func (a *app) confirmUndo(w http.ResponseWriter, r *http.Request, app, point str
 		return
 	}
 	v := confirmView{App: app, Title: a.appTitle(app), Point: point, What: cmp.Or(chosen.What, chosen.Caption), Back: chosen.Back,
-		Note: chosen.Note, MovesCode: chosen.MovesCode, To: chosen.Version}
+		Note: chosen.Note, MovesCode: chosen.MovesCode, To: chosen.Version, Moved: chosen.Moved}
 	// The version is said whether or not it moves: what an undo does is the confirmation's to say,
 	// and the timeline names a version only where its event's title does.
 	if running != nil {
-		v.From = running.Version
+		v.From = running.Shown()
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := page.ExecuteTemplate(w, "confirm", v); err != nil {

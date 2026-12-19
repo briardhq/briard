@@ -1,5 +1,7 @@
 package model
 
+import "briard.io/shared/manifest"
+
 // Role is a node's declared flock function: anchor = diskful voter
 // that may host the workload; diskless = member with no storage peer (carries
 // the witness vote and/or radio duties). "" is reserved for plain machines,
@@ -126,9 +128,11 @@ type AppSpec struct {
 	// cache to recompute a value that cannot change without an install would be a file read per
 	// node per report cycle for nothing.
 	Manifest string
-	// Version is that manifest's upstream version, for people: what a page says the app runs
-	// and what an offered update moves it from.
+	// Version is that manifest's version as a person is told it (manifest.Manifest.Shown): what
+	// a page says the app runs. Parts are its containers, which with Version are what an offered
+	// update is said to move it from (manifest.Release.Since).
 	Version string
+	Parts   []manifest.Part
 	// MinMemoryMB is what the app typically holds (shared/manifest.Manifest.MinMemoryMB): what
 	// the guest is grown to hold for this app before it starts. PeakMemoryMB is its peak
 	// (Manifest.PeakMB), declared or derived: what the app is not expected to pass.

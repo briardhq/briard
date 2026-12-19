@@ -54,10 +54,13 @@ func TestParseIndexGood(t *testing.T) {
 	}
 }
 
-func TestParseIndexRejectsUnknownFields(t *testing.T) {
+// TestParseIndexIgnoresUnknownFields: one line with a newer field must not blank the whole list
+// on an older node.
+func TestParseIndexIgnoresUnknownFields(t *testing.T) {
 	raw := []byte(`{"apps":[{"name":"a","title":"A","functionality":"two words","description":"d","homepage":"https://a.example","status":"available"}]}`)
-	if _, err := ParseIndex(raw); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a status field parsed: %v; availability is a manifest beside the index, never a field", err)
+	idx, err := ParseIndex(raw)
+	if err != nil || len(idx.Apps) != 1 || idx.Apps[0].Available {
+		t.Fatalf("a list with an unknown field: %+v, %v", idx, err)
 	}
 }
 

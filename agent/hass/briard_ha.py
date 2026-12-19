@@ -417,8 +417,12 @@ async def _mirror_alerts(hass):
 # offer shows where Home Assistant shows every update, under Settings. Nothing here acts: the
 # entity cannot install (Home Assistant has no door to the node, and this adds none), and its
 # release link leads to the app's page on the Briard dashboard, the one place to take the update.
-# Skip is Home Assistant's own and stays on its side. Versions compare the Home Assistant way, so
-# a revision of how Briard runs the same version, which the page offers, is not one here.
+# Skip is Home Assistant's own and stays on its side. The latest version is the node's words for
+# the offer, the page's: `2026.12.2`, or `2026.12.1 · Matter update` when the version stays and
+# something under it moved. Home Assistant reads two equal strings as no update before it asks
+# which is newer, and anything the node offers is newer, so the entity answers yes whenever it is
+# asked. A household that skipped one Matter update is not told of a second here, whose words are
+# the same; the page still offers it.
 #
 # A copy that is absent or unreadable changes nothing, as with the alerts; an app the copy no
 # longer lists is unavailable rather than removed, since nothing here can tell why it went.
@@ -448,6 +452,11 @@ class AppUpdate(UpdateEntity):
         self._attr_unique_id = f"{DOMAIN}_{name}"
         self.entity_id = f"update.{DOMAIN}_{name.replace('-', '_')}"
         self._attr_release_url = DASHBOARD_URL + "apps/" + quote(name)
+
+    def version_is_newer(self, latest_version, installed_version):
+        """What the node offers is newer than what it runs: asked only when the two differ, and the
+        words for an update under the same version are no version to compare."""
+        return True
 
     def take(self, rec):
         """Take one record of the copy, or None when the copy no longer lists the app."""

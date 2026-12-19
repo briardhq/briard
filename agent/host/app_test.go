@@ -351,9 +351,14 @@ func catalogFor(t *testing.T, ms ...manifest.Manifest) Config {
 		if err != nil {
 			t.Fatal(err)
 		}
-		idx.Apps = append(idx.Apps, manifest.App{Name: m.Name, Available: true, Version: m.Version, Identity: id,
+		// A file naming no version of its own is named by its shown version and identity.
+		v := m.Version
+		if v == "" {
+			v = m.Shown() + "." + string(id)[len("sha256:"):][:7]
+		}
+		idx.Apps = append(idx.Apps, manifest.App{Name: m.Name, Available: true, Version: v, Identity: id,
 			Title: m.Name, Functionality: "an app under test", Description: "A test app.", Homepage: "https://example.org"})
-		mux.HandleFunc("/catalog/"+m.Name+"/"+m.Version+".json", func(w http.ResponseWriter, _ *http.Request) { w.Write(body) })
+		mux.HandleFunc("/catalog/"+m.Name+"/"+v+".json", func(w http.ResponseWriter, _ *http.Request) { w.Write(body) })
 	}
 	list, err := json.Marshal(idx)
 	if err != nil {
@@ -2536,3 +2541,46 @@ func (f *fakeInstaller) MemoryOnline(context.Context, bool) error          { ret
 func (f *fakeInstaller) SupportsMemoryOnline() bool                        { return !f.oldGuest }
 func (f *fakeInstaller) MemorySwap(context.Context, int, int, int64) error { return nil }
 func (f *fakeInstaller) SupportsMemorySwap() bool                          { return !f.oldGuest }
+
+// TestAnUpdateUnderTheSameVersionNamesWhatMoved: when the version a person is told stays, the
+// update's title, and its undo's, name what moved under it.
+func TestAnUpdateUnderTheSameVersionNamesWhatMoved(t *testing.T) {
+	withMatter := func(version, hex string) manifest.Manifest {
+		m := testManifest()
+		m.Version = ""
+		m.Containers[0].Version = "2026.12.1"
+		m.Containers = append(m.Containers, manifest.Container{Name: "matter", Version: version,
+			Image: "ghcr.io/x/matter@sha256:" + strings.Repeat(hex, 64)})
+		return m
+	}
+	prior, err := json.Marshal(withMatter("1.5.5", "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		readiness [][]hass.Entry
+		want      []string
+	}{
+		{"it takes", [][]hass.Entry{sample("loaded"), sample("loaded")}, []string{"Updated: 2026.12.1 · Matter update"}},
+		{"it is undone", [][]hass.Entry{sample("loaded", "loaded"), sample("setup_error", "setup_error")},
+			[]string{"Updated: 2026.12.1 · Matter update", "The update to 2026.12.1 · Matter update did not work and was undone"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := catalogFor(t, withMatter("1.5.6", "c"))
+			cfg.readinessSettle = time.Millisecond
+			f := &fakeInstaller{readiness: tc.readiness, prior: map[string]string{"home-assistant": string(prior)}}
+			f.primary, f.active, f.healthy = true, true, true
+			cfg.applyAppInstall(context.Background(), f, api.Directive{ID: "d1", Kind: api.DirectiveAppInstall, Payload: "home-assistant"}, nil, func(string, ...any) {})
+			var got []string
+			for _, ev := range sidecarEvents(t, f) {
+				if ev != nil && len(ev.Reasons) > 0 {
+					got = append(got, ev.Reasons[0].What)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("titles %q; want %q", got, tc.want)
+			}
+		})
+	}
+}

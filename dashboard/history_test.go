@@ -536,3 +536,38 @@ func TestHistoryPageSortsTheApps(t *testing.T) {
 		t.Errorf("a host that cannot be asked is said %d times, want once for the page:\n%s", n, body)
 	}
 }
+
+// An undo across an update that kept the version moves code all the same, and the confirmation
+// says what goes back under the version that stays: the manifests tell a move, never the
+// versions a person reads.
+func TestTheConfirmationSaysWhatGoesBackUnderTheSameVersion(t *testing.T) {
+	pinned := func(matter, hex string) string {
+		return `{"name":"home-assistant","network":"host","containers":[` +
+			`{"name":"app","version":"2026.12.1","image":"ghcr.io/x/ha@sha256:` + strings.Repeat("a", 64) + `",` +
+			`"mounts":[{"tier":"data","dir":"app","path":"/config"}],"primary":true,"port":8123,"healthPath":"/"},` +
+			`{"name":"matter","version":"` + matter + `","image":"ghcr.io/x/matter@sha256:` + strings.Repeat(hex, 64) + `"}]}`
+	}
+	update := time.Date(2026, 12, 21, 3, 0, 0, 0, time.Local)
+	raw, _ := json.Marshal([]quadlet.SnapshotEntry{
+		{
+			Member: quadlet.SnapshotMember("home-assistant", quadlet.TriggerAppUpdateBefore, update),
+			Meta: quadlet.SnapshotMeta{App: "home-assistant", Trigger: quadlet.TriggerAppUpdateBefore,
+				TakenAt: update, Consistency: quadlet.Quiesced, Manifest: pinned("1.5.5", "b"),
+				Event: &quadlet.Event{At: update, Reasons: []quadlet.Reason{{Kind: quadlet.ReasonAppUpdate, What: "Updated: 2026.12.1 · Matter update"}}}},
+		},
+		{
+			Member: quadlet.SnapshotMember("home-assistant", quadlet.TriggerStart, update.Add(5*time.Minute)),
+			Meta: quadlet.SnapshotMeta{App: "home-assistant", Trigger: quadlet.TriggerStart,
+				TakenAt: update.Add(5 * time.Minute), Consistency: quadlet.Quiesced, Manifest: pinned("1.5.6", "c")},
+		},
+	})
+	r := newRig(t)
+	c := r.trust()
+	port := newFakePort()
+	r.app.port = port
+	answerRings(port, map[string]string{"home-assistant": string(raw)})
+	confirm := bodyOf(t, postForm(t, r, "/undo", c, url.Values{"point": {quadlet.SnapshotMember("home-assistant", quadlet.TriggerAppUpdateBefore, update)}}))
+	if want := "Its version stays 2026.12.1, and what runs under it goes back too: Matter."; !strings.Contains(confirm, want) {
+		t.Errorf("the confirmation does not say %q:\n%s", want, confirm)
+	}
+}

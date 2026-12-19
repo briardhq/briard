@@ -55,7 +55,7 @@
 <header class="page-head"><h1>Undo these changes?</h1><p>{{.What}}, and everything after it.</p></header>
 <div class="card">
   <section>
-    <p>{{.Title}} goes back to how it was at {{.Back}}.{{if .MovesCode}} Its version moves too, from {{.From}} to {{.To}}.{{else if .From}} Its version stays {{.From}}.{{end}}</p>
+    <p>{{.Title}} goes back to how it was at {{.Back}}.{{if and .MovesCode (ne .From .To)}} Its version moves too, from {{.From}} to {{.To}}.{{else if .MovesCode}} Its version stays {{.From}}, and what runs under it goes back too: {{with .Moved}}{{.}}{{else}}its settings{{end}}.{{else if .From}} Its version stays {{.From}}.{{end}}</p>
     {{if .Note}}<p class="note">That moment was {{.Note}} — {{.Title}} recovers it on the way back up.</p>{{end}}
     <p class="note">What it has now is kept in its History, so you can go back to it. The app stops for it and starts again afterwards.</p>
   </section>

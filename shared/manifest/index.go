@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -58,11 +57,13 @@ type App struct {
 	// Available: the list names a version of the app a node can install. Absent for an app a
 	// household can only ask for.
 	Available bool `json:"available,omitempty"`
-	// Version and Identity name that version, for an available app and only for one: its
-	// upstream version, which is also its file's name (`<Name>/<Version>.json`), and the
-	// Identity of the file's exact bytes, which is the app a node would install now and what it
-	// checks the file against. A node that runs the app under another identity has an update to
-	// offer, learned from this one document and with no read that depends on what the node runs.
+	// Version and Identity name that version, for an available app and only for one: its file's
+	// name (`<Name>/<Version>.json`), and the Identity of the file's exact bytes, which is the
+	// app a node would install now and what it checks the file against. A node that runs the app
+	// under another identity has an update to offer, learned from this one document and with no
+	// read that depends on what the node runs. The name is the version the file shows a person
+	// (Manifest.Shown) and the identity's first seven hex digits, `2026.12.1.3f9a2c1`, or for a
+	// file written before containers carried their versions, the file's own version.
 	Version  string   `json:"version,omitempty"`
 	Identity Identity `json:"identity,omitempty"`
 	// Title is the app's name for a person ("Paperless-ngx").
@@ -83,17 +84,15 @@ type App struct {
 	Homepage string `json:"homepage"`
 }
 
-// ParseIndex decodes and validates an index. Unknown fields are refused, as the manifest's
-// are: a field this build does not understand is one it cannot show correctly, and a catalog
-// should not be able to widen what an older node renders without the node noticing.
+// ParseIndex decodes and validates an index. A field this build does not know is ignored, as
+// the manifest's are (Parse): one line with a newer field must not blank a whole page of apps
+// on an older node. The catalog's own check refuses unknown fields.
 func ParseIndex(raw []byte) (Index, error) {
 	if len(raw) > maxIndexSize {
 		return Index{}, fmt.Errorf("%w: index is %d bytes, larger than %d", ErrInvalid, len(raw), maxIndexSize)
 	}
 	var idx Index
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&idx); err != nil {
+	if err := json.Unmarshal(raw, &idx); err != nil {
 		return Index{}, fmt.Errorf("%w: index: %v", ErrInvalid, err)
 	}
 	if err := idx.Validate(); err != nil {

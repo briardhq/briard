@@ -561,8 +561,8 @@ func (a *app) requestBackupRestore(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if v.Installed {
-			if _, running, err := a.rows(ctx, app); err == nil && running != nil && running.Version != v.Version {
-				v.From = running.Version
+			if _, running, err := a.rows(ctx, app); err == nil && running != nil && running.Shown() != v.Version {
+				v.From = running.Shown()
 			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

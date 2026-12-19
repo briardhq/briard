@@ -503,11 +503,16 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 		// wrote the data" bookkeeping is needed.
 		at := cfg.takenAt()
 		snap = quadlet.SnapshotMember(m.Name, quadlet.TriggerAppUpdateBefore, at)
-		// The title names both versions, since an update is the move between them; a prior that
-		// does not say its version leaves the one the update is to.
-		what := "Updated to " + m.Version
-		if pm, _, err := manifest.Parse([]byte(priorRaw)); err == nil && pm.Version != "" && pm.Version != m.Version {
-			what = "Updated from " + pm.Version + " to " + m.Version
+		// The title names both versions, since an update is the move between them; when the
+		// version stays, it names what moved under it (manifest.Release.Since), and a prior that
+		// does not parse leaves the version the update is to.
+		what := "Updated to " + m.Shown()
+		if pm, _, err := manifest.Parse([]byte(priorRaw)); err == nil {
+			if words := m.Release().Since(pm.Release()); words != m.Shown() {
+				what = "Updated: " + words
+			} else {
+				what = "Updated from " + pm.Shown() + " to " + words
+			}
 		}
 		meta := quadlet.SnapshotMeta{
 			App:     m.Name,
@@ -552,7 +557,7 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 			after = afterNotUndone // the revert itself failed; o.Detail says which step
 		}
 		// Not ctx: a gate that ran out of budget is the commonest cause, and its alert must still leave.
-		escalate(context.WithoutCancel(ctx), n, logf, m.Name, kind, m.Version, after, errors.New(o.Detail))
+		escalate(context.WithoutCancel(ctx), n, logf, m.Name, kind, m.Shown(), after, errors.New(o.Detail))
 		return o
 	}
 	if err := g.AppStage(ctx, m.Name, dataDir, quadlet.Subdirs(m), string(raw), snap); err != nil {
@@ -804,7 +809,8 @@ func specOf(raw []byte) (model.AppSpec, quadlet.Rendered, error) {
 		// The identity of the bytes as read, not of a re-marshalling of them -- Parse returns it
 		// here for free, which is why the report reads it from the spec.
 		Manifest:     string(id),
-		Version:      m.Version,
+		Version:      m.Shown(),
+		Parts:        m.Release().Parts,
 		MinMemoryMB:  m.MinMemoryMB,
 		PeakMemoryMB: m.PeakMB(),
 	}, rendered, nil
@@ -937,7 +943,7 @@ func (cfg Config) priorApp(ctx context.Context, g appInstaller, name string, inc
 		logf("app install: installed manifest does not render (%v); no rollback target", rerr)
 		return nil, nil, "", ""
 	}
-	return &pr, quadlet.Subdirs(pm), raw, pm.Version
+	return &pr, quadlet.Subdirs(pm), raw, pm.Shown()
 }
 
 // takenAt is the moment a ring member is named for. See Config.clock.
@@ -1054,8 +1060,12 @@ func (cfg Config) undo(ctx context.Context, g appInstaller, p guestagent.Pending
 		// title names the version that did not work, the one undoing this row would put back.
 		at := cfg.takenAt()
 		what := "The update did not work and was undone"
-		if sm, _, err := manifest.Parse([]byte(p.Staged)); err == nil && sm.Version != "" {
-			what = "The update to " + sm.Version + " did not work and was undone"
+		if sm, _, err := manifest.Parse([]byte(p.Staged)); err == nil {
+			to := sm.Shown()
+			if am, _, err := manifest.Parse([]byte(p.Accepted)); err == nil {
+				to = sm.Release().Since(am.Release())
+			}
+			what = "The update to " + to + " did not work and was undone"
 		}
 		if err := cfg.takeMemberOf(ctx, g, p.Name, p.Staged, quadlet.SnapshotMember(p.Name, quadlet.TriggerAppUndoBefore, at),
 			quadlet.TriggerAppUndoBefore, quadlet.Quiesced,
@@ -1210,7 +1220,7 @@ func (cfg Config) briardTooOldFor(m manifest.Manifest) string {
 		return ""
 	case errors.Is(err, install.ErrBriardTooOld):
 		return fmt.Sprintf("%s %s needs a newer Briard than this one: it needs %s and this is %s. Update Briard first, then try again.",
-			m.Name, m.Version, m.MinBriard, cfg.Version)
+			m.Name, m.Shown(), m.MinBriard, cfg.Version)
 	}
 	return err.Error()
 }
@@ -1382,7 +1392,7 @@ func (cfg Config) applyAppRestore(ctx context.Context, g appInstaller, d api.Dir
 			if err := g.AppProvision(ctx, app, dataDir, quadlet.Subdirs(pm), target.Meta.Manifest); err != nil {
 				return failed(fmt.Sprintf("make %s's place on this machine: %v", app, err))
 			}
-			logf("app restore %s: not installed here; installed empty at %s to restore into", app, pm.Version)
+			logf("app restore %s: not installed here; installed empty at %s to restore into", app, pm.Shown())
 			unchanged = app + " is installed here but empty and stopped; restore it again to finish"
 			fresh = true
 		}
@@ -1440,9 +1450,9 @@ func (cfg Config) applyAppRestore(ctx context.Context, g appInstaller, d api.Dir
 	}
 	moved := "data only"
 	if fresh {
-		moved = "installed at " + pm.Version
-	} else if runningVersion != "" && runningVersion != pm.Version {
-		moved = fmt.Sprintf("code too (%s -> %s)", runningVersion, pm.Version)
+		moved = "installed at " + pm.Shown()
+	} else if rm, _, err := manifest.Parse([]byte(runningRaw)); err == nil && runningRaw != target.Meta.Manifest {
+		moved = fmt.Sprintf("code too (%s -> %s)", runningVersion, pm.Release().Since(rm.Release()))
 	}
 	back = target.Meta.TakenAt.Local().Format("Mon 2 Jan 2006, 15:04:05")
 	logf("app restore %s: back to %s, %s", app, back, moved)

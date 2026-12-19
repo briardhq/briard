@@ -69,10 +69,16 @@ var wishRetry = []time.Duration{30 * time.Second, 5 * time.Minute}
 // URL is what makes a node pointed at another list read that one at the next tick rather than
 // keep showing the old one for a day; a cache with none was read before it was kept, and is read
 // again once.
+//
+// Files are the version files the list names, by app, read with it: what an offer is said to
+// move (manifest.Release.Since) is in the offered file, never in the list's line. Each is kept
+// only while its line names its identity, and read again once its line moves; a cache with none
+// was written before they were kept, and is read again once.
 type catalogCache struct {
-	Fetched time.Time       `json:"fetched"`
-	URL     string          `json:"url,omitempty"`
-	Index   json.RawMessage `json:"index"`
+	Fetched time.Time         `json:"fetched"`
+	URL     string            `json:"url,omitempty"`
+	Index   json.RawMessage   `json:"index"`
+	Files   map[string][]byte `json:"files"`
 }
 
 // catalogState is what this node knows of the catalog's index and of the household's wishes.
@@ -92,6 +98,8 @@ type catalogState struct {
 	loaded bool
 	c      catalogCache
 	idx    manifest.Index
+	// rel is the release each kept file is, by app (catalogCache.Files).
+	rel    map[string]manifest.Release
 	wishes []string
 	// settled is the wishes the last notices() asserted, so a wish taken back since gets its
 	// resolved asserted once more (the store drops it when nothing was open).
@@ -136,7 +144,7 @@ func (s *catalogState) load() {
 		} else if idx, err := manifest.ParseIndex(c.Index); err != nil {
 			s.logf("catalog: cached index does not parse (%v); reading it again", err)
 		} else {
-			s.c, s.idx = c, idx
+			s.c, s.idx, s.rel = c, idx, releases(idx, c.Files)
 		}
 	}
 	if raw, err := os.ReadFile(filepath.Join(s.dir, wishesName)); err == nil {
@@ -158,7 +166,7 @@ func (s *catalogState) refresh(ctx context.Context) {
 	s.mu.Lock()
 	s.load()
 	first := s.c.Fetched.IsZero()
-	due := first || s.c.URL != s.cat.URL || s.now().Sub(s.c.Fetched) >= catalogRefreshEvery
+	due := first || s.c.URL != s.cat.URL || s.c.Files == nil || s.now().Sub(s.c.Fetched) >= catalogRefreshEvery
 	s.mu.Unlock()
 	if !due {
 		return
@@ -189,7 +197,11 @@ func (s *catalogState) read(ctx context.Context) error {
 		s.logf("catalog: index: %v (keeping what was read before)", err)
 		return err
 	}
-	c := catalogCache{Fetched: s.now(), URL: s.cat.URL, Index: raw}
+	s.mu.Lock()
+	s.load()
+	kept := s.c.Files
+	s.mu.Unlock()
+	c := catalogCache{Fetched: s.now(), URL: s.cat.URL, Index: raw, Files: s.files(rctx, idx, kept)}
 	out, err := json.Marshal(c)
 	if err != nil {
 		s.logf("catalog: %v", err)
@@ -202,9 +214,49 @@ func (s *catalogState) read(ctx context.Context) error {
 		s.logf("catalog: cache: %v", err)
 		return err
 	}
-	s.c, s.idx = c, idx
+	s.c, s.idx, s.rel = c, idx, releases(idx, c.Files)
 	s.logf("catalog: index read: %s", s.listed())
 	return nil
+}
+
+// files is the version file each available line names: the one kept, while its line names its
+// identity, or a fresh read. A file that cannot be read is left out, logged, and its offer says
+// the list's version until the next read.
+func (s *catalogState) files(ctx context.Context, idx manifest.Index, kept map[string][]byte) map[string][]byte {
+	out := map[string][]byte{}
+	for _, a := range idx.Apps {
+		if !a.Available {
+			continue
+		}
+		if raw, ok := kept[a.Name]; ok {
+			if _, id, err := manifest.Parse(raw); err == nil && id == a.Identity {
+				out[a.Name] = raw
+				continue
+			}
+		}
+		_, _, raw, err := s.cat.FetchVersion(ctx, a)
+		if err != nil {
+			s.logf("catalog: %s's version file: %v (its offer names the list's version)", a.Name, err)
+			continue
+		}
+		out[a.Name] = raw
+	}
+	return out
+}
+
+// releases is the release of each kept file whose line names its identity, by app.
+func releases(idx manifest.Index, files map[string][]byte) map[string]manifest.Release {
+	out := map[string]manifest.Release{}
+	for _, a := range idx.Apps {
+		raw, ok := files[a.Name]
+		if !ok || !a.Available {
+			continue
+		}
+		if m, id, err := manifest.Parse(raw); err == nil && id == a.Identity && m.Name == a.Name {
+			out[a.Name] = m.Release()
+		}
+	}
+	return out
 }
 
 // listed says what the index held: how many apps, how many installable. Held under s.mu.
@@ -299,6 +351,12 @@ func (s *catalogState) view(installed map[string]model.AppSpec) dashboard.Catalo
 		if spec, ok := installed[a.Name]; ok {
 			ca.Installed, ca.Running = true, spec.Version
 			ca.Update = a.Available && a.Identity != "" && string(a.Identity) != spec.Manifest
+			if ca.Update {
+				ca.Offer = a.Version
+				if r, ok := s.rel[a.Name]; ok {
+					ca.Offer = r.Since(manifest.Release{Version: spec.Version, Parts: spec.Parts})
+				}
+			}
 		}
 		v.Apps = append(v.Apps, ca)
 	}

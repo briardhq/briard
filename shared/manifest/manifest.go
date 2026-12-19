@@ -36,7 +36,6 @@
 package manifest
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -92,9 +91,11 @@ type Manifest struct {
 	// Name is the app slug — its unit prefix, its subvolume name, and the handle a user
 	// types. Stable across versions; changing it is a different app, not an upgrade.
 	Name string `json:"name"`
-	// Version is the upstream version this entry pins, for humans and status output only.
-	// Identity is the content hash, never this string.
-	Version string `json:"version"`
+	// Version is the version of an entry written before each container carried its own: its
+	// containers' versions joined by `-`, which is also its file's name. An entry written since
+	// leaves it empty, and its list line names its file. For people only (Shown): what decides
+	// an update is the Identity, never a version.
+	Version string `json:"version,omitempty"`
 	// Containers is the pod, in the order they should be declared. Exactly one must be marked
 	// Primary (see Container.Primary).
 	Containers []Container `json:"containers"`
@@ -134,8 +135,9 @@ type Manifest struct {
 	// a pod it only half understands. The agent updates first, then what it manages.
 	//
 	// Here and not on the list's line: the floor is a fact about this version's contents, and it
-	// travels with the manifest wherever one is kept. An agent that predates the field cannot
-	// read a version that carries it, and refuses that version too.
+	// travels with the manifest wherever one is kept. It is how a field an older agent would
+	// ignore is held back from that agent (Parse): one that changes how the app runs, where its
+	// data lives or who reaches it names the first release that knows it.
 	MinBriard string `json:"minBriard,omitempty"`
 	// Network is the pod's networking mode: "host" or "private". Silence means private, which is
 	// property 2 in the small: omission yields the less capable shape, a pod that can reach
@@ -178,6 +180,12 @@ type Manifest struct {
 type Container struct {
 	// Name is the container's slug within the app, and its unit's.
 	Name string `json:"name"`
+	// Version is the release of what Image holds: its upstream's, or for an image of ours the
+	// release of what it packages (Samba's), whatever it is rebuilt as. The first container's is
+	// the app's version as a person is told it (Shown); every container of an entry carries one,
+	// or none does. An image that moves under the same release is said to move all the same
+	// (Release.Moved compares images too).
+	Version string `json:"version,omitempty"`
 	// Image is a digest-pinned OCI reference. Digest-pinned means trust is source-independent,
 	// which is what lets the image come from upstream, from our mirror, or from a tarball
 	// without changing what "this app" means.
@@ -313,14 +321,14 @@ func (m Manifest) Primary() Container {
 }
 
 // Parse decodes and validates a manifest, returning it with the identity of the bytes given.
-// Unknown fields are refused: a field this build does not understand may be one that grants a
-// capability, and silently ignoring it would let a newer catalog widen what an older node runs
-// without the node ever noticing.
+// A field this build does not know is ignored, and the app runs without it: what the schema
+// cannot say it cannot grant, so a field a node ignores is a capability it does not give. What
+// an older node must not run without (a field that changes how the app runs, where its data
+// lives or who reaches it) is held back by MinBriard, which every node reads. The catalog's own
+// check refuses unknown fields, so a misspelt one fails there, never quietly on a node.
 func Parse(raw []byte) (Manifest, Identity, error) {
 	var m Manifest
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return Manifest{}, "", fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	if err := m.Validate(); err != nil {
@@ -343,6 +351,9 @@ func (m Manifest) Validate() error {
 	}
 	if err := safeValue("version", m.Version); err != nil {
 		return err
+	}
+	if len(m.Containers) > 0 && m.Shown() == "" {
+		return fmt.Errorf("%w: app %q names no version", ErrInvalid, m.Name)
 	}
 	if m.MinBriard != "" && !releaseID.MatchString(m.MinBriard) {
 		return fmt.Errorf("%w: minBriard %q is not a release id", ErrInvalid, m.MinBriard)
@@ -403,6 +414,14 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("%w: duplicate container name %q", ErrInvalid, c.Name)
 		}
 		seen[c.Name] = true
+		if (c.Version == "") != (m.Containers[0].Version == "") {
+			// All or none: the first container's version is the app's, and what an update moved
+			// is read container by container (Release.Since).
+			return fmt.Errorf("%w: container %q names a version and another does not; every container names one, or none does", ErrInvalid, c.Name)
+		}
+		if err := safeValue("container version", c.Version); err != nil {
+			return err
+		}
 		if !digestRef.MatchString(c.Image) {
 			return fmt.Errorf("%w: container %q image %q is not digest-pinned (want repo@sha256:...)", ErrInvalid, c.Name, c.Image)
 		}
@@ -535,4 +554,79 @@ func (m Manifest) PeakMB() int {
 		return m.PeakMemoryMB
 	}
 	return PeakFactor * m.MinMemoryMB
+}
+
+// Shown is the app's version as a person is told it: its first container's, or for an entry
+// written before containers carried theirs, the entry's own. Home Assistant's is the one its
+// households follow; the Matter Server's beside it, nobody does.
+func (m Manifest) Shown() string {
+	if len(m.Containers) > 0 && m.Containers[0].Version != "" {
+		return m.Containers[0].Version
+	}
+	return m.Version
+}
+
+// Release is what a person is told of one version of an app, and what tells two versions
+// apart for them: its shown version and each container's.
+type Release struct {
+	Version string
+	Parts   []Part
+}
+
+// Part is one container of a release: its name, its version (empty in an entry written before
+// containers carried theirs) and its image.
+type Part struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+	Image   string `json:"image"`
+}
+
+// Release is the manifest's release.
+func (m Manifest) Release() Release {
+	r := Release{Version: m.Shown()}
+	for _, c := range m.Containers {
+		r.Parts = append(r.Parts, Part{Name: c.Name, Version: c.Version, Image: c.Image})
+	}
+	return r
+}
+
+// NoteSep joins a version and what else an update moved: `2026.12.1 · Matter update`.
+const NoteSep = " · "
+
+// Since is what a person is told of the move to r from another release of the app, in one
+// wording wherever a version is said: the new version when it moved, and nothing of the other
+// containers; when it did not, the version and a word for what did, `2026.12.1 · Matter
+// update`, or `2026.12.1 · settings update` when no container moved (a change of how the entry
+// runs). "update" reads as a change, never as a version, so two in a row say the same.
+func (r Release) Since(from Release) string {
+	if r.Version != from.Version {
+		return r.Version
+	}
+	if names := r.Moved(from); len(names) > 0 {
+		return r.Version + NoteSep + names + " update"
+	}
+	return r.Version + NoteSep + "settings update"
+}
+
+// Moved names, for a person, the containers after the first whose version or image differs
+// from another release's, or that it did not have: `Matter`, `Matter and Samba`. Empty when
+// none did. The first container's is the version itself, which Since says.
+func (r Release) Moved(from Release) string {
+	var names []string
+	for i, p := range r.Parts {
+		if i == 0 {
+			continue
+		}
+		j := slices.IndexFunc(from.Parts, func(q Part) bool { return q.Name == p.Name })
+		if j < 0 || from.Parts[j].Version != p.Version || from.Parts[j].Image != p.Image {
+			names = append(names, strings.ToUpper(p.Name[:1])+p.Name[1:])
+		}
+	}
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }

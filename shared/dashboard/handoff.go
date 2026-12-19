@@ -17,6 +17,7 @@
 package dashboard
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -47,14 +48,16 @@ type CatalogApp struct {
 	manifest.App // its Available is the index's own word
 	// Wished: the household asked for it from the page.
 	Wished bool `json:"wished,omitempty"`
-	// Installed: this node runs it, at version Running (its manifest's word; "" when the
-	// manifest names none). Update: the index's Identity is not the one it runs, so the index's
-	// Version is on offer -- never taken until the household asks. Versions are for people, and
-	// the same version under another identity (a revision of how Briard runs it) is an update
-	// too.
+	// Installed: this node runs it, at version Running (manifest.Manifest.Shown). Update: the
+	// index's Identity is not the one it runs, so that version is on offer -- never taken until
+	// the household asks. Offer is what a person is told of it (manifest.Release.Since):
+	// `2026.12.2`, or `2026.12.1 · Matter update` when the version stays and something under it
+	// moved; the index's Version when this node has not read the offered file. Versions are for
+	// people: the same version under another identity is an update too.
 	Installed bool   `json:"installed,omitempty"`
 	Running   string `json:"running,omitempty"`
 	Update    bool   `json:"update,omitempty"`
+	Offer     string `json:"offer,omitempty"`
 }
 
 // Title is an app's name for a person: the index's, or the slug made readable for an app the
@@ -236,7 +239,7 @@ func (c Catalog) Releases() []AppRelease {
 		}
 		r := AppRelease{Name: a.Name, Title: a.Title, Running: a.Running, Latest: a.Running, Update: a.Update}
 		if a.Update {
-			r.Latest = a.Version
+			r.Latest = cmp.Or(a.Offer, a.Version)
 		}
 		out = append(out, r)
 	}

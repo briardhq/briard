@@ -749,7 +749,7 @@ func backupApps(archive []byte) []dashboard.BackupApp {
 		}
 		app := dashboard.BackupApp{Name: meta.App, TakenAt: meta.TakenAt}
 		if m, _, err := manifest.Parse([]byte(meta.Manifest)); err == nil {
-			app.Version = m.Version
+			app.Version = m.Shown()
 		}
 		apps = append(apps, app)
 	}
