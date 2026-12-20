@@ -140,7 +140,7 @@
 <div class="tiles">
   {{template "app-card" .App}}
   <div class="card"><header><h2>About</h2></header><section><div class="item-group">
-    <div class="item"><section><h3>Version</h3><p>{{with .History.Version}}{{.}}{{else}}Not known yet{{end}}{{with .App.Offer}} · {{.}} is available{{end}}</p></section></div>
+    <div class="item"><section><h3>Version</h3><p>{{if .App.OfferKeepsVersion}}{{.App.Offer}} is available{{else}}{{with .History.Version}}{{.}}{{else}}Not known yet{{end}}{{with .App.Offer}} · {{.}} is available{{end}}{{end}}</p></section></div>
     <div class="item"><section><h3>On disk</h3><p>{{with .History.OnDisk}}Its image takes {{.}} of this machine; what it keeps is under Storage.{{else}}Not known yet{{end}}</p></section></div>
     {{with .App.HA}}<div class="item"><section><h3>Address</h3><p><code>{{.Host}}</code> on your home network.</p></section></div>{{end}}
     {{with .App.Homepage}}<div class="item"><section><h3>Project</h3><p><a href="{{.}}" target="_blank" rel="noopener">{{.}}</a></p></section></div>{{end}}

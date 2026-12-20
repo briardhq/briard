@@ -354,4 +354,8 @@ func TestAnOfferUnderTheSameVersionSaysWhatMoved(t *testing.T) {
 	if !strings.Contains(body, "2026.12.1 · Matter update is available. You can undo") || strings.Contains(body, "you have") || strings.Contains(body, "3f9a2c1") {
 		t.Errorf("the card does not say the offer in the host's words, once: %s", body)
 	}
+	// The app page's Version row too: the offer names the version, so the row says it once.
+	if _, app := get(t, r, "/apps/home-assistant", c); !strings.Contains(app, "<p>2026.12.1 · Matter update is available</p>") || strings.Contains(app, "2026.12.1 · 2026.12.1") {
+		t.Errorf("the app page's Version row does not say the offer once: %s", app)
+	}
 }
