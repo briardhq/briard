@@ -329,8 +329,9 @@ func (f *fakeInstaller) AppHealthOf(_ context.Context, app string) (apps.Health,
 
 // The app-install path has no opinion about names. "" -- this node publishes none -- is the
 // honest answer here; a fixture name could be mistaken for an assertion that one was published.
-func (f *fakeInstaller) MDNSPublished(context.Context) (string, error) { return "", nil }
-func (f *fakeInstaller) MDNSOther(context.Context) (string, error)     { return "", nil }
+func (f *fakeInstaller) MDNSPublished(context.Context) (string, error)  { return "", nil }
+func (f *fakeInstaller) MDNSOther(context.Context) (string, error)      { return "", nil }
+func (f *fakeInstaller) IPv6(context.Context, string) ([]string, error) { return nil, nil }
 
 // catalogFor stands up a signed catalog of these apps -- a list naming each one's version and
 // the version files beside it -- and returns a Config wired to it.

@@ -548,6 +548,7 @@ func (m meshReader) AppActive(context.Context, string) (bool, error) { return tr
 func (m meshReader) MDNSPublished(context.Context) (string, error)   { return "", nil }
 func (m meshReader) MDNSOther(context.Context) (string, error)       { return "", nil }
 func (m meshReader) VIP(context.Context, string) (string, error)     { return "", nil }
+func (m meshReader) IPv6(context.Context, string) ([]string, error)  { return nil, nil }
 
 // A guest replicating to peers the host has no record of is an alert: such a node serves and
 // replicates right now, and comes back a mesh-of-one on its next guest reboot, because bring-up

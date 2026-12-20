@@ -255,6 +255,12 @@ func TestParseInet(t *testing.T) {
 	if got := parseInet(""); len(got) != 0 {
 		t.Errorf("parseInet of nothing = %q", got)
 	}
+	// `ip -o -6 addr show`, which HoldIPv6 reads: the same shape with `inet6`.
+	text6 := "7: briard0    inet6 fd00:7::5/128 scope global nodad \\       valid_lft forever preferred_lft forever\n" +
+		"7: briard0    inet6 fe80::1c2b:3a4d:5e6f:7081/128 scope link nodad \\       valid_lft forever preferred_lft forever\n"
+	if want := []string{"fd00:7::5/128", "fe80::1c2b:3a4d:5e6f:7081/128"}; !slices.Equal(parseInet(text6)["briard0"], want) {
+		t.Errorf("briard0 (IPv6) = %q, want %q", parseInet(text6)["briard0"], want)
+	}
 }
 
 // A /32 to the guest's node IP on the bridge, in /proc/net/route's own shape: little-endian hex, a

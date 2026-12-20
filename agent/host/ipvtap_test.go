@@ -18,20 +18,34 @@ type fakeVIPGuest struct {
 
 func (g *fakeVIPGuest) VIP(context.Context, string) (string, error) { return g.cidr, g.err }
 
+// fakeIPv6Guest answers net.ipv6.
+type fakeIPv6Guest struct {
+	addrs []string
+	err   error
+}
+
+func (g *fakeIPv6Guest) IPv6(context.Context, string) ([]string, error) { return g.addrs, g.err }
+
 // copierRig is one copier with its doubles, over a wireless node whose guest node IP is 10.42.7.1.
 type copierRig struct {
 	c     *ipvtapCopier
 	host  []string
 	held  []map[string][]string
+	held6 []map[string][]string
+	v6    *fakeIPv6Guest
 	lines []string
 	cfg   Config
 }
 
 func newCopierRig(ipvtap bool) *copierRig {
-	r := &copierRig{host: []string{"192.168.7.50"}}
+	r := &copierRig{host: []string{"192.168.7.50", "fe80::b282:e2ff:fe0a:1791"}, v6: &fakeIPv6Guest{}}
 	r.c = &ipvtapCopier{
 		hold: func(_ context.Context, want map[string][]string) error {
 			r.held = append(r.held, want)
+			return nil
+		},
+		hold6: func(_ context.Context, want map[string][]string) error {
+			r.held6 = append(r.held6, want)
 			return nil
 		},
 		hostAddrs: func(string) []string { return r.host },
@@ -42,7 +56,7 @@ func newCopierRig(ipvtap bool) *copierRig {
 }
 
 func (r *copierRig) tick(g *fakeVIPGuest) {
-	r.c.tick(context.Background(), r.cfg, g, func(f string, a ...any) { r.lines = append(r.lines, fmt.Sprintf(f, a...)) })
+	r.c.tick(context.Background(), r.cfg, g, r.v6, func(f string, a ...any) { r.lines = append(r.lines, fmt.Sprintf(f, a...)) })
 }
 
 func (r *copierRig) last() map[string][]string { return r.held[len(r.held)-1] }
@@ -50,9 +64,57 @@ func (r *copierRig) last() map[string][]string { return r.held[len(r.held)-1] }
 // Off ipvtap nothing is copied: the copy is this substrate's duty and no other's.
 func TestIPvtapCopierInertOffIpvtap(t *testing.T) {
 	r := newCopierRig(false)
+	r.v6.addrs = []string{"fe80::1c2b:3a4d:5e6f:7081"}
 	r.tick(&fakeVIPGuest{cidr: "192.168.7.120/24"})
-	if len(r.held) != 0 {
-		t.Errorf("a macvtap node had addresses copied: %v", r.held)
+	if len(r.held) != 0 || len(r.held6) != 0 {
+		t.Errorf("a macvtap node had addresses copied: %v %v", r.held, r.held6)
+	}
+}
+
+// The service NIC's IPv6 addresses, every scope, are held on the service child and followed: a
+// rotated one replaces the old, and none empties the child. The system child is never named, so
+// its IPv6, which is off, is left alone.
+func TestIPvtapCopierHoldsTheGuestsIPv6(t *testing.T) {
+	r := newCopierRig(true)
+	r.v6.addrs = []string{"fe80::1c2b:3a4d:5e6f:7081", "fd00:7::5"}
+	r.tick(&fakeVIPGuest{cidr: "192.168.7.120/24"})
+	if got, want := r.held6[len(r.held6)-1], map[string][]string{"briard0": {"fe80::1c2b:3a4d:5e6f:7081", "fd00:7::5"}}; !mapsEqual(got, want) {
+		t.Errorf("held %v, want %v", got, want)
+	}
+	r.v6.addrs = []string{"fe80::1c2b:3a4d:5e6f:7081", "fd00:7::6"}
+	r.tick(&fakeVIPGuest{cidr: "192.168.7.120/24"})
+	if got := r.held6[len(r.held6)-1]["briard0"]; !slices.Equal(got, []string{"fe80::1c2b:3a4d:5e6f:7081", "fd00:7::6"}) {
+		t.Errorf("after the address moved, held %v", got)
+	}
+	r.v6.addrs = []string{}
+	r.tick(&fakeVIPGuest{cidr: "192.168.7.120/24"})
+	if got, ok := r.held6[len(r.held6)-1]["briard0"]; !ok || got != nil {
+		t.Errorf("with no address the service child must be emptied, held %v (present %v)", got, ok)
+	}
+}
+
+// A guest that does not answer net.ipv6 -- a blip, or one too old to know the verb -- leaves the
+// child's IPv6 as it is, and the IPv4 copy goes on.
+func TestIPvtapCopierLeavesTheIPv6OnABlip(t *testing.T) {
+	r := newCopierRig(true)
+	r.v6.err = errors.New("unknown verb net.ipv6")
+	r.tick(&fakeVIPGuest{cidr: "192.168.7.120/24"})
+	if len(r.held6) != 0 {
+		t.Errorf("a failed read touched the service child's IPv6: %v", r.held6)
+	}
+	if got := r.last()["briard0"]; !slices.Equal(got, []string{"192.168.7.120"}) {
+		t.Errorf("the VIP was not held: %v", got)
+	}
+}
+
+// The gate holds for IPv6: a guest whose link-local is the host's -- derived from the MAC an
+// ipvtap child shares with the host -- never has it held, and its other addresses still are.
+func TestIPvtapCopierNeverCopiesTheHostsIPv6(t *testing.T) {
+	r := newCopierRig(true)
+	r.v6.addrs = []string{"fe80::b282:e2ff:fe0a:1791", "fd00:7::5"}
+	r.tick(&fakeVIPGuest{cidr: "192.168.7.120/24"})
+	if got := r.held6[len(r.held6)-1]["briard0"]; !slices.Equal(got, []string{"fd00:7::5"}) {
+		t.Errorf("held %v: the host's own link-local must never be held", got)
 	}
 }
 

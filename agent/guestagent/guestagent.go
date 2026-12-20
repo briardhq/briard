@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,6 +93,31 @@ func (osExecutor) IPv4Addrs(dev string) ([]string, error) {
 		return nil, err
 	}
 	return globalIPv4(addrs), nil
+}
+
+// ipv6Addrs reads /proc/net/if_inet6 for dev's addresses, bare, in the file's order. One line per
+// address: its 32 hex digits, the ifindex, the prefix length, the scope and the flags in hex, and
+// the device. An address whose duplicate check failed (IFA_F_DADFAILED) is left out: the kernel
+// never uses it, and another machine on the link holds it. A tentative one is kept, since it is
+// the guest's from the moment its check passes. Never nil, so the host reads an empty list.
+func ipv6Addrs(text, dev string) []string {
+	const dadFailed = 0x08
+	out := []string{}
+	for l := range strings.SplitSeq(text, "\n") {
+		f := strings.Fields(l)
+		if len(f) != 6 || f[5] != dev || len(f[0]) != 32 {
+			continue
+		}
+		if flags, err := strconv.ParseUint(f[4], 16, 32); err != nil || flags&dadFailed != 0 {
+			continue
+		}
+		b, err := hex.DecodeString(f[0])
+		if err != nil {
+			continue
+		}
+		out = append(out, net.IP(b).String())
+	}
+	return out
 }
 
 // globalIPv4 keeps the IPv4 addresses that are the machine's on a network, as CIDRs: not the
@@ -203,6 +229,14 @@ const verbNetVIP = "net.vip"
 // guest was handed: briard-vip-up claims a remembered address optimistically at the next
 // promotion, so a refused one left there would be claimed -- and refused -- again.
 const verbNetVIPForget = "net.vip.forget"
+
+// verbNetIPv6 reads a device's IPv6 addresses, every scope, bare: on a wireless host they are
+// copied onto the service NIC's ipvtap child, where ipvlan learns which IPv6 frames are the
+// guest's, as the VIP is for IPv4. Matter reaches the guest over them.
+const verbNetIPv6 = "net.ipv6"
+
+// ifInet6 lists every IPv6 address of the guest with its flags (net.ParseIP has none).
+const ifInet6 = "/proc/net/if_inet6"
 
 // vipAddrFile is the image's `vipAddrFile` (guest-image/configuration.nix), restated as
 // dataMountRoot is.
@@ -553,7 +587,7 @@ const dataMountRoot = "/var/lib/briard"
 // dispatch switch; a verb absent here is invisible to a capability-checking host even if
 // the switch handles it. (A drift guard test asserts a representative subset is present.)
 var guestCapabilities = []string{
-	verbSetHostname, verbSetTimezone, verbSetDriveAccount, verbNodeStorage, verbAdjust, verbReactor, verbChainStart, verbStatus, verbNetConfigure, verbNetVIP, verbNetVIPForget,
+	verbSetHostname, verbSetTimezone, verbSetDriveAccount, verbNodeStorage, verbAdjust, verbReactor, verbChainStart, verbStatus, verbNetConfigure, verbNetVIP, verbNetVIPForget, verbNetIPv6,
 	verbNetMDNSName, verbNetMDNSPublished, verbNetMDNSOther,
 	verbAppStart, verbAppStop, verbAppActive, verbAppHealth, verbAppHealthOf,
 	verbFilesTick, verbOutboxTake,
@@ -2037,6 +2071,16 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 				return "", nil
 			}
 			return held[0], nil
+		case verbNetIPv6:
+			var req netVIPRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			b, err := x.ReadFile(ifInet6)
+			if err != nil {
+				return nil, err
+			}
+			return ipv6Addrs(string(b), req.Dev), nil
 		case verbNetMDNSName:
 			var req mdnsNameRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -3091,6 +3135,15 @@ func (g *Client) VIP(ctx context.Context, dev string) (string, error) {
 		return "", err
 	}
 	return cidr, nil
+}
+
+// IPv6 reports dev's IPv6 addresses, bare; none is an empty list, not an error.
+func (g *Client) IPv6(ctx context.Context, dev string) ([]string, error) {
+	var addrs []string
+	if err := g.c.Call(ctx, verbNetIPv6, netVIPRequest{Dev: dev}, &addrs); err != nil {
+		return nil, err
+	}
+	return addrs, nil
 }
 
 // NodeStorage hands the guest this node's storage spec and runs briard-node-storage.service:

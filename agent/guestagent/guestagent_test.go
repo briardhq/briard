@@ -2468,6 +2468,25 @@ func TestGlobalIPv4KeepsOnlyTheMachinesAddresses(t *testing.T) {
 	}
 }
 
+// net.ipv6 reads one device's addresses out of /proc/net/if_inet6, every scope, and leaves out one
+// whose duplicate check failed (flags 0x08): another machine holds it. A tentative one (0x40)
+// counts. No address is an empty list, so the host empties the child rather than keep stale ones.
+func TestIPv6AddrsReadsOneDevicesAddresses(t *testing.T) {
+	text := "fe800000000000001c2b3a4d5e6f7081 03 40 20 80     eth2\n" +
+		"fd007000000000000000000000000005 03 40 00 00     eth2\n" +
+		"fd007000000000000000000000000009 03 40 00 40     eth2\n" +
+		"fd007000000000000000000000000006 03 40 00 08     eth2\n" +
+		"fe800000000000000000000000000001 02 40 20 80     eth1\n" +
+		"00000000000000000000000000000001 01 80 10 80       lo\n"
+	want := []string{"fe80::1c2b:3a4d:5e6f:7081", "fd00:7000::5", "fd00:7000::9"}
+	if got := ipv6Addrs(text, "eth2"); !reflect.DeepEqual(got, want) {
+		t.Errorf("ipv6Addrs(eth2) = %v, want %v", got, want)
+	}
+	if got := ipv6Addrs(text, "eth3"); got == nil || len(got) != 0 {
+		t.Errorf("a device with none = %#v, want an empty list", got)
+	}
+}
+
 // The real executor answers what `ls -1` and `test -e` did: a directory's names sorted, without
 // the dot-names; a missing path an error os.IsNotExist recognises, for a listing and a stat alike.
 func TestTheOSExecutorListsAndStatsAsTheCommandsDid(t *testing.T) {

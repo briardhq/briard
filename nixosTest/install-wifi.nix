@@ -14,6 +14,10 @@
 #   4. The copy works: the household reaches the guest at its VIP, and the lease renews, by
 #      INIT-REBOOT from the host, whose broadcast ACK needs nothing copied.
 #   5. The host stays on its LAN and reaches its guest over the private link.
+#   6. The guest is reached over IPv6 as Matter reaches it: its link-local, and an address of a
+#      ULA prefix the household's router advertises (as a Thread border router does), each
+#      copied onto the service child. Its link-local is not the host's, though the two share a
+#      MAC, and the host's own still answers.
 #
 # With `refuse` (install-wifi-refuse) the router leases only machines it knows (dnsmasq
 # --dhcp-ignore=tag:!known, the station MAC known), so the flock chaddr gets nothing. That proves
@@ -84,7 +88,7 @@ pkgs.testers.runNixOSTest {
       # what derives the substrate. It comes from the household's router, by DHCP, as at home.
       networking.interfaces.wlan0.useDHCP = true;
       environment.systemPackages = [
-        pkgs.iproute2 pkgs.iputils pkgs.socat pkgs.kmod pkgs.curl pkgs.iw pkgs.hostapd pkgs.dnsmasq
+        pkgs.iproute2 pkgs.iputils pkgs.socat pkgs.kmod pkgs.curl pkgs.iw pkgs.hostapd pkgs.dnsmasq pkgs.radvd
       ];
     };
 
@@ -257,6 +261,36 @@ pkgs.testers.runNixOSTest {
     host.succeed(f"curl -fsS --max-time 5 http://{vip}/healthz")
     host.succeed("ip -o -4 addr show dev wlan0 | grep -qw " + host_ip)
     print("the host kept its address and its LAN, and reaches its guest")
+
+    # Delta 6: IPv6. The router advertises an on-link ULA prefix and no default route, as a Thread
+    # border router does on a LAN with no IPv6 of its own.
+    host.succeed("ip netns exec lan sysctl -w net.ipv6.conf.all.forwarding=1")
+    host.succeed("ip -n lan addr add fd00:7::1/64 dev wlan1 nodad")
+    host.succeed(
+        "printf 'interface wlan1 { AdvSendAdvert on; MinRtrAdvInterval 3; MaxRtrAdvInterval 4; "
+        "AdvDefaultLifetime 0; prefix fd00:7::/64 { AdvOnLink on; AdvAutonomous on; }; };' > /tmp/lan-radvd.conf"
+    )
+    host.succeed("ip netns exec lan radvd -C /tmp/lan-radvd.conf -p /run/lan-radvd.pid")
+    host_ll = host.succeed("ip -o -6 addr show dev wlan0 scope link | awk '{print $4}' | cut -d/ -f1").strip()
+    held6 = lambda: host.succeed(
+        "ip -n briard-hold -o -6 addr show dev briard0 | awk '{print $4}' | cut -d/ -f1"
+    ).split()
+    host.wait_until_succeeds(
+        "ip -n briard-hold -o -6 addr show dev briard0 | grep -q ' fd00:7::' && "
+        "ip -n briard-hold -o -6 addr show dev briard0 | grep -q ' fe80::'", timeout=120
+    )
+    ll = [a for a in held6() if a.startswith("fe80:")]
+    ula = [a for a in held6() if a.startswith("fd00:7:")]
+    print(f"held on the service child: {held6()} (the host's link-local is {host_ll})")
+    assert host_ll and host_ll not in held6(), "the host's own link-local is held for the guest"
+    assert len(ll) == 1 and len(ula) == 1, f"not one link-local and one ULA address held: {held6()}"
+    host.fail("ip -n briard-hold -o -6 addr show dev briard-drbd0 | grep -q inet6")
+    host.wait_until_succeeds(f"ip netns exec lan ping -6 -c1 -W2 {ll[0]}%wlan1", timeout=30)
+    host.wait_until_succeeds(f"ip netns exec lan ping -6 -c1 -W2 {ula[0]}", timeout=30)
+    host.succeed(f"ip netns exec lan ping -6 -c1 -W2 {host_ll}%wlan1")
+    host.succeed(f"ip netns exec lan ping -c1 -W2 {host_ip}")
+    host.succeed("kill $(cat /run/lan-radvd.pid)")
+    print("the household reached the guest over IPv6, link-local and ULA, and the host's own still answers")
 
     # --- The lease probe on ipvtap: its control, then the probe itself ---
     # The control: with the guest VIP silent, nothing on the LAN gets an ARP reply for it. The

@@ -214,6 +214,8 @@ func (f fakeStatus) AppHealthOf(_ context.Context, app string) (apps.Health, err
 	return h, nil
 }
 
+func (f fakeStatus) IPv6(context.Context, string) ([]string, error) { return nil, nil }
+
 func (f fakeStatus) VIP(context.Context, string) (string, error) {
 	if f.vipAsked != nil {
 		*f.vipAsked++

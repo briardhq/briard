@@ -516,6 +516,9 @@ type statusReader interface {
 	// guest.ResolveHealthURL's — the observe loop and the readiness gate must answer "what do
 	// we probe?" the same way, and one rule in two packages is two rules waiting to disagree.
 	guest.VIPReader
+	// IPv6 reads the IPv6 addresses the service NIC holds, which a wireless host copies onto the
+	// NIC's ipvtap child as it does the VIP (ipvtap.go).
+	ipv6Reader
 	// AppActive answers "is this unit up?" for one app, which per-app health rides on. It is not
 	// derived from Healthy because Healthy is the reverse proxy at the VIP, which answers 200 on a
 	// node running no apps at all.
@@ -1564,7 +1567,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		cfg.beat.Beat()
 		// On a wireless parent the guest's addresses are copied onto its ipvtap children first
 		// (ipvtap.go). The lease's alert and any relaunch it needs ride the same tick (lease.go).
-		cfg.ipvtap.tick(ctx, cfg, vip, logf)
+		cfg.ipvtap.tick(ctx, cfg, vip, r, logf)
 		cfg.lease.tick(ctx, cfg.acts, up, n, logf)
 		cfg.beat.Beat()
 		vr.reconcile(ctx, vip, logf)

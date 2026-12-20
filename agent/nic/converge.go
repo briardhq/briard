@@ -168,7 +168,7 @@ func Converge(ctx context.Context, s Spec) error {
 			if t == "" {
 				continue
 			}
-			if err := ensureIpvtap(ctx, t, s.Parent, held); err != nil {
+			if err := ensureIpvtap(ctx, t, s.Parent, t == s.ServiceTap, held); err != nil {
 				return err
 			}
 		}

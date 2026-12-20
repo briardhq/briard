@@ -20,9 +20,11 @@ import (
 // parent, so a child in another namespace still demuxes the parent's traffic, and qemu opens
 // /dev/tapN across namespaces.
 //
-// Everything else is macvtap's shape: two children, ALLMULTI on each, IPv6 off, and the private
-// tap for host<->guest, because ipvlan never hands a frame the host sends out the parent to a
-// child, and a child's broadcasts never reach the host stack.
+// Everything else is macvtap's shape: two children, ALLMULTI on each, and the private tap for
+// host<->guest, because ipvlan never hands a frame the host sends out the parent to a child, and a
+// child's broadcasts never reach the host stack. IPv6 is off on the system child and on for the
+// service child with no address of its own (ipv6OnServiceChild): Matter reaches the guest over IPv6, so
+// the guest's IPv6 addresses are held there too (HoldIPv6).
 
 // HoldNS is the namespace the ipvtap children live in. Nothing runs in it and nothing is routed
 // through it: it exists only so the copied addresses belong to no stack that would answer them.
@@ -56,9 +58,18 @@ func ensureHoldNS(ctx context.Context) error {
 	return nil
 }
 
-// ensureIpvtap creates one ipvtap child of parent inside HoldNS and gives it ALLMULTI. held is
-// what HoldNS holds right now (holdLinks), read once per pass by the caller.
-func ensureIpvtap(ctx context.Context, dev, parent string, held map[string][]string) error {
+// ipv6OnServiceChild turns IPv6 on for one child in HoldNS, the service child, after it is told never to
+// make an address of its own: it carries the parent's MAC, so the link-local it would derive is
+// the host's (holdIPv6Off). With no router advertisement taken either, the only addresses it ever
+// has are the ones HoldIPv6 puts there. The order is the point: addr_gen_mode before
+// disable_ipv6. Every value written is the one it already has on a pass after the first.
+const ipv6OnServiceChild = `set -e; d=/proc/sys/net/ipv6/conf/$1; [ -e "$d" ] || exit 0; echo 1 >"$d/addr_gen_mode"; echo 0 >"$d/accept_ra"; echo 0 >"$d/disable_ipv6"`
+
+// ensureIpvtap creates one ipvtap child of parent inside HoldNS and gives it ALLMULTI, and on the
+// service child (v6) IPv6 with no address of its own, on every pass: a child made before that
+// rule has IPv6 off, and the pass at the agent's start is what turns it on. held is what HoldNS
+// holds right now (holdLinks), read once per pass by the caller.
+func ensureIpvtap(ctx context.Context, dev, parent string, v6 bool, held map[string][]string) error {
 	flags, created := held[dev], false
 	if flags == nil {
 		// A device by this name in the host's namespace is ours from the macvtap substrate,
@@ -82,6 +93,11 @@ func ensureIpvtap(ctx context.Context, dev, parent string, held map[string][]str
 	if !slices.Contains(flags, "ALLMULTI") {
 		if out, err := ip(ctx, append([]string{"-n", HoldNS}, allmulticastOnArgs(dev)...)...); err != nil {
 			return fmt.Errorf("nic: allmulticast on %s: %s", dev, firstLine(out, err))
+		}
+	}
+	if v6 {
+		if out, err := ip(ctx, "netns", "exec", HoldNS, "sh", "-c", ipv6OnServiceChild, "sh", dev); err != nil {
+			return fmt.Errorf("nic: ipv6 on %s: %s", dev, firstLine(out, err))
 		}
 	}
 	// Up only on the pass that made it -- the rule above Converge.
@@ -168,17 +184,33 @@ func parseHeld(text, dev string) (flags []string, index int) {
 // Hold makes the IPv4 addresses on each child in HoldNS exactly want[child], each a /32: added
 // when missing, removed when no longer wanted. It is how ipvlan learns which frames are the
 // guest's. The caller decides what may be held; this only does it. One `ip` read per call, and a
-// write only for what changed, because it runs on every status tick.
+// write only for what changed, because it runs on every status tick. A child not in want is left
+// as it is.
 func Hold(ctx context.Context, want map[string][]string) error {
-	out, err := ip(ctx, "-n", HoldNS, "-o", "-4", "addr", "show")
+	return hold(ctx, "-4", "/32", want)
+}
+
+// HoldIPv6 is Hold for IPv6, each address a /128 added `nodad`: the address is the guest's, which
+// has run its own duplicate check, and the child must not run a second one in its place. Only the
+// service child has IPv6 on (ipv6OnServiceChild).
+func HoldIPv6(ctx context.Context, want map[string][]string) error {
+	return hold(ctx, "-6", "/128", want)
+}
+
+func hold(ctx context.Context, family, plen string, want map[string][]string) error {
+	out, err := ip(ctx, "-n", HoldNS, "-o", family, "addr", "show")
 	if err != nil {
 		return fmt.Errorf("nic: reading %s: %s", HoldNS, firstLine(out, err))
 	}
 	have := parseInet(string(out))
 	for dev, addrs := range want {
 		for _, a := range addrs {
-			if !slices.Contains(have[dev], a+"/32") {
-				if out, err := ip(ctx, "-n", HoldNS, "addr", "replace", a+"/32", "dev", dev); err != nil {
+			if !slices.Contains(have[dev], a+plen) {
+				args := []string{"-n", HoldNS, "addr", "replace", a + plen, "dev", dev}
+				if family == "-6" {
+					args = append(args, "nodad")
+				}
+				if out, err := ip(ctx, args...); err != nil {
 					return fmt.Errorf("nic: holding %s on %s: %s", a, dev, firstLine(out, err))
 				}
 			}
@@ -194,16 +226,17 @@ func Hold(ctx context.Context, want map[string][]string) error {
 	return nil
 }
 
-// parseInet reads `ip -o -4 addr show` into device -> its `inet A/P` values. Pure, for the same
-// reason as parseLinks:
+// parseInet reads `ip -o -4 addr show` or `ip -o -6 addr show` into device -> its `inet A/P` or
+// `inet6 A/P` values. Pure, for the same reason as parseLinks:
 //
 //	7: briard0    inet 192.168.7.120/32 scope global briard0\       valid_lft forever ...
+//	7: briard0    inet6 fe80::1c2b:3a4d:5e6f:7081/128 scope link nodad \       valid_lft forever ...
 func parseInet(text string) map[string][]string {
 	out := map[string][]string{}
 	for l := range strings.SplitSeq(text, "\n") {
 		f := strings.Fields(l)
 		for i, tok := range f {
-			if tok == "inet" && i+1 < len(f) && len(f) > 1 {
+			if (tok == "inet" || tok == "inet6") && i+1 < len(f) && len(f) > 1 {
 				out[f[1]] = append(out[f[1]], f[i+1])
 			}
 		}
@@ -213,7 +246,13 @@ func parseInet(text string) map[string][]string {
 
 // IPv4s lists dev's IPv4 addresses, bare, in the host's namespace. The ipvtap gate reads the
 // host's own addresses on the parent with it, every tick, because a lease can move under it.
-func IPv4s(dev string) []string {
+func IPv4s(dev string) []string { return addrsOf(dev, false) }
+
+// IPv6s is IPv4s for IPv6, every scope: the host's link-local is the address a guest sharing its
+// MAC would derive.
+func IPv6s(dev string) []string { return addrsOf(dev, true) }
+
+func addrsOf(dev string, v6 bool) []string {
 	i, err := net.InterfaceByName(dev)
 	if err != nil {
 		return nil
@@ -224,7 +263,7 @@ func IPv4s(dev string) []string {
 	}
 	var out []string
 	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+		if n, ok := a.(*net.IPNet); ok && (n.IP.To4() == nil) == v6 {
 			out = append(out, n.IP.String())
 		}
 	}

@@ -477,6 +477,14 @@ in
       # route itself; with a fixed one the kernel reads it, and without the route the mesh's
       # prefix leaves by the default route, eth0's, where nothing answers.
       "net.ipv6.conf.eth2.accept_ra_rt_info_max_plen" = 64;
+      # The service NIC's IPv6 addresses are random, never derived from its MAC: on a wireless
+      # host that MAC is the host's own, so a derived address would be the host's, and the host
+      # copies the guest's addresses onto the NIC's child, which it must never do with its own.
+      # No temporary addresses beside them: source selection prefers those for what the guest
+      # sends, and each would be out of the host's copy until its next tick. Forced: a
+      # configuration that declares eth2 sets its own from `networking.interfaces.eth2.tempAddress`.
+      "net.ipv6.conf.eth2.addr_gen_mode" = 3;
+      "net.ipv6.conf.eth2.use_tempaddr" = lib.mkForce 0;
       # The DRBD NIC takes nothing from a router, for the reason it is denied a DHCP lease above.
       # Where it shares the household's LAN (macvtap), an advertisement gives it addresses of the
       # LAN's prefix and an on-link route that outranks the service NIC's, so the guest's own
