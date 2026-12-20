@@ -621,7 +621,7 @@ var besideActs = map[string]bool{
 	// reads
 	guestfirmware.VerbHello: true, verbStatus: true, verbAppActive: true,
 	verbAppHealth: true, verbAppHealthOf: true, verbAppInstalled: true,
-	verbAppList: true, verbDataMembers: true, verbNetVIP: true, verbNetMDNSPublished: true,
+	verbAppList: true, verbDataMembers: true, verbNetVIP: true, verbNetIPv6: true, verbNetMDNSPublished: true,
 	verbNetMDNSOther: true, verbResources: true, verbStorageFree: true, verbVolumeFree: true, verbCertRead: true,
 	verbReactorActive: true, verbOSSystem: true, verbOSState: true,
 	verbHassReadiness: true, verbMosquittoProbe: true, verbHassDBCheck: true,

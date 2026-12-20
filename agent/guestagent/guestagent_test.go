@@ -2468,6 +2468,17 @@ func TestGlobalIPv4KeepsOnlyTheMachinesAddresses(t *testing.T) {
 	}
 }
 
+// The reads the host asks on every tick of a wireless node answer beside an act: queued behind an
+// install's image pull, three of them go unanswered within the liveness window and the host takes
+// the channel for dead, failing the install.
+func TestTheTicksAddressReadsAnswerBesideActs(t *testing.T) {
+	for _, v := range []string{verbNetVIP, verbNetIPv6} {
+		if !besideActs[v] {
+			t.Errorf("%s waits for the act in flight", v)
+		}
+	}
+}
+
 // net.ipv6 reads one device's addresses out of /proc/net/if_inet6, every scope, and leaves out one
 // whose duplicate check failed (flags 0x08): another machine holds it. A tentative one (0x40)
 // counts. No address is an empty list, so the host empties the child rather than keep stale ones.
