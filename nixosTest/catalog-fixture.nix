@@ -7,7 +7,7 @@
 # catalog/latest.json, the catalog's copy of the list nodes are served), with the listed one as
 # its variant `next`, so a test can install one and upgrade to the other (app-edge.nix). The two
 # files may differ only where an upstream release moves them (version, a container's version and
-# image, size, installedSize); anything else is a change somebody made, and evaluation refuses it.
+# image, size, installedSize, and minBriard); anything else is a change somebody made, and evaluation refuses it.
 #
 # The image is pulled by the entry's own digest. The catalog pins the multi-arch index; pullImage
 # copies with `--override-arch`, so the amd64 image under it is resolved, never stored. The hash
@@ -108,8 +108,10 @@ let
   leadingOf = othersOf (i: p: i < p);
   extraOf = othersOf (i: p: i > p);
   onePartEach = e: lib.length (partsOf e) == lib.length e.containers;
-  # What an upstream release may move; the rest of the two files must be equal.
-  upstreamless = e: removeAttrs e [ "version" "size" "installedSize" ] // {
+  # What an upstream release may move, and the oldest briard that runs the new file (a file that
+  # names its containers' versions needs one that reads them); the rest of the two files must
+  # be equal.
+  upstreamless = e: removeAttrs e [ "version" "size" "installedSize" "minBriard" ] // {
     containers = map (k: removeAttrs k [ "image" "version" ]) e.containers;
   };
 in
