@@ -101,8 +101,10 @@ pkgs.testers.runNixOSTest {
     # (2) No session: its own pages and API answer, and a fresh one has no user.
     code, _, body = through_proxy("/status")
     assert code == 200 and as_json(body)["isInit"] is False, f"a fresh Audiobookshelf's status: {code} {body}"
-    code, _, _ = through_proxy("/audiobookshelf/login/")
-    assert code == 200, f"its login page without a session answered {code}"
+    # Its login page, the one the sign-in comes back to, followed as a browser follows it: a web
+    # client may move it by a slash.
+    code = node1.succeed(f"curl -sS -L --max-redirs 3 -o /dev/null -w '%{{http_code}}' -H 'Host: {ABS}' http://{VIP}/audiobookshelf/login")
+    assert code == "200", f"its login page without a session answered {code}"
 
     # (3) Open: refused to a stranger, and for the session made ready and sent to where its
     # server starts the sign-in.
