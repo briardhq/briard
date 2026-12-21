@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"briard.io/agent/actualbudget"
 	"briard.io/agent/appdir"
 	"briard.io/agent/audiobookshelf"
 	"briard.io/agent/docker"
@@ -244,6 +245,16 @@ var known = map[string]entry{
 		},
 		gate:       mealie.KeyPath,
 		gateHeader: mealie.SecretHeader,
+	},
+	actualbudget.Name: {
+		// Its settings bound read-only; the address the reverse proxy reaches the pod network from
+		// is the one Actual takes the header from, and the header carries the password itself.
+		volumes: actualbudget.Volumes,
+		prepare: func(ctx context.Context, x Executor, m manifest.Manifest, podGateway string) error {
+			return actualbudget.Prepare(ctx, x, m, podGateway)
+		},
+		gate:       actualbudget.KeyPath,
+		gateHeader: actualbudget.PasswordHeader,
 	},
 	audiobookshelf.Name: {
 		// The secret of the provider's client, which the dashboard tells Audiobookshelf through its

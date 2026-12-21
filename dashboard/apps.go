@@ -2,8 +2,8 @@ package main
 
 // What the dashboard knows about each app's accounts, one entry per app: whose account the gate
 // opens, and what a client on a phone signs in with. Each app's own knowledge is in its package
-// (agent/mealie, agent/navidrome, agent/freshrss, agent/hass, agent/docker); what is here is where the
-// dashboard finds the app on this node, and the rule every app shares.
+// (agent/mealie, agent/navidrome, agent/freshrss, agent/actualbudget, agent/hass, agent/docker);
+// what is here is where the dashboard finds the app on this node, and the rule every app shares.
 //
 // The rule (userIn): the gate signs the user in as the account the app's own data names as its
 // admin, read at every check and never kept. An app with no account yet, or one that keeps none
@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"briard.io/agent/actualbudget"
 	"briard.io/agent/audiobookshelf"
 	"briard.io/agent/docker"
 	"briard.io/agent/esphome"
@@ -50,6 +51,9 @@ type appEntry struct {
 	// oidc is the app's client of the provider (oidc.go), nil for an app the provider signs
 	// nobody in to.
 	oidc *oidcClient
+	// https says the app runs only over https: it opens on the household's casa name, and with
+	// none ready its Open says so and leads to Secure access (gate.go).
+	https bool
 }
 
 // appEntries is every app the dashboard knows, by catalog name. The clients are one recommended
@@ -57,7 +61,7 @@ type appEntry struct {
 // project keeps, and that list for the rest. Navidrome's Android players are two: Symfonium, the
 // one its users recommend most (paid), and Tempus, free. Home Assistant's is its own companion
 // app, in each store. Docker's is Arcane's own, Arcane Mobile, which Arcane's page links.
-// Mealie and Files are web apps, and ESPHome is one with no manifest, kept as a link.
+// Mealie, Actual Budget and Files are web apps, and ESPHome is one with no manifest, kept as a link.
 var appEntries map[string]appEntry
 
 // Filled at start: the entries name functions that read the table back.
@@ -82,6 +86,12 @@ func init() {
 			gated:   true,
 			admin:   mealieAdmin,
 			clients: &phoneClients{Web: true},
+		},
+		actualbudget.Name: {
+			gated:   true,
+			admin:   actualBudgetAdmin,
+			clients: &phoneClients{Web: true},
+			https:   true,
 		},
 		navidrome.Name: {
 			gated: true,
@@ -230,6 +240,23 @@ func mealieAdmin(a *app, ctx context.Context, s routes.App, acct account) (strin
 	}
 	user, err := m.Admin(ctx, acct.Name, acct.Username)
 	return user, false, err
+}
+
+// actualBudgetAdmin makes Actual Budget ready for the reverse proxy's sign-in, one check at a time
+// (agent/actualbudget), with the password at the gate's path. Actual has one admin and no
+// username: the gate is given the record's, which Actual ignores.
+func actualBudgetAdmin(a *app, ctx context.Context, s routes.App, _ account) (string, bool, error) {
+	base, err := appBase(s)
+	if err != nil {
+		return "", false, err
+	}
+	mu := a.appLock(actualbudget.Name)
+	mu.Lock()
+	defer mu.Unlock()
+	return "", true, actualbudget.Accounts{
+		Base: base, In: a.inContainer(actualbudget.Name, actualbudget.Container, ""),
+		Key: s.Gate, Session: actualbudget.SessionPath,
+	}.Ready(ctx)
 }
 
 // typed is a password of n words for a phone's client (passphrase).

@@ -53,11 +53,33 @@ func gatedApps(routesPath string) map[string]routes.App {
 	return out
 }
 
-// openGated sends a trusted browser to a gated app, signed in.
+// needsHTTPS is the dialog of an app that runs only over https on a node without a casa name
+// ready: Registered says the household has one, waiting on its certificate or its check.
+type needsHTTPS struct {
+	Name, Title string
+	Registered  bool
+}
+
+// openGated sends a trusted browser to a gated app, signed in. An app that runs only over https,
+// on a node whose casa name is not ready, is not opened: the dialog says why, and leads to Secure
+// access (a page of its own without a script, which is also where the gate sends a browser).
 func (a *app) openGated(w http.ResponseWriter, r *http.Request, name string) {
 	s, ok := gatedApps(a.routesPath)[name]
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	if appEntries[name].https && !a.casaCertified() {
+		tmpl := "needs-https-page"
+		if r.Header.Get("HX-Request") == "true" {
+			tmpl = "needs-https-dialog"
+		}
+		v := needsHTTPS{Name: name, Title: a.appTitle(name), Registered: a.hostCasa().State == casa.ClaimRegistered}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		if err := page.ExecuteTemplate(w, tmpl, v); err != nil {
+			log.Printf("dashboard: render %s: %v", tmpl, err)
+		}
 		return
 	}
 	scheme, host := a.nameFor(r, s)
@@ -142,12 +164,14 @@ func (a *app) gateCheck(w http.ResponseWriter, r *http.Request) {
 
 // nameFor is the one of an app's names a browser on this page is sent to, and its scheme: the
 // name the browser was on when it is one of the app's own; else the one that matches how this
-// page was reached -- the household's name on its name, the alias otherwise.
+// page was reached -- the household's name on its name, the alias otherwise. An app that runs
+// only over https is sent to the household's name wherever the page is.
 func (a *app) nameFor(r *http.Request, s routes.App) (scheme, host string) {
 	host = routes.Normalise(r.URL.Query().Get("host"))
-	if !slices.ContainsFunc(s.Hosts, func(h string) bool { return routes.Normalise(h) == host }) {
+	https := appEntries[s.Name].https
+	if https || !slices.ContainsFunc(s.Hosts, func(h string) bool { return routes.Normalise(h) == host }) {
 		host = routes.BareHostName(s.Name)
-		if onName(r, a.casaState()) {
+		if https || onName(r, a.casaState()) {
 			for _, h := range s.Hosts {
 				if strings.HasSuffix(h, "."+casa.Zone) {
 					host = h

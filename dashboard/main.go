@@ -1077,6 +1077,7 @@ type appView struct {
 	Available, Wished bool
 	Installed         bool    // the routes table lists it
 	Opens             bool    // the household is signed into it from here, by the reverse proxy (gate.go) or by the provider (oidc.go)
+	NeedsHTTPS        bool    // it runs only over https and the casa name is not ready: Open says so (gate.go)
 	Phone             bool    // a client on a phone signs in to it with what "On your phone" shows (phone.go)
 	Preselected       bool    // the first run's chooser ticks it: the apps most homes start with
 	HA                *haView // Home Assistant's own states, on its card alone
@@ -1238,7 +1239,9 @@ func (a *app) view(ctx context.Context, r *http.Request, self device) view {
 		}
 		// Home Assistant's once it has an owner to sign in as: it is not gated, it signs in itself.
 		phone := appEntries[av.Name].clients != nil
-		av.Phone = phone && (av.Opens || av.HA != nil && av.HA.Reachable && av.HA.Onboarded)
+		// An app that runs only over https opens nowhere until the casa name is ready, on a phone too.
+		av.NeedsHTTPS = av.Opens && appEntries[av.Name].https && !a.casaCertified()
+		av.Phone = phone && !av.NeedsHTTPS && (av.Opens || av.HA != nil && av.HA.Reachable && av.HA.Onboarded)
 		av.Preselected = av.Name == hass.Name || av.Name == files.Name
 		av.Install = a.installState(av.Name, av.Installed, av.Offer != "")
 		if av.Install != nil && av.Install.Updated {
