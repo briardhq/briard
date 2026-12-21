@@ -338,7 +338,9 @@ pkgs.testers.runNixOSTest {
         docker("run -d --name named --label briard.name=named --label briard.port=80 briard-test-web:1")
         # And one asking for the app's own name, which stays the app's.
         docker("run -d --name thief --label briard.name=docker --label briard.port=80 briard-test-web:1")
-        node1.wait_until_succeeds(f"grep -q '\"named\"' {NAMES}", timeout=30)
+        # Both: the follower writes once the engine's events settle, so two starts a second apart
+        # can land in two writes.
+        node1.wait_until_succeeds(f"grep -q '\"named\"' {NAMES} && grep -q '\"docker\"' {NAMES}", timeout=30)
         assert named() == ["docker", "named"], f"the names: {named()}"
         # The record has it within seconds, with no sample to write it.
         node1.wait_until_succeeds(f"grep -q '\"name\":\"named\"' {RECORD}", timeout=15)
