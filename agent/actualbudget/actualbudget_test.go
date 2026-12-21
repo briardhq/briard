@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -226,7 +227,7 @@ func TestReadyBootstrapsAFreshActualThenCostsNothing(t *testing.T) {
 	if len(pw) != 64 || s.password != pw {
 		t.Fatalf("Actual was not given the kept password: kept %q, Actual has %q", pw, s.password)
 	}
-	if fi, _ := os.Stat(a.Key); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(a.Key); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // no Unix modes on Windows
 		t.Errorf("the password is readable by others: %v", fi.Mode())
 	}
 	if !s.header {
