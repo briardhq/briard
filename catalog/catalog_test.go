@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"briard.io/agent/actualbudget"
 	"briard.io/agent/apps"
 	"briard.io/agent/audiobookshelf"
 	"briard.io/agent/docker"
@@ -347,6 +348,38 @@ func TestFreshRSSEntryMatchesWhatTheProductAssumes(t *testing.T) {
 			if strings.HasPrefix(k, owned) {
 				t.Errorf("FreshRSS's entry sets %s, which would overrule what briard tells it", k)
 			}
+		}
+	}
+}
+
+// Actual Budget's entry is what agent/actualbudget assumes: reached only through the reverse
+// proxy, which signs the user in with the password it holds -- so private, with nothing
+// published; its data one area at the directory the settings file names, so the password kept
+// beside that area is out of the container's sight; the container the dashboard runs Actual's
+// scripts in; and no setting of Actual's own, because Actual lets an environment variable
+// overrule its settings file. It names the oldest briard that knows it: an older one would run
+// it with the image's own settings, where the password form takes anyone on the network.
+func TestActualBudgetEntryMatchesWhatTheProductAssumes(t *testing.T) {
+	m, _, err := manifest.Parse(current(t, actualbudget.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.HostNetwork() || len(m.Ports) != 0 {
+		t.Errorf("Actual Budget is reachable other than through the reverse proxy: network %q, ports %v", m.Network, m.Ports)
+	}
+	if m.MinBriard == "" {
+		t.Error("Actual Budget names no minBriard: a briard that predates it would run it ungated")
+	}
+	p := m.Primary()
+	if p.Name != actualbudget.Container {
+		t.Errorf("Actual Budget's container is %q; the dashboard runs Actual's scripts in %q", p.Name, actualbudget.Container)
+	}
+	if want := []manifest.Mount{{Tier: manifest.TierData, Dir: "data", Path: actualbudget.DataMount}}; !slices.Equal(p.Mounts, want) {
+		t.Errorf("Actual Budget mounts %v, want its data at %s", p.Mounts, actualbudget.DataMount)
+	}
+	for k := range p.Env {
+		if strings.HasPrefix(k, "ACTUAL_") {
+			t.Errorf("Actual Budget's entry sets %s, which would overrule what briard tells it", k)
 		}
 	}
 }
