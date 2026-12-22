@@ -7,10 +7,12 @@
 #     directory the node made for its socket
 #   3 the app's stop stops it, cleanly, with its socket and its proxy, and the port is free
 #   4 the next converge holds the port again and starts nothing behind it
+#   5 the machine shuts down promptly, the app stopped by its chain, a client still connecting
 #
 # Failable both ways: 1 fails if the pod's start brings the container (StartWithPod), 2 if the
 # socket's directory is not the image user's (`:U`) or the proxy connects before the socket is
-# there, 3 if a stop of the socket leaves the container running.
+# there, 3 if a stop of the socket leaves the container running, 5 if the socket is ordered before
+# the unit that stops it (its default ordering).
 { pkgs, guestModule }:
 
 let
@@ -64,6 +66,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import json
+    import time
     ${h.fixtureHelpers}
     unit = "briard-${app}-door"
     VIP = "192.168.1.100"
@@ -115,5 +118,21 @@ pkgs.testers.runNixOSTest {
     node1.wait_until_succeeds(f"systemctl is-active {unit}.proxy.socket", timeout=60)
     assert state(f"{unit}.service") == "inactive", f"converge started the container: {state(f'{unit}.service')}"
     print("### 4 converged again: the port held, the container not running")
+
+    # === 5 The machine's shutdown does not wait on the socket ==============================
+    # Every unit has a stop queued then, and `briard-apps` stops the app from its own ExecStop:
+    # a socket ordered before it would wait for it while it waits for the socket, until its 90 s
+    # stop timeout. A client is connected throughout, as Home Assistant is to its Matter Server.
+    node1.succeed("timeout 120 socat -u TCP:127.0.0.1:${toString port} STDOUT")
+    node1.succeed("systemd-run -p DefaultDependencies=no -- bash -c 'while :; do socat -u TCP:127.0.0.1:${toString port} STDOUT; sleep 0.2; done'")
+    began = time.monotonic()
+    node1.shutdown()
+    took = time.monotonic() - began
+    assert took < 45, f"the shutdown took {took:.0f} s"
+    node1.start()
+    node1.wait_for_unit("multi-user.target")
+    late = node1.succeed("journalctl -b -1 --no-pager | grep -E 'Stopping timed out|proxy.socket: Failed' || true").strip()
+    assert late == "", f"the shutdown left: {late}"
+    print(f"### 5 the machine shut down in {took:.0f} s with a client connecting")
   '';
 }

@@ -400,7 +400,18 @@ func Render(m manifest.Manifest, addr string) (Rendered, error) {
 			if out.SystemFiles == nil {
 				out.SystemFiles = map[string]string{}
 			}
+			// Not a socket's default ordering, which puts it before every ordinary unit, `briard-apps`
+			// included, and briard-apps stops it from its own ExecStop. At a shutdown every unit has
+			// a stop queued, so the socket's would wait for briard-apps while briard-apps waits for
+			// the socket, until its stop timeout (90 s, longer than the host waits for the guest).
+			// The shutdown's own stop is kept: with one queued, systemd drops a late connection
+			// where it would otherwise fail the socket on it.
 			out.SystemFiles[unit+".proxy.socket"] = join(
+				"[Unit]",
+				"DefaultDependencies=no",
+				"Conflicts=shutdown.target",
+				"Before=shutdown.target",
+				"",
 				"[Socket]",
 				"ListenStream=127.0.0.1:"+strconv.Itoa(c.Port),
 			)

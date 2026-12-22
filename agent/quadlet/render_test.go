@@ -880,7 +880,8 @@ func TestAContainerStartedOnConnectIsItsSockets(t *testing.T) {
 		t.Errorf("the Matter Server takes the app's start member:\n%s", matter)
 	}
 	if want := (map[string]string{
-		unit + ".proxy.socket": "[Socket]\nListenStream=127.0.0.1:5580\n",
+		unit + ".proxy.socket": "[Unit]\nDefaultDependencies=no\nConflicts=shutdown.target\nBefore=shutdown.target\n\n" +
+			"[Socket]\nListenStream=127.0.0.1:5580\n",
 		unit + ".proxy.service": "[Unit]\nRequires=" + unit + ".service\nAfter=" + unit + ".service\n\n[Service]\nExecStart=" +
 			socketProxy + " /run/" + unit + "/socket\n",
 	}); fmt.Sprint(r.SystemFiles) != fmt.Sprint(want) {
