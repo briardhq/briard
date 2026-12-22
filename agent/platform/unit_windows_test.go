@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -49,6 +50,22 @@ func TestUnitIsFoundByNameAfterTheLauncherLetsGo(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
+	// Who may end it, read off the kernel's object: the installer kills as an administrator what the
+	// agent started as SYSTEM, and what SYSTEM makes an administrator may only look at, unless both
+	// its rights and its label say otherwise. Read, not tried: this test's account made the job, so
+	// its own kill passes either way.
+	h, err := openJob(unit, windows.READ_CONTROL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION)
+	windows.CloseHandle(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := sd.String(), "D:P(A;;0x1f003f;;;SY)(A;;0x1f003f;;;BA)S:AI(ML;;NW;;;HI)"; got != want {
+		t.Errorf("the job's security = %s, want %s (all access to SYSTEM and an elevated administrator)", got, want)
+	}
 	if _, err := unitStop(unit); err != nil {
 		t.Fatal(err)
 	}

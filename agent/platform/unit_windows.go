@@ -52,6 +52,13 @@ const (
 	jobTerminate = 0x0008 // JOB_OBJECT_TERMINATE
 )
 
+// jobSDDL is who may use a unit's job: SYSTEM, which the agent runs as and makes it, and the
+// Administrators, whose installer and uninstall end a guest that does not power off. ⚠️ The label
+// is the half that lets them: Windows gives an object SYSTEM makes SYSTEM's own integrity level,
+// and no list of rights lets a lower one write to it, so an elevated administrator would find the
+// job and count it, and be refused the kill (measured). High is an elevated administrator's level.
+const jobSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;HI)"
+
 // OpenJobObjectW is not wrapped by x/sys/windows. CreateJobObject is, but it creates on a miss, and
 // a query that conjures the thing it asks about cannot answer "not there".
 var procOpenJobObjectW = windows.NewLazySystemDLL("kernel32.dll").NewProc("OpenJobObjectW")
@@ -112,8 +119,12 @@ func startTransient(_ context.Context, args []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	sd, err := windows.SecurityDescriptorFromString(jobSDDL)
+	if err != nil {
+		return nil, fmt.Errorf("the job's security descriptor: %w", err)
+	}
 	// Inheritable: the unit's process holds the handle that keeps the name (the file header says why).
-	jsa := windows.SecurityAttributes{InheritHandle: 1}
+	jsa := windows.SecurityAttributes{InheritHandle: 1, SecurityDescriptor: sd}
 	jsa.Length = uint32(unsafe.Sizeof(jsa))
 	job, err := windows.CreateJobObject(&jsa, name)
 	if err != nil {
@@ -230,14 +241,18 @@ func unitIsActive(_ context.Context, unit string) bool {
 // unitResetFailed has nothing to clear: a job with no processes and no handles is already gone.
 func unitResetFailed(string) {}
 
-// unitKill is `systemctl kill --signal=SIGKILL`: every process in the job, now.
-func unitKill(unit string) {
+// unitKill is `systemctl kill --signal=SIGKILL`: every process in the job, now. No job is nothing
+// to kill, and no error.
+func unitKill(unit string) error {
 	h, err := openJob(unit, jobTerminate)
+	if errors.Is(err, errNoJob) {
+		return nil
+	}
 	if err != nil {
-		return
+		return err
 	}
 	defer windows.CloseHandle(h)
-	_ = windows.TerminateJobObject(h, 1)
+	return windows.TerminateJobObject(h, 1)
 }
 
 // unitStopGrace bounds the wait for a killed job to empty. Termination is asynchronous; a process
@@ -245,9 +260,11 @@ func unitKill(unit string) {
 const unitStopGrace = 30 * time.Second
 
 // unitStop kills the job and waits for it to empty -- a job has no ExecStop to run first (the file
-// header says where the clean stop lives instead).
+// header says where the clean stop lives instead). A kill that was refused is waited out all the
+// same, since a guest asked to power off may still end by itself, and is what the error then says:
+// "still running after the kill" would name a kill that never happened.
 func unitStop(unit string) ([]byte, error) {
-	unitKill(unit)
+	killErr := unitKill(unit)
 	deadline := time.Now().Add(unitStopGrace)
 	for {
 		n, err := activeProcesses(unit)
@@ -255,6 +272,9 @@ func unitStop(unit string) ([]byte, error) {
 			return nil, nil
 		}
 		if time.Now().After(deadline) {
+			if killErr != nil {
+				return nil, fmt.Errorf("unit %s could not be killed, and still has %d processes %s later: %w", unit, n, unitStopGrace, killErr)
+			}
 			return nil, fmt.Errorf("unit %s still has %d processes %s after the kill (%v)", unit, n, unitStopGrace, err)
 		}
 		time.Sleep(200 * time.Millisecond)
