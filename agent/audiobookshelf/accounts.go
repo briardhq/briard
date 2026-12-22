@@ -62,8 +62,16 @@ const wordsFile = "/config/briard-phone"
 // tokenLife is how long a token briard signs for itself is good for: one check's requests.
 const tokenLife = 5 * time.Minute
 
-// ButtonText is the provider's button on Audiobookshelf's own login page.
-const ButtonText = "Briard"
+// ButtonText is the provider's button on Audiobookshelf's own login page and in its phone app, in
+// the words "On your phone" names the sign-in by.
+const ButtonText = "Sign in with OpenID"
+
+// mobileRedirects are where Audiobookshelf may hand a phone's sign-in back to: its own app, which
+// is all it allows unless told, and AudioBooth, the app an iPhone is recommended.
+var mobileRedirects = []string{"audiobookshelf://oauth", "audiobooth://oauth"}
+
+// mobileURIs is the settings' list of them.
+const mobileURIs = "authOpenIDMobileRedirectURIs"
 
 // ErrStale is a running Audiobookshelf that does not take a token signed with the secret in its
 // database: it took another database since it started, from a backup applied inside it, and
@@ -151,7 +159,8 @@ func (m Accounts) Ready(ctx context.Context, username string, p Provider) (strin
 		return "", fmt.Errorf("read Audiobookshelf's sign-in settings: %w", err)
 	}
 	want := p.settings()
-	same := hasBoth(now[methods])
+	redirects, hasOurs := withOurs(now[mobileURIs])
+	same := hasBoth(now[methods]) && hasOurs
 	for k, v := range want {
 		same = same && now[k] == v
 	}
@@ -159,7 +168,7 @@ func (m Accounts) Ready(ctx context.Context, username string, p Provider) (strin
 		return a.Username, nil
 	}
 	// Off with the new values, then on: the client is made again only at the second.
-	off := map[string]any{methods: []string{"local"}}
+	off := map[string]any{methods: []string{"local"}, mobileURIs: redirects}
 	maps.Copy(off, want)
 	for _, body := range []map[string]any{off, {methods: both}} {
 		if err := m.call(ctx, http.MethodPatch, "/api/auth-settings", a.token, body, nil); err != nil {
@@ -167,6 +176,28 @@ func (m Accounts) Ready(ctx context.Context, username string, p Provider) (strin
 		}
 	}
 	return a.Username, nil
+}
+
+// withOurs is a settings' list of redirect addresses with briard's among them, and whether they
+// were already. The household's own, for another app, stay; its "*" allows them all, and stands
+// alone.
+func withOurs(v any) (list []string, had bool) {
+	got, _ := v.([]any)
+	for _, u := range got {
+		if s, ok := u.(string); ok {
+			list = append(list, s)
+		}
+	}
+	if slices.Contains(list, "*") {
+		return list, true
+	}
+	had = true
+	for _, u := range mobileRedirects {
+		if !slices.Contains(list, u) {
+			list, had = append(list, u), false
+		}
+	}
+	return list, had
 }
 
 // hasBoth says a settings' list of methods is the password and the provider.

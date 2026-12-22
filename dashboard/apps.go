@@ -128,7 +128,7 @@ func init() {
 			clients: &phoneClients{Noun: "a player", Recommended: []phoneLink{
 				{"Audiobookshelf for Android", "https://play.google.com/store/apps/details?id=com.audiobookshelf.app"},
 				{"AudioBooth for iPhone", "https://apps.apple.com/app/id6753017503"},
-			}},
+			}, OpenID: true, Android: "audiobookshelf://start", IPhone: "audiobooth://start"},
 			phone: audiobookshelfPhone,
 			oidc: &oidcClient{
 				callbacks: audiobookshelf.Callbacks, secret: audiobookshelf.SecretPath,

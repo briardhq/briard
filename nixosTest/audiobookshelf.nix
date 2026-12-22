@@ -20,7 +20,10 @@
 #   5. the password "On your phone" shows (three words, kept beside its database) signs a phone's
 #      app in through the reverse proxy, and a wrong one does not;
 #   6. a rename inside it is followed: the provider names the account its own database calls its
-#      root, and the sign-in still lands on it.
+#      root, and the sign-in still lands on it;
+#   7. a phone, over https on the casa name: the sign-in as Audiobookshelf's own app and AudioBooth
+#      make it, each handed back to by its own address, signed in from the address that opened the
+#      QR code with no session, once, and from no other.
 { pkgs, guestModule, audiobookshelfFixture }:
 
 let
@@ -30,6 +33,14 @@ let
     replicated = false;
     resource = h.mkResource [ { name = "node1"; id = 0; } ];
   };
+  # The casa name's certificate, self-signed and long-lived (a cert minted in a derivation is
+  # reused from the store for as long as its inputs do not change).
+  casaCert = pkgs.runCommand "briard-test-casa-cert" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir -p $out
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -keyout $out/key.pem -out $out/fullchain.pem -days 36500 -subj "/CN=brave-elf.briard.casa" \
+      -addext "subjectAltName=DNS:brave-elf.briard.casa,DNS:*.brave-elf.briard.casa"
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "audiobookshelf";
@@ -39,14 +50,19 @@ pkgs.testers.runNixOSTest {
     {
       imports = [ node ];
       virtualisation.memorySize = 1536;
+      # Reads the code the dashboard draws for a phone.
+      environment.systemPackages = [ pkgs.zbar ];
     };
 
   testScript = ''
     ${h.fixtureHelpers}
-    import json, re, shlex, urllib.parse
+    import base64, hashlib, json, re, shlex, urllib.parse
     VIP = "192.168.1.100"
     ABS = "briard-audiobookshelf.local"
     CTR = "briard-audiobookshelf-app"
+    CASA = "brave-elf.briard.casa"
+    ABS_CASA = "audiobookshelf." + CASA
+    PHONE, OTHER = "192.168.1.50", "192.168.1.51"
 
     start_all()
     node1.wait_for_unit("multi-user.target")
@@ -115,7 +131,7 @@ pkgs.testers.runNixOSTest {
     assert code == 303 and (opened.scheme, opened.netloc, opened.path, opened.query) == ("http", ABS, "/audiobookshelf/auth/openid", "callback=/audiobookshelf/login"), f"open = {code} {hd} {body}"
     status = as_json(through_proxy("/status")[2])
     assert status["isInit"] is True and sorted(status["authMethods"]) == ["local", "openid"], f"after the open: {status}"
-    assert status["authFormData"]["authOpenIDAutoLaunch"] is False and status["authFormData"]["authOpenIDButtonText"] == "Briard", status["authFormData"]
+    assert status["authFormData"]["authOpenIDAutoLaunch"] is False and status["authFormData"]["authOpenIDButtonText"] == "Sign in with OpenID", status["authFormData"]
 
     def sign_in():
         """The sign-in a browser makes from where the open sent it, by the dashboard's
@@ -172,5 +188,64 @@ pkgs.testers.runNixOSTest {
     assert code == 200, f"the rename answered {code}: {body}"
     _, me2 = sign_in()
     assert me2["id"] == me["id"] and me2["username"] == "renamed", f"after a rename, signed in as {me2.get('username')} ({me2.get('id')})"
+
+    # (7) A phone. The casa name with its certificate, and two devices of the household by address.
+    node1.succeed("mkdir -p /var/lib/briard/tls && cp ${casaCert}/fullchain.pem ${casaCert}/key.pem /var/lib/briard/tls/")
+    node1.succeed("printf %s " + shlex.quote(json.dumps({"state": "registered", "name": CASA, "certUntil": "2099-01-01T00:00:00Z", "resolves": "yes"})) + " > /run/briard/dashboard/casa.json")
+    for addr in (PHONE, OTHER):
+        node1.succeed(f"ip addr add {addr}/32 dev lo")
+
+    def secure(host, path, source="", cookie="", extra=""):
+        """One request over https on the casa name, from an address: (status, headers, body)."""
+        c = f"-H 'Cookie: {cookie}'" if cookie else ""
+        s = f"--interface {source}" if source else ""
+        out = node1.succeed(f"curl -sS -D /tmp/h -o /tmp/b --resolve {host}:443:{VIP} --cacert /var/lib/briard/tls/fullchain.pem {s} {c} {extra} {shlex.quote('https://' + host + path)}; cat /tmp/h; echo ===; cat /tmp/b")
+        headers, _, body = out.partition("===\n")
+        return int(headers.splitlines()[0].split()[1]), headers, body
+
+    node1.wait_until_succeeds(f"curl -fsS -o /dev/null --resolve {ABS_CASA}:443:{VIP} --cacert /var/lib/briard/tls/fullchain.pem https://{ABS_CASA}/status", timeout=60)
+
+    def open_code():
+        """The QR code "On your phone" draws, read from its picture and opened from the phone."""
+        code, _, body = secure(CASA, "/phone/audiobookshelf", cookie=session, extra="-X POST -H 'HX-Request: true'")
+        shown = re.findall(r'<p class="key"[^>]*>([^<]*)</p>', body)
+        assert code == 200 and shown == ["https://" + ABS_CASA], f"On your phone over https = {code} {shown}: {body}"
+        png = re.findall(r'data:image/png;base64,([^"]+)"', body)[0].replace("&#43;", "+")
+        node1.succeed(f"echo {png} | base64 -d > /tmp/qr.png")
+        page = node1.succeed("zbarimg -q --raw /tmp/qr.png").strip()
+        assert page.startswith(f"https://{CASA}/copy/"), page
+        code, _, body = secure(CASA, page.removeprefix(f"https://{CASA}"), PHONE)
+        assert code == 200 and "Sign in there with OpenID" in body, f"the phone's page = {code}: {body}"
+
+    def phone_sign_in(app, refused=()):
+        """The sign-in a phone's app makes, to be handed back at `app`: the account it is, or None
+        when authorize refuses it. `refused` are the addresses it must refuse first."""
+        verifier = "v" * 64
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        ask = urllib.parse.urlencode({"response_type": "code", "redirect_uri": app, "code_challenge": challenge, "code_challenge_method": "S256", "state": "of-the-app", "client_id": "Audiobookshelf-App"})
+        code, hd, body = secure(ABS_CASA, "/auth/openid?" + ask, PHONE)
+        assert code == 302, f"Audiobookshelf started no sign-in for {app}: {code} {body}"
+        at, own = urllib.parse.urlparse(header(hd, "Location")), cookies(hd)
+        assert at.scheme == "https" and at.netloc == CASA and at.path == "/oidc/audiobookshelf/authorize", f"sent to authorize at {at.geturl()}"
+        for addr in refused:
+            code, hd, _ = secure(CASA, at.path + "?" + at.query, addr)
+            assert code == 401 and "location:" not in hd.lower(), f"authorize from {addr} = {code} {hd}"
+        code, hd, _ = secure(CASA, at.path + "?" + at.query, PHONE)
+        if code == 401:
+            return None
+        back = urllib.parse.urlparse(header(hd, "Location"))
+        assert code == 302 and back.netloc == ABS_CASA and back.path == "/auth/openid/mobile-redirect", f"authorize = {code} {hd}"
+        code, hd, body = secure(ABS_CASA, back.path + "?" + back.query, PHONE)
+        assert code == 302 and header(hd, "Location").startswith(app + "?"), f"handed back = {code} {hd} {body}"
+        got = urllib.parse.parse_qs(urllib.parse.urlparse(header(hd, "Location")).query)
+        ask = urllib.parse.urlencode({"state": got["state"][0], "code": got["code"][0], "code_verifier": verifier})
+        code, _, body = secure(ABS_CASA, "/auth/openid/callback?" + ask, PHONE, cookie=own)
+        assert code == 200, f"the app's code was refused: {code} {body}"
+        return as_json(body)["user"]["id"]
+
+    for app in ("audiobookshelf://oauth", "audiobooth://oauth"):
+        open_code()
+        assert phone_sign_in(app, refused=[OTHER]) == me["id"], f"{app} is another user"
+        assert phone_sign_in(app) is None, f"one code signed {app} in twice"
   '';
 }

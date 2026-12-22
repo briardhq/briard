@@ -6,8 +6,9 @@
 // dashboard with no dialog. Its own "open the provider by yourself" setting stays off, because
 // its phone app reads the same setting and would leave its own sign-in for the provider's the
 // moment it connects; the dashboard's link starts the sign-in at its server instead (OpenPath). A
-// phone's app signs in with Audiobookshelf's own password (accounts.go), on every path: nothing
-// of it is gated, and it checks every request itself.
+// phone's app signs in by the provider too, over https, which is all it takes it by; over http it
+// signs in with Audiobookshelf's own password (accounts.go). Nothing of it is gated, and it checks
+// every request itself.
 //
 // Nothing of its sign-in is in its environment: Audiobookshelf keeps those settings in its own
 // database and takes them through its API, so the dashboard writes them there (accounts.go). What

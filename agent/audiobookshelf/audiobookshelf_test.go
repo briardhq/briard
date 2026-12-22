@@ -355,3 +355,34 @@ func TestPrepareKeepsTheBootsSecret(t *testing.T) {
 		t.Errorf("another app's manifest: %v", err)
 	}
 }
+
+// Audiobookshelf hands a phone's sign-in back only to the addresses it lists: its own app's and
+// AudioBooth's are added to whatever the household has there, once, and its "*", which allows
+// them all and which Audiobookshelf refuses beside another, is left alone.
+func TestThePhonesAppsAreAmongTheRedirects(t *testing.T) {
+	const own, booth = "audiobookshelf://oauth", "audiobooth://oauth"
+	for _, tc := range []struct {
+		has, want []any
+	}{
+		{nil, []any{own, booth}},
+		{[]any{own}, []any{own, booth}},
+		{[]any{"another://app"}, []any{"another://app", own, booth}},
+		{[]any{booth, own}, []any{booth, own}},
+		{[]any{"*"}, []any{"*"}},
+	} {
+		f, m := newFake(t)
+		if _, err := m.Ready(context.Background(), "kostas", provider); err != nil {
+			t.Fatal(err)
+		}
+		f.settings[mobileURIs], f.patched = tc.has, nil
+		if _, err := m.Ready(context.Background(), "kostas", provider); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(f.settings[mobileURIs]); got != fmt.Sprint(tc.want) {
+			t.Errorf("from %v the redirects are %s, want %v", tc.has, got, tc.want)
+		}
+		if wrote := len(f.patched) > 0; wrote != (len(tc.has) != len(tc.want)) {
+			t.Errorf("from %v the settings were written: %v", tc.has, wrote)
+		}
+	}
+}
