@@ -212,9 +212,13 @@ func newRouter(current func() *routing, fallback *url.URL) *router {
 			// The dashboard is ours: built for this proxy, and it needs the scheme the browser
 			// used -- a Secure cookie set over plain http would never come back, and the Home
 			// Assistant origin it hands the browser must match. So X-Forwarded-Proto goes to the
-			// dashboard always, on the forward the table did not choose.
+			// dashboard always, on the forward the table did not choose. The client's address goes
+			// with it: a phone's app is signed in from the address its code was opened from.
 			if p.fallback != nil && r.Out.URL.Host == p.fallback.Host {
 				r.Out.Header.Set("X-Forwarded-Proto", schemeOf(r.In))
+				if ip, _, err := net.SplitHostPort(r.In.RemoteAddr); err == nil {
+					r.Out.Header.Set("X-Forwarded-For", ip)
+				}
 			}
 		},
 	}

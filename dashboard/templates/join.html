@@ -1,9 +1,10 @@
 {{/* THE DOOR: what an untrusted browser sees. No sidebar -- reaching this port is not
-     authentication, and the page says nothing about what is installed. */}}
+     authentication, and the page says nothing about what is installed. An app's sign-in from a
+     phone with no window open (window.go) is the same door, for that app alone and back to it. */}}
 {{define "refused"}}{{template "head" (shell "" false)}}
-<header class="page-head"><h1>Briard</h1><p>This browser is not yet trusted by this home.</p></header>
-<div class="card"><section><form method="post" action="/join"><button type="submit" class="btn">Ask a trusted device to let me in</button></form>
-<p class="note">Or, on the machine that runs Briard, run <code>sudo briard open</code> and open the address it prints.</p></section></div>
+{{if .App}}<header class="page-head"><h1>Sign in to {{.App}}</h1><p>Scan the code under “On your phone” on the dashboard, then sign in again.</p></header>{{else}}<header class="page-head"><h1>Briard</h1><p>This browser is not yet trusted by this home.</p></header>{{end}}
+<div class="card"><section><form method="post" action="/join">{{with .To}}<input type="hidden" name="to" value="{{.}}">{{end}}<button type="submit" class="btn">Ask a trusted device to let me in</button></form>
+{{if not .App}}<p class="note">Or, on the machine that runs Briard, run <code>sudo briard open</code> and open the address it prints.</p>{{end}}</section></div>
 {{template "foot" (shell "" false)}}{{end}}
 
 {{define "join"}}{{template "head" (shell "" (not .Expired))}}

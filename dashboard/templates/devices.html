@@ -7,6 +7,9 @@
   </tbody></table></div>
   {{range .Apps}}{{with .HA}}<p class="note">Revoking here does not sign a device out of Home Assistant; end those sessions in <a href="{{.URL}}profile/security" target="_blank" rel="noopener">your Home Assistant profile</a>.</p>{{end}}{{end}}
   </section></div>
+  {{with .PhoneSignIns}}<div class="card wide" id="phone-sign-ins"><header><h2>Phone sign-ins</h2><p>Apps on a phone that signed in after its code was scanned. To sign one out, use the app itself.</p></header><section><div class="table-container"><table class="table"><thead><tr><th>App</th><th>From</th><th>When</th></tr></thead><tbody>
+    {{range .}}<tr><td>{{.App}}{{if .Refused}} <span class="badge" data-variant="destructive">{{if gt .Refused 1}}{{.Refused}} tries {{end}}refused</span>{{end}}</td><td>{{.What}}</td><td>{{.When}}</td></tr>{{end}}
+  </tbody></table></div></section></div>{{end}}
   <div class="card"><header><h2>Let a new device in</h2><p>Open Briard on it and enter the code its screen shows.</p></header><section>
     <form method="post" action="/devices/approve" class="field" id="approve"><label class="label" for="code">Code</label><input class="input" id="code" name="code" inputmode="numeric" autocomplete="off" pattern="[0-9 -]*" placeholder="123 456" required></form>
   </section><footer><button type="submit" class="btn" form="approve">Approve</button></footer></div>

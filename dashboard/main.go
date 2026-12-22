@@ -221,9 +221,11 @@ type app struct {
 	// otherwise (inContainer).
 	appLocks sync.Map
 	appExec  map[string]func(ctx context.Context, stdin string, args ...string) ([]byte, error)
-	// copyPages are the live tokens of the phone's copy page (copy.go), under copyMu.
+	// copyPages are the live tokens of the phone's copy page (copy.go), under copyMu, each with
+	// its sign-in window (window.go); tries are the authorizes that found none, under mu.
 	copyMu    sync.Mutex
 	copyPages map[string]copyPage
+	tries     []try
 	// oidcCodes and oidcTokens are the provider's sign-ins on their way (oidc.go), by code and by
 	// access token, under mu; oidcKeyPath is the boot's signing key, read once into key and kid.
 	oidcCodes, oidcTokens map[string]oidcGrant
@@ -465,7 +467,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (a *app) refuse(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusUnauthorized)
-	_ = page.ExecuteTemplate(w, "refused", nil)
+	_ = page.ExecuteTemplate(w, "refused", refusedView{})
 }
 
 // refuseCode is a code that opens nothing: spent, unparseable, expired, or wrong. A browser that
@@ -580,10 +582,12 @@ func (a *app) deviceOf(tok, app string) (device, bool) {
 // hashed: the file replicates, and a hash is all a check needs.
 type registry struct {
 	Devices []device `json:"devices"`
+	// SignIns are the last sign-ins of phones' apps by a window (window.go), oldest first.
+	SignIns []signIn `json:"signIns,omitempty"`
 }
 
 // device is one trusted browser, or one app's session on a phone ("On your phone" for a web app,
-// copy.go): App names the app and AppHash is its token's hash, with Hash empty. The hash sits
+// copy.go, or an app's sign-in let in by its code, ask): App names the app and AppHash is its token's hash, with Hash empty. The hash sits
 // under a key of its own so that a dashboard older than the field, which compares Hash alone,
 // never reads an app's session as a whole device.
 type device struct {
@@ -696,10 +700,13 @@ type pending struct {
 	agent  string    // the asker's user agent, the device's label once trusted
 	asked  time.Time // the clock the TTL runs on, approved or not
 	token  string    // the session token, from approval until the asker collects it
+	app    string    // the one app it asks to sign in to, "" for a whole device
+	to     string    // that app's authorize, where it goes once let in; "" for the home page
 }
 
 // ask opens a request: a code for the screen, a cookie for the collection, a bound on how many
-// may wait. Called without the lock held.
+// may wait. Asked from an app's sign-in (window.go), it is for that app alone and goes back to it.
+// Called without the lock held.
 func (a *app) ask(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -723,7 +730,11 @@ func (a *app) ask(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	a.pending[code] = &pending{code: code, secret: hashToken(secret), agent: r.UserAgent(), asked: a.now()}
+	p := &pending{code: code, secret: hashToken(secret), agent: r.UserAgent(), asked: a.now()}
+	if to := r.FormValue("to"); authorizeOf(to) != "" {
+		p.app, p.to = authorizeOf(to), to
+	}
+	a.pending[code] = p
 	http.SetCookie(w, &http.Cookie{
 		Name: joinCookie, Value: secret, Path: "/join",
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: scheme(r) == "https",
@@ -761,7 +772,7 @@ func (a *app) wait(w http.ResponseWriter, r *http.Request) {
 			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: scheme(r) == "https",
 			Expires: a.now().Add(365 * 24 * time.Hour),
 		})
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, cmp.Or(p.to, "/"), http.StatusSeeOther)
 	default:
 		_ = page.ExecuteTemplate(w, "join", joinView{Code: p.code[:3] + " " + p.code[3:]})
 	}
@@ -799,7 +810,7 @@ func (a *app) approve(w http.ResponseWriter, r *http.Request) {
 	// Nothing is replaced: this request's cookie is the approver's, which keeps its own row, and
 	// the device being registered is the asker's -- untrusted by definition, or it would not be
 	// at the form.
-	if err := a.addDevice(tok, p.agent, "", ""); err != nil {
+	if err := a.addDevice(tok, p.agent, "", p.app); err != nil {
 		log.Printf("dashboard: register approved device: %v", err)
 		http.Error(w, "could not register the device\n", http.StatusInternalServerError)
 		return
@@ -939,6 +950,8 @@ type view struct {
 	// Installing is the app on its way while Stage is "installing".
 	Installing *appView
 	Devices    []deviceView
+	// PhoneSignIns are the phones' sign-ins by a window, and the tries refused (window.go).
+	PhoneSignIns []phoneSignInView
 	// Casa is the household's name (casa.go).
 	Casa *casaView
 	// Alerts is the host's alert list (alerts.go), or the banner that its agent is away.
@@ -1178,6 +1191,7 @@ func (a *app) view(ctx context.Context, r *http.Request, self device) view {
 			v.Devices = append(v.Devices, dv)
 		}
 	}
+	v.PhoneSignIns = a.phoneSignIns(reg)
 	routed := a.installedApps()
 	v.Casa = a.casaState()
 	if v.Casa != nil {

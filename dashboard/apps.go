@@ -68,10 +68,10 @@ var appEntries map[string]appEntry
 func init() {
 	appEntries = map[string]appEntry{
 		hass.Name: {
-			clients: &phoneClients{"Home Assistant", []phoneLink{
+			clients: &phoneClients{Noun: "Home Assistant", Recommended: []phoneLink{
 				{"Android", "https://play.google.com/store/apps/details?id=io.homeassistant.companion.android"},
 				{"iPhone", "https://apps.apple.com/app/home-assistant/id1099568401"},
-			}, nil, false, false},
+			}},
 			phone: homeAssistantPhone,
 		},
 		files.Name: {
@@ -98,11 +98,11 @@ func init() {
 			admin: func(a *app, ctx context.Context, _ routes.App, _ account) (string, bool, error) {
 				return navidrome.Admin(ctx, a.inContainer(navidrome.Name, navidrome.Container, ""))
 			},
-			clients: &phoneClients{"a player", []phoneLink{
+			clients: &phoneClients{Noun: "a player", Recommended: []phoneLink{
 				{"Symfonium for Android", "https://symfonium.app/"},
 				{"Tempus for Android", "https://eddyizm.github.io/tempus/"},
 				{"Amperfy for iPhone", "https://apps.apple.com/app/amperfy-music/id1530145038"},
-			}, &phoneLink{"Other players", "https://www.navidrome.org/apps/"}, false, false},
+			}, Others: &phoneLink{"Other players", "https://www.navidrome.org/apps/"}},
 			phone: navidromePhone,
 		},
 		freshrss.Name: {
@@ -111,17 +111,17 @@ func init() {
 				user, err := freshrss.Admin(ctx, a.inContainer(freshrss.Name, freshrss.Container, freshrss.User))
 				return user, false, err
 			},
-			clients: &phoneClients{"a reader", []phoneLink{
+			clients: &phoneClients{Noun: "a reader", Recommended: []phoneLink{
 				{"Capy Reader for Android", "https://capyreader.com/"},
 				{"NetNewsWire for iPhone", "https://netnewswire.com/"},
-			}, &phoneLink{"Other readers", "https://github.com/FreshRSS/FreshRSS#apis--native-apps"}, false, false},
+			}, Others: &phoneLink{"Other readers", "https://github.com/FreshRSS/FreshRSS#apis--native-apps"}},
 			phone: freshrssPhone,
 		},
 		audiobookshelf.Name: {
-			clients: &phoneClients{"a player", []phoneLink{
+			clients: &phoneClients{Noun: "a player", Recommended: []phoneLink{
 				{"Audiobookshelf for Android", "https://play.google.com/store/apps/details?id=com.audiobookshelf.app"},
 				{"AudioBooth for iPhone", "https://apps.apple.com/app/id6753017503"},
-			}, nil, false, false},
+			}},
 			phone: audiobookshelfPhone,
 			oidc: &oidcClient{
 				callbacks: audiobookshelf.Callbacks, secret: audiobookshelf.SecretPath,
@@ -129,9 +129,9 @@ func init() {
 			},
 		},
 		docker.Name: {
-			clients: &phoneClients{"Arcane Mobile", []phoneLink{
+			clients: &phoneClients{Noun: "Arcane Mobile", Recommended: []phoneLink{
 				{"Android and iPhone", "https://getarcane.app/docs/settings/mobile-app"},
-			}, nil, false, false},
+			}},
 			phone: dockerPhone,
 			oidc: &oidcClient{
 				callbacks: docker.Callbacks, secret: docker.SecretPath,

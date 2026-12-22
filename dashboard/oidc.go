@@ -3,14 +3,16 @@ package main
 // The provider: sign-in for an app that takes its user from an OpenID Connect provider and from
 // nothing a reverse proxy can set. The dashboard is that provider, and its session is the
 // sign-in: a browser this dashboard trusts is sent back to the app with a code, with no dialog,
-// as a gated app opens with none (gate.go). It signs in browsers. A client app on a phone keeps
-// the app's own password ("On your phone", phone.go).
+// as a gated app opens with none (gate.go). A client app on a phone that can sign in by a provider
+// does so here too, through the browser it opens; one that cannot keeps the app's own password
+// ("On your phone", phone.go).
 //
 // One client per app, named by the app's catalog name, under /oidc/<app>/:
 //
 //   - authorize, loaded by the browser on one of the dashboard's own names. A trusted browser
 //     gets a one-time code, bound to the client, the redirect address and the PKCE challenge,
-//     and good for a minute; any other gets the ordinary refusal. The redirect address must be
+//     and good for a minute; any other is a phone's app, signed in by the window its QR code
+//     opened or by a trusted device's word (window.go). The redirect address must be
 //     one of the app's own names in the routing table, at a path the app's entry lists, so a
 //     code goes nowhere else.
 //   - token, userinfo and jwks, asked by the app itself from the pod, through the reverse proxy.
@@ -208,8 +210,10 @@ func (a *app) oidcAuthorize(w http.ResponseWriter, r *http.Request, s routes.App
 		http.Redirect(w, r, base+r.URL.RequestURI(), http.StatusSeeOther)
 		return
 	}
-	if _, ok := a.deviceOf(sessionToken(r), s.Name); !ok {
-		a.refuse(w, r)
+	// A browser with no session is a phone's app signing in: its window stands for one (window.go).
+	_, trusted := a.deviceOf(sessionToken(r), s.Name)
+	if !trusted && !a.window(s.Name, clientAddr(r), false) {
+		a.refuseSignIn(w, r, s.Name)
 		return
 	}
 	acct, err := a.account()
@@ -231,6 +235,16 @@ func (a *app) oidcAuthorize(w http.ResponseWriter, r *http.Request, s routes.App
 	if err != nil {
 		http.Error(w, "could not sign in\n", http.StatusInternalServerError)
 		return
+	}
+	if !trusted {
+		// Closed by this sign-in, or by another since it was found open.
+		if !a.window(s.Name, clientAddr(r), true) {
+			a.refuseSignIn(w, r, s.Name)
+			return
+		}
+		if err := a.keepSignIn(s.Name, r.UserAgent()); err != nil {
+			log.Printf("dashboard: list a phone's sign-in to %s: %v", s.Name, err)
+		}
 	}
 	a.mu.Lock()
 	a.sweepGrants()
@@ -439,6 +453,9 @@ func (a *app) openProvided(w http.ResponseWriter, r *http.Request, name string) 
 	s, ok := routedApp(a.routesPath, name)
 	if c == nil || !ok {
 		http.NotFound(w, r)
+		return
+	}
+	if a.sayNeedsHTTPS(w, r, name) {
 		return
 	}
 	acct, err := a.account()

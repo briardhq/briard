@@ -19,6 +19,10 @@ package main
 // clients carries the token anywhere, and it clears itself on the phone when the token runs out,
 // so a phone left on it stops showing the password when the server would stop serving it.
 //
+// A client that signs in by the provider (Audiobookshelf's, Actual Budget's) is given the address
+// alone, and opening its page opens its sign-in window (window.go). The page's Open is a shortcut:
+// nothing depends on whether the app was opened by it.
+//
 // A web app's page (Mealie, Files: installed on the phone from its own page, with no client and
 // nothing to copy) has an Open button instead. The press, a POST that no preview sends, spends the
 // token on a session of that app alone, listed in Trusted devices beside the browsers and revoked
@@ -52,6 +56,9 @@ type copyPage struct {
 	app   string
 	view  phoneView
 	until time.Time
+	// The page's sign-in window (window.go): the address that opened the page, and until when.
+	from  string
+	armed time.Time
 }
 
 // copyScript is the Copy buttons, in the dialog and on the copy page: the clipboard API where the
@@ -172,6 +179,10 @@ func (a *app) serveCopy(w http.ResponseWriter, r *http.Request, tok string) {
 	if ok && !a.now().Before(p.until) {
 		delete(a.copyPages, tok)
 		ok = false
+	}
+	if ok && p.view.Clients.OpenID {
+		a.arm(tok, clientAddr(r))
+		p.view.OpenApp = p.view.Clients.openLink(r.UserAgent())
 	}
 	a.copyMu.Unlock()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

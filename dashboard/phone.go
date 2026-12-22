@@ -2,9 +2,8 @@ package main
 
 // "On your phone": what a client app on another device signs in to an app with -- its address, a
 // username and a password -- shown in a dialog to copy, beside the app's Open, with a link to the
-// clients the app's project lists. Three apps have one, and two web apps a different dialog
-// (below). Navidrome (agent/navidrome): a phone's music
-// app speaks its Subsonic API, on the one path the reverse proxy leaves open. FreshRSS
+// clients the app's project lists. A client that signs in with OpenID, and a web app, have
+// dialogs of their own (below). Navidrome (agent/navidrome): a phone's music app speaks its Subsonic API, on the one path the reverse proxy leaves open. FreshRSS
 // (agent/freshrss): a phone's feed reader speaks its Google Reader API, likewise, with three words
 // kept in FreshRSS's data. Home Assistant: its companion app signs in on Home Assistant's own
 // login page, with the owner's username and four words the in-HA integration keeps (agent/hass).
@@ -16,6 +15,11 @@ package main
 //
 // The address is the household's casa name once it resolves with a certificate, the one a phone
 // reaches from away too; the app's `.local` name before that.
+//
+// Where the app's client can sign in by OpenID Connect, the dialog gives the address alone and the
+// third step says to sign in by it: the QR code's page opens the window that signs it in
+// (window.go), so there is no username or password to copy. Audiobookshelf's and Actual Budget's
+// do.
 //
 // Mealie and Files are web apps a phone installs from their own page, with no client worth
 // recommending over them. Their steps are to open the app on the phone -- signed in by a session
@@ -33,6 +37,7 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -51,6 +56,34 @@ type phoneClients struct {
 	Others      *phoneLink
 	Web         bool
 	Shortcut    bool
+	// OpenID says the recommended clients sign in by the provider: they are given the address
+	// alone. By https only, which is all they take it by; by http they are given a password.
+	OpenID bool
+	// Android and IPhone are addresses of the clients' own that open one on that phone, "" for
+	// none.
+	Android, IPhone string
+}
+
+// openLink is the address that opens the client on the phone whose browser says it is ua. On
+// Android it is an intent, which goes to the client's store page when none is installed; an iPhone
+// has nothing of the kind, so there the first step's links are the way to install one. "" for any
+// other browser, which is not a phone's.
+func (c phoneClients) openLink(ua string) template.URL {
+	scheme, rest, ok := strings.Cut(c.Android, "://")
+	switch {
+	case ok && strings.Contains(ua, "Android"):
+		store := ""
+		for _, l := range c.Recommended {
+			if strings.HasPrefix(l.URL, "https://play.google.com/") {
+				store = "S.browser_fallback_url=" + url.QueryEscape(l.URL) + ";"
+				break
+			}
+		}
+		return template.URL("intent://" + rest + "#Intent;scheme=" + scheme + ";" + store + "end")
+	case strings.Contains(ua, "iPhone") || strings.Contains(ua, "iPad"):
+		return template.URL(c.IPhone)
+	}
+	return ""
 }
 
 // phoneLink is one link: its words and where it goes.
@@ -75,6 +108,8 @@ type phoneView struct {
 	// HTTPS is a web app's address by https, the only one a phone installs a web app from;
 	// by http the steps are a shortcut's.
 	HTTPS bool
+	// OpenApp opens the client on the phone, on the copy page of one with a link of its own.
+	OpenApp template.URL
 }
 
 // phone answers the button: the dialog for htmx, which adds it to the page and opens it
@@ -82,11 +117,15 @@ type phoneView struct {
 // and FreshRSS, `?new` is the dialog's "New password", which sets new words first.
 func (a *app) phone(w http.ResponseWriter, r *http.Request, name string) {
 	e := appEntries[name]
-	if e.clients == nil || (e.phone == nil && !e.clients.Web) {
+	if e.clients == nil || (e.phone == nil && !e.clients.Web && !e.clients.OpenID) {
 		http.NotFound(w, r)
 		return
 	}
+	if a.sayNeedsHTTPS(w, r, name) {
+		return
+	}
 	clients := *e.clients
+	clients.OpenID = clients.OpenID && a.casaCertified()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	v := phoneView{Name: name, Title: a.appTitle(name), Clients: clients}
@@ -100,6 +139,18 @@ func (a *app) phone(w http.ResponseWriter, r *http.Request, name string) {
 		// Nothing to copy: the app is opened, then installed where its address is https.
 		v.Address = a.phoneAddress(s)
 		v.HTTPS = strings.HasPrefix(v.Address, "https://")
+	} else if clients.OpenID {
+		s, ok := routedApp(a.routesPath, name)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		// The client may be the first to reach the app since it was installed or last started.
+		v.Address = a.phoneAddress(s)
+		var acct account
+		if acct, err = a.account(); err == nil {
+			_, err = e.oidc.user(a, ctx, s, acct)
+		}
 	} else {
 		v.Address, v.Username, v.Password, err = e.phone(a, ctx, r.URL.Query().Has("new"))
 		if errors.Is(err, errNotInstalled) {
@@ -107,7 +158,7 @@ func (a *app) phone(w http.ResponseWriter, r *http.Request, name string) {
 			return
 		}
 	}
-	v.Replace = err == nil && v.Password == "" && !clients.Web
+	v.Replace = err == nil && v.Password == "" && !clients.Web && !clients.OpenID
 	v.Settings = r.URL.Query().Has("new")
 	if err != nil {
 		log.Printf("dashboard: %s on a phone: %v", name, err)

@@ -60,7 +60,8 @@
 {{end}}
 
 {{/* ON YOUR PHONE (phone.go): what a phone's client signs in with, as two steps -- the client to
-     install, then the fields to copy, each with its Copy button; for a web app, Open and the lines
+     install, then the fields to copy, each with its Copy button (for a client that signs in with
+     OpenID the address alone, and a third step that says so, with Open the app on the phone); for a web app, Open and the lines
      that install it on the home screen (by https only; by `.local`, the line that says so) -- and
      the QR code of the phone's copy page (copy.go), which shows the same steps, its Open spending
      the page on a session of that app alone. In a dialog over the page, one view at a time with a
@@ -73,12 +74,13 @@
     {{else}}<li><h3>Install on your home screen</h3><p>Android: ⋮ › Install and create shortcut › Install</p><p>iPhone: Share › Add to Home Screen</p></li>{{end}}
   </ol>{{else}}<ol class="steps">
     <li><h3>Install {{.Clients.Noun}}</h3><p>{{range $i, $c := .Clients.Recommended}}{{if $i}} · {{end}}<a href="{{$c.URL}}" target="_blank" rel="noopener noreferrer">{{$c.Label}}</a>{{end}}{{with .Clients.Others}} · <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Label}}</a>{{end}}</p></li>
-    <li><h3>Copy these settings into it</h3><div class="item-group">
+    <li><h3>Copy {{if .Clients.OpenID}}the address{{else}}these settings{{end}} into it</h3><div class="item-group">
       {{template "copy-field" (copyField "copy-address" "Address" .Address)}}
-      {{template "copy-field" (copyField "copy-username" "Username" .Username)}}
+      {{with .Username}}{{template "copy-field" (copyField "copy-username" "Username" .)}}{{end}}
       {{if .Replace}}<div class="item"><section><h3>Password</h3><form method="post" action="/phone/{{.Name}}?new" hx-post="/phone/{{.Name}}?new" hx-target="closest dialog" hx-swap="outerHTML"><button type="submit" class="btn" data-variant="outline">New password</button></form></section></div>
       {{else}}{{with .Password}}{{template "copy-field" (copyField "copy-password" "Password" .)}}{{end}}{{end}}
-    </div></li>
+    </div></li>{{if .Clients.OpenID}}
+    <li><h3>Sign in there with OpenID</h3>{{with .OpenApp}}<a class="btn" href="{{.}}">Open the app</a>{{end}}</li>{{end}}
   </ol>{{end}}{{end}}
 {{define "phone-scan"}}{{with .QR}}<div class="scan"><p>Scan with your phone's camera</p><img class="qr" src="{{.}}" alt="A code that opens these settings on your phone"></div>{{end}}{{end}}
 {{define "phone-dialog"}}<dialog class="dialog phone" aria-labelledby="phone-title"{{if .Settings}} data-start="settings"{{end}}><div><header><h2 id="phone-title">{{.Title}} on your phone</h2></header><section>{{template "phone-scan" .}}<div class="settings">{{template "phone-steps" .}}</div></section><footer>{{if .QR}}<button type="button" class="btn" data-variant="outline" data-turn>Show settings</button>{{end}}<form method="dialog"><button type="submit" class="btn" autofocus>Done</button></form></footer></div></dialog>{{end}}

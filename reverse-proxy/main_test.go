@@ -443,6 +443,27 @@ func TestProxyDropsAClientsOwnAddressHeaders(t *testing.T) {
 	}
 }
 
+// The dashboard is told the address the proxy saw, never one the client claims: a phone's app is
+// signed in by it.
+func TestProxyTellsTheDashboardTheClientsAddress(t *testing.T) {
+	var seen []string
+	dash := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r.Header.Values("X-Forwarded-For") }))
+	defer dash.Close()
+	u, _ := url.Parse(dash.URL)
+	srv := httptest.NewServer(newRouter(fixed(routes.Table{}), u))
+	defer srv.Close()
+	req, _ := http.NewRequest("GET", srv.URL+"/", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(seen) != 1 || seen[0] != "127.0.0.1" {
+		t.Errorf("the dashboard was told %v, want the address the request came from", seen)
+	}
+}
+
 // genCert writes a self-signed cert/key (with the given serial, to tell reloads apart) to
 // the paths, stamped with mtime mt so the reloader's mtime check is deterministic.
 func genCert(t *testing.T, certPath, keyPath string, serial int64, mt time.Time) {

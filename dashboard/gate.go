@@ -60,26 +60,34 @@ type needsHTTPS struct {
 	Registered  bool
 }
 
-// openGated sends a trusted browser to a gated app, signed in. An app that runs only over https,
-// on a node whose casa name is not ready, is not opened: the dialog says why, and leads to Secure
-// access (a page of its own without a script, which is also where the gate sends a browser).
+// sayNeedsHTTPS answers for an app that runs only over https on a node whose casa name is not
+// ready, and says whether it did: the dialog says why, and leads to Secure access (a page of its
+// own without a script).
+func (a *app) sayNeedsHTTPS(w http.ResponseWriter, r *http.Request, name string) bool {
+	if !appEntries[name].https || a.casaCertified() {
+		return false
+	}
+	tmpl := "needs-https-page"
+	if r.Header.Get("HX-Request") == "true" {
+		tmpl = "needs-https-dialog"
+	}
+	v := needsHTTPS{Name: name, Title: a.appTitle(name), Registered: a.hostCasa().State == casa.ClaimRegistered}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := page.ExecuteTemplate(w, tmpl, v); err != nil {
+		log.Printf("dashboard: render %s: %v", tmpl, err)
+	}
+	return true
+}
+
+// openGated sends a trusted browser to a gated app, signed in.
 func (a *app) openGated(w http.ResponseWriter, r *http.Request, name string) {
 	s, ok := gatedApps(a.routesPath)[name]
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if appEntries[name].https && !a.casaCertified() {
-		tmpl := "needs-https-page"
-		if r.Header.Get("HX-Request") == "true" {
-			tmpl = "needs-https-dialog"
-		}
-		v := needsHTTPS{Name: name, Title: a.appTitle(name), Registered: a.hostCasa().State == casa.ClaimRegistered}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		if err := page.ExecuteTemplate(w, tmpl, v); err != nil {
-			log.Printf("dashboard: render %s: %v", tmpl, err)
-		}
+	if a.sayNeedsHTTPS(w, r, name) {
 		return
 	}
 	scheme, host := a.nameFor(r, s)
