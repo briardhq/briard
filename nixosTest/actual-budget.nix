@@ -16,7 +16,9 @@
 #   5. a phone: the QR code "On your phone" draws, read back from its picture, opened from one
 #      address, signs Actual's own app in from that address with no session, once, and from no
 #      other -- which is also what says the dashboard sees a client's own address;
-#   6. a secret that changed, as it does with every boot, is told to Actual by the sign-in itself.
+#   6. with no window, quick-connect: the refused page's code, approved on a trusted device, takes
+#      the phone back to the sign-in it left and through it, and lets it into that app alone;
+#   7. a secret that changed, as it does with every boot, is told to Actual by the sign-in itself.
 { pkgs, guestModule, actualBudgetFixture }:
 
 let
@@ -51,7 +53,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${h.fixtureHelpers}
-    import json, re, shlex, urllib.parse
+    import html, json, re, shlex, urllib.parse
     VIP = "192.168.1.100"
     CASA = "brave-elf.briard.casa"
     ACTUAL_CASA = "actual-budget." + CASA
@@ -189,7 +191,32 @@ pkgs.testers.runNixOSTest {
     code, _, body = through_proxy(CASA, "/devices", session)
     assert "Phone sign-ins" in body and PHONE in body and OTHER in body and "refused" in body, f"Trusted devices = {code}: {body}"
 
-    # (6) Another secret, as after a boot: the sign-in tells Actual before Actual spends the code.
+    # (6) No window for this address: the page it is refused with, as a person goes through it.
+    code, out = account("login", {"loginMethod": "openid", "returnUrl": app})
+    left = out["data"]["returnUrl"].removeprefix(f"https://{CASA}")
+    code, _, body = through_proxy(CASA, left, source=OTHER)
+    to = html.unescape(re.findall(r'name="to" value="([^"]*)"', body)[0])
+    assert code == 401 and to == left, f"the refusal = {code}, back to {to}: {body}"
+    code, hd, _ = through_proxy(CASA, "/join", source=OTHER, extra="--data-urlencode " + shlex.quote("to=" + to))
+    asking = header(hd, "Set-Cookie").split(";")[0]
+    assert code == 303 and header(hd, "Location") == "/join", hd
+    code, _, body = through_proxy(CASA, "/join", asking, source=OTHER)
+    shown = re.findall(r'<p class="code">([0-9 ]+)</p>', body)
+    assert code == 200 and len(shown) == 1, f"the waiting page = {code}: {body}"
+    code, hd, _ = through_proxy(CASA, "/devices/approve", session, extra="--data-urlencode " + shlex.quote("code=" + shown[0]))
+    assert code == 303, f"the approval = {code} {hd}"
+    code, hd, _ = through_proxy(CASA, "/join", asking, source=OTHER)
+    phone = next(l.split(":", 1)[1].strip().split(";")[0] for l in hd.splitlines() if "briard_session=" in l)
+    assert code == 303 and header(hd, "Location") == left, f"let in, sent to {hd}"
+    code, hd, _ = through_proxy(CASA, left, phone, source=OTHER)
+    back = urllib.parse.urlparse(header(hd, "Location"))
+    assert code == 302 and back.netloc == ACTUAL_CASA, f"authorize once let in = {code} {hd}"
+    code, hd, _ = through_proxy(ACTUAL_CASA, back.path + "?" + back.query, source=OTHER)
+    assert code == 302 and owner(header(hd, "Location").split("token=", 1)[1]) == first, f"the callback = {code} {hd}"
+    code, _, _ = through_proxy(CASA, "/devices", phone, source=OTHER)
+    assert code == 401, f"a phone let in for Actual opens the dashboard: {code}"
+
+    # (7) Another secret, as after a boot: the sign-in tells Actual before Actual spends the code.
     node1.succeed(f"printf %s {'ab' * 32} > {SECRET}")
     assert owner(sign_in(f"https://{ACTUAL_CASA}", session)) == first
   '';
