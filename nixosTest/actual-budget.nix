@@ -1,23 +1,22 @@
-# Actual Budget: the household budget, signed in by the reverse proxy by header, on a lone node.
+# Actual Budget: the household budget, signed in by the dashboard's provider, on a lone node.
 #
 # What this catches, none of which a unit test can see, each being a property of the real app
 # rather than of our code:
 #
 #   1. Actual takes what briard tells it from a file: the config.json agent/actualbudget writes,
-#      bound read-only where Actual reads it, is in effect -- the header sign-in alone, taken from
-#      the one address the reverse proxy reaches the pod from;
-#   2. the first open makes Actual ready with Actual's own tools: its bootstrap given a password
-#      kept in the data area, out of the container's sight, and the header listed as its way in by
-#      a row the image's own Node writes into Actual's database;
-#   3. the user gets in with the dashboard session and nothing else: a stranger is sent to the
-#      dashboard; a browser is signed in on the casa name over https as Actual's page does it, by
-#      header, with the password the reverse proxy adds; and the right password from any other
-#      address is refused;
-#   4. with no casa name ready, Open says why instead of opening an app that cannot run;
-#   5. a password changed inside Actual is set back by the next check, with Actual's own reset run
-#      in its container through no terminal -- the one thing here no fake can stand in for;
-#   6. never locked in: the same data under a plain Actual with none of briard's settings opens
-#      with the kept password on Actual's own password form.
+#      bound read-only where Actual reads it, is in effect -- OpenID and no other sign-in;
+#   2. the provider is told to Actual in its own database, by the image's own Node, and Actual
+#      takes it with no restart; and what a stranger made of a fresh Actual before that, its
+#      password and its session, is gone;
+#   3. with no casa name ready, Open says why instead of opening an app that cannot run;
+#   4. the whole sign-in, as a browser makes it through the reverse proxy over https: Actual sends
+#      it to authorize on the dashboard's name, which refuses a stranger and answers its session
+#      with a code; Actual trades the code from the pod and asks who the user is, and the browser
+#      comes back signed in as Actual's owner, under the name the open gave the user's record;
+#   5. a phone: the QR code "On your phone" draws, read back from its picture, opened from one
+#      address, signs Actual's own app in from that address with no session, once, and from no
+#      other -- which is also what says the dashboard sees a client's own address;
+#   6. a secret that changed, as it does with every boot, is told to Actual by the sign-in itself.
 { pkgs, guestModule, actualBudgetFixture }:
 
 let
@@ -46,16 +45,19 @@ pkgs.testers.runNixOSTest {
       # Actual starts at about 230 MB for a minute and a half, then rests near 50 MB.
       virtualisation.memorySize = 1536;
       virtualisation.diskSize = 4096;
+      # Reads the code the dashboard draws for a phone.
+      environment.systemPackages = [ pkgs.zbar ];
     };
 
   testScript = ''
     ${h.fixtureHelpers}
-    import json, shlex, urllib.parse
+    import json, re, shlex, urllib.parse
     VIP = "192.168.1.100"
     CASA = "brave-elf.briard.casa"
     ACTUAL_CASA = "actual-budget." + CASA
     APP = "briard-actual-budget-app"
-    KEY = "/var/lib/briard/data/actual-budget/.server-password"
+    SECRET = "/run/briard/actual-budget/oidc-secret"
+    PHONE, OTHER = "192.168.1.50", "192.168.1.51"
 
     node1.start()
     node1.wait_for_unit("multi-user.target")
@@ -65,136 +67,130 @@ pkgs.testers.runNixOSTest {
     node1.succeed("systemctl start briard-chain.target")
     node1.wait_until_succeeds(f"curl -fsS http://{VIP}/healthz", timeout=180)
     node1.succeed("mkdir -p /var/lib/briard/tls && cp ${casaCert}/fullchain.pem ${casaCert}/key.pem /var/lib/briard/tls/")
+    # Two devices of the household, by address: what the reverse proxy sees them come from.
+    for addr in (PHONE, OTHER):
+        node1.succeed(f"ip addr add {addr}/32 dev lo")
 
     install_fixture(node1, app="actual-budget")
     for unit in fixture_units(node1, app="actual-budget"):
         node1.wait_for_unit(unit, timeout=300)
     table = json.loads(node1.succeed("cat /run/briard/routes.json"))
     route = next(a for a in table["apps"] if a["name"] == "actual-budget")
-    assert route.get("gate") == KEY and route.get("gateHeader") == "X-Actual-Password", f"Actual is not gated by its password: {route}"
+    assert not route.get("gate") and not route.get("gateHeader"), f"Actual is gated: {route}"
     pod = route["address"] + ":" + route["routes"][0]["to"].rsplit(":", 1)[1]
     node1.wait_until_succeeds(f"curl -fsS http://{pod}/health", timeout=300)
 
-    def at_pod(path, extra=""):
-        """A request straight at the pod, around the reverse proxy: (status, body)."""
-        out = node1.succeed(f"curl -sS -w '\\n%{{http_code}}' {extra} {shlex.quote('http://' + pod + path)}")
-        body, _, code = out.rpartition("\n")
-        return int(code), body
-
-    def through_proxy(host, path, cookie="", extra="", https=False):
-        """One browser request through the reverse proxy, following nothing: (status, headers, body)."""
+    def through_proxy(host, path, cookie="", extra="", https=True, source=""):
+        """One request through the reverse proxy, following nothing: (status, headers, body)."""
         c = f"-H 'Cookie: {cookie}'" if cookie else ""
+        s = f"--interface {source}" if source else ""
         if https:
             url = f"https://{host}{path}"
             how = f"--resolve {host}:443:{VIP} --cacert /var/lib/briard/tls/fullchain.pem"
         else:
             url = f"http://{VIP}{path}"
             how = f"-H 'Host: {host}'"
-        out = node1.succeed(f"curl -sS -D /tmp/h -o /tmp/b {how} {c} {extra} {shlex.quote(url)}; cat /tmp/h; echo ===; cat /tmp/b")
+        out = node1.succeed(f"curl -sS -D /tmp/h -o /tmp/b {s} {how} {c} {extra} {shlex.quote(url)}; cat /tmp/h; echo ===; cat /tmp/b")
         headers, _, body = out.partition("===\n")
         return int(headers.splitlines()[0].split()[1]), headers, body
 
     def header(headers, name):
         return next(l.split(":", 1)[1].strip() for l in headers.splitlines() if l.lower().startswith(name.lower() + ":"))
 
-    def as_json(body):
-        return shlex.quote(json.dumps(body))
+    def post(body):
+        return f"-X POST -H 'Content-Type: application/json' -d {shlex.quote(json.dumps(body))}"
 
-    def header_login(password):
-        """Actual's header sign-in at the pod, from the host: the reverse proxy's address."""
-        return json.loads(at_pod("/account/login", f"-X POST -H 'Content-Type: application/json' -H 'X-Actual-Password: {password}' -d {as_json({'loginMethod': 'header'})}")[1])
+    def account(path, body=None, token=""):
+        """A request to Actual's account API on its casa name: (status, answer)."""
+        extra = (post(body) if body is not None else "") + (f" -H 'X-Actual-Token: {token}'" if token else "")
+        code, _, out = through_proxy(ACTUAL_CASA, "/account/" + path, extra=extra)
+        return code, json.loads(out)
 
-    # (1) The settings, from the file, as Actual reads them: bound read-only, the header alone,
-    # trusted from one address on the pod's network.
+    # (1) The settings, from the file, as Actual reads them.
     conf = json.loads(node1.succeed(f"podman exec {APP} cat /app/config.json"))
-    assert conf["loginMethod"] == "header" and conf["allowedLoginMethods"] == ["header"] and conf["dataDir"] == "/data", conf
-    (trusted,) = conf["trustedAuthProxies"]
-    assert trusted.endswith("/32") and trusted.rsplit(".", 1)[0] == route["address"].rsplit(".", 1)[0], f"{trusted} is not on the pod's network {route['address']}"
+    assert conf == {"loginMethod": "openid", "allowedLoginMethods": ["openid"], "enforceOpenId": True, "dataDir": "/data"}, conf
     rc, out = node1.execute(f"podman exec {APP} sh -c 'echo x > /app/config.json' 2>&1")
     assert rc != 0 and "Read-only" in out, f"the settings are writable from the container: {rc} {out}"
-    # Nothing has made Actual ready before the first open.
-    assert json.loads(at_pod("/account/needs-bootstrap")[1])["data"]["bootstrapped"] is False
-    node1.fail(f"test -e {KEY}")
+
+    # A stranger reaches the fresh Actual first, and gives it a password.
+    code, taken = account("bootstrap", {"password": "a stranger's"})
+    assert code == 200, f"the stranger's bootstrap = {code} {taken}"
+    stranger = taken["data"]["token"]
+    assert account("validate", token=stranger)[0] == 200
 
     # The dashboard's session, as `briard open` leaves one: the host's one-time code, redeemed.
-    def handoff(code):
-        issued = node1.succeed("date -u +%Y-%m-%dT%H:%M:%SZ").strip()
-        h = json.dumps({"code": code, "name": "Kostas", "username": "kostas", "language": "en", "issued": issued})
-        node1.succeed("mkdir -p -m 0700 /run/briard/dashboard")
-        node1.succeed(f"printf %s {shlex.quote(h)} > /run/briard/dashboard/handoff.json && chmod 0600 /run/briard/dashboard/handoff.json")
-    handoff("c0ffee" * 10 + "0123")
-    code, hd, _ = through_proxy("briard.local", "/?code=" + "c0ffee" * 10 + "0123")
+    issued = node1.succeed("date -u +%Y-%m-%dT%H:%M:%SZ").strip()
+    once = "c0ffee" * 10 + "0123"
+    h = json.dumps({"code": once, "name": "Kostas", "username": "kostas", "language": "en", "issued": issued})
+    node1.succeed("mkdir -p -m 0700 /run/briard/dashboard")
+    node1.succeed(f"printf %s {shlex.quote(h)} > /run/briard/dashboard/handoff.json && chmod 0600 /run/briard/dashboard/handoff.json")
+    code, hd, _ = through_proxy("briard.local", "/?code=" + once, https=False)
     session = header(hd, "Set-Cookie").split(";")[0]
     assert code == 303 and session.startswith("briard_session="), hd
 
-    # (4) No casa name ready: Open is a page that says why and leads to Secure access.
-    code, _, body = through_proxy("briard.local", "/open/actual-budget", session)
+    # (3) No casa name ready: Open is a page that says why and leads to Secure access.
+    code, _, body = through_proxy("briard.local", "/open/actual-budget", session, https=False)
     assert code == 200 and 'href="/secure"' in body and "https" in body, f"Open with no casa name = {code}: {body}"
     # The host's word that the name is the household's, resolves, and has its certificate.
     node1.succeed("printf %s " + shlex.quote(json.dumps({"state": "registered", "name": CASA, "certUntil": "2099-01-01T00:00:00Z", "resolves": "yes"})) + " > /run/briard/dashboard/casa.json")
 
-    def open_actual(cookie):
-        """Open Actual from the dashboard on its plain name, and sign in as its page does: the token."""
-        q = urllib.parse.urlencode({"host": "briard-actual-budget.local", "to": "/"})
-        code, hd, body = through_proxy("briard.local", f"/open/actual-budget?{q}", cookie)
-        assert code == 303, f"open = {code}: {body}"
-        loc = urllib.parse.urlparse(header(hd, "Location"))
-        assert loc.scheme == "https" and loc.netloc == ACTUAL_CASA and "briard_hop=" in loc.query, f"Actual opened elsewhere than its casa name: {hd}"
-        code, hd, _ = through_proxy(ACTUAL_CASA, loc.path + "?" + loc.query, https=True)
-        app_cookie = header(hd, "Set-Cookie").split(";")[0]
-        assert code == 303 and app_cookie == cookie, f"{hd}\nwant the dashboard's own token"
-        code, _, body = through_proxy(ACTUAL_CASA, "/account/login", app_cookie, f"-X POST -H 'Content-Type: application/json' -d {as_json({'loginMethod': 'header'})}", https=True)
-        res = json.loads(body)
-        assert code == 200 and res["status"] == "ok", f"the header sign-in answered {code}: {body}"
-        tok = res["data"]["token"]
-        code, _, body = through_proxy(ACTUAL_CASA, "/account/validate", app_cookie, f"-H 'X-Actual-Token: {tok}'", https=True)
-        assert code == 200 and json.loads(body)["data"]["validated"] is True, body
-        return tok, app_cookie
+    # (2) The first open tells Actual its provider, with no restart, and ends what the stranger made.
+    started = node1.succeed(f"podman inspect {APP} --format '{{{{.State.StartedAt}}}}'")
+    code, hd, body = through_proxy("briard.local", "/open/actual-budget", session, https=False)
+    assert code == 303 and header(hd, "Location") == f"https://{ACTUAL_CASA}/", f"open = {code} {hd} {body}"
+    code, boot = account("needs-bootstrap")
+    assert boot["data"]["bootstrapped"] and [m["method"] for m in boot["data"]["availableLoginMethods"]] == ["openid"], boot
+    assert account("validate", token=stranger)[0] == 401, "the stranger's session outlived the first open"
+    for body in ({"password": "a stranger's"}, {"loginMethod": "password", "password": "a stranger's"}):
+        code, out = account("login", body)
+        assert code == 400 and out["status"] == "error", f"the stranger's password signed in: {code} {out}"
+    assert node1.succeed(f"podman inspect {APP} --format '{{{{.State.StartedAt}}}}'") == started, "Actual was restarted"
 
-    # (2) + (3) The first open makes Actual ready, and signs the browser in.
-    tok, app_cookie = open_actual(session)
-    password = node1.succeed(f"cat {KEY}").strip()
-    assert len(password) == 64, "the kept password is not briard's"
-    node1.succeed(f"test $(stat -c %a {KEY}) = 600")
-    rc, out = node1.execute(f"podman exec {APP} grep -rq {password} /data /app/config.json 2>&1")
-    assert rc == 1, f"the kept password is in the container's sight, or the search failed: {rc} {out}"
-    assert json.loads(at_pod("/account/needs-bootstrap")[1])["data"]["bootstrapped"] is True
-    methods = {m["method"]: m["active"] for m in json.loads(at_pod("/account/login-methods")[1])["methods"]}
-    assert methods == {"password": 0, "header": 1}, f"the header is not Actual's one way in: {methods}"
+    def sign_in(back, cookie="", source="", refused=()):
+        """The sign-in Actual's page or its app makes, to come back to `back`: the token it is given,
+        or None when authorize refuses it. `refused` are the (cookie, source) it must refuse first."""
+        code, out = account("login", {"loginMethod": "openid", "returnUrl": back})
+        assert code == 200, f"Actual started no sign-in: {code} {out}"
+        at = urllib.parse.urlparse(out["data"]["returnUrl"])
+        assert at.scheme == "https" and at.netloc == CASA and at.path == "/oidc/actual-budget/authorize", f"sent to authorize at {at.geturl()}"
+        for c, s in refused:
+            code, hd, _ = through_proxy(CASA, at.path + "?" + at.query, c, source=s)
+            assert code == 401 and "location:" not in hd.lower(), f"authorize for {c or 'no session'} from {s or 'anywhere'} = {code} {hd}"
+        code, hd, _ = through_proxy(CASA, at.path + "?" + at.query, cookie, source=source)
+        if code == 401:
+            return None
+        to = urllib.parse.urlparse(header(hd, "Location"))
+        assert code == 302 and to.netloc == ACTUAL_CASA and to.path == "/openid/callback", f"authorize = {code} {hd}"
+        code, hd, body = through_proxy(ACTUAL_CASA, to.path + "?" + to.query, source=source)
+        assert code == 302 and header(hd, "Location").startswith(back + "/openid-cb?token="), f"the callback = {code} {hd} {body}"
+        return header(hd, "Location").split("token=", 1)[1]
 
-    # (3) A stranger is sent to the dashboard. The right password from an address other than the
-    # reverse proxy's -- Actual's own loopback, inside its container -- is refused; and the
-    # password form is not one of Actual's ways in here, even with the right password.
-    code, hd, _ = through_proxy(ACTUAL_CASA, "/", https=True)
-    assert code == 303 and "/open/actual-budget?" in header(hd, "Location"), hd
-    login = "fetch('http://127.0.0.1:5006/account/login',{method:'POST',headers:{'content-type':'application/json','x-actual-password':process.argv[1]},body:JSON.stringify({loginMethod:'header'})}).then(r=>r.text()).then(t=>console.log(t))"
-    out = node1.succeed(f"podman exec {APP} node -e {shlex.quote(login)} {password}")
-    assert "proxy-not-trusted" in out, f"Actual took the header from its own loopback: {out}"
-    out = at_pod("/account/login", f"-X POST -H 'Content-Type: application/json' -d {as_json({'loginMethod': 'password', 'password': password})}")[1]
-    assert json.loads(out)["status"] == "error", f"Actual signed in by its password form: {out}"
+    def owner(token):
+        code, out = account("validate", token=token)
+        assert code == 200 and (out["data"]["userName"], out["data"]["permission"]) == ("kostas", "ADMIN"), f"signed in as {out}"
+        return out["data"]["userId"]
 
-    # (5) The password changed inside Actual (it asks for the current one, which only briard
-    # holds). Every session goes with it, so the reverse proxy is refused until the next check,
-    # which sets the kept one back with Actual's own reset.
-    code, _, body = through_proxy(ACTUAL_CASA, "/account/change-password", app_cookie, f"-X POST -H 'X-Actual-Token: {tok}' -H 'Content-Type: application/json' -d {as_json({'currentPassword': password, 'password': 'changed-inside'})}", https=True)
-    assert code == 200 and json.loads(body)["status"] == "ok", f"the change answered {code}: {body}"
-    assert header_login(password)["reason"] == "invalid-password"
-    token = session.split("=", 1)[1]
-    node1.succeed(f"curl -fsS -H 'X-Briard-Session: {token}' 'http://127.0.0.1:8087/gate/check?app=actual-budget'")
-    assert header_login(password)["status"] == "ok", "the next check did not set the kept password back"
-    assert header_login("changed-inside")["reason"] == "invalid-password"
-    assert node1.succeed(f"cat {KEY}").strip() == password, "the kept password moved"
-    open_actual(session)
+    # (4) A browser with the dashboard's session, and never one without.
+    first = owner(sign_in(f"https://{ACTUAL_CASA}", session, refused=[("", "")]))
 
-    # (6) Never locked in: briard's Actual stopped, the same image on the same data with nothing of
-    # briard's, and Actual's own password form opens it with the kept password.
-    image = node1.succeed("podman inspect " + APP + " --format '{{.ImageName}}'").strip()
-    for unit in fixture_units(node1, app="actual-budget"):
-        node1.succeed(f"systemctl stop {unit}")
-    node1.succeed(f"podman run -d --name plain --network host -v /var/lib/briard/data/actual-budget/data:/data {image}")
-    node1.wait_until_succeeds("curl -fsS http://127.0.0.1:5006/health", timeout=300)
-    out = node1.succeed(f"curl -sS -X POST -H 'Content-Type: application/json' -d {as_json({'loginMethod': 'password', 'password': password})} http://127.0.0.1:5006/account/login")
-    assert json.loads(out)["status"] == "ok", f"a plain Actual did not open with the kept password: {out}"
-    node1.succeed("podman rm -f plain")
+    # (5) A phone: the code drawn for the signed-in person, opened from the phone's address.
+    code, _, body = through_proxy(CASA, "/phone/actual-budget", session, extra="-X POST -H 'HX-Request: true'")
+    assert code == 200 and f"https://{ACTUAL_CASA}" in body and "Password" not in body, f"On your phone = {code}: {body}"
+    png = re.findall(r'data:image/png;base64,([^"]+)"', body)[0].replace("&#43;", "+")
+    node1.succeed(f"echo {png} | base64 -d > /tmp/qr.png")
+    page = node1.succeed("zbarimg -q --raw /tmp/qr.png").strip()
+    assert page.startswith(f"https://{CASA}/copy/"), page
+    app = "actualbudget://localhost"
+    assert sign_in(app, source=PHONE) is None, "a phone signed in before its code was opened"
+    code, _, body = through_proxy(CASA, page.removeprefix(f"https://{CASA}"), source=PHONE)
+    assert code == 200 and "Sign in there with OpenID" in body, f"the phone's page = {code}: {body}"
+    assert owner(sign_in(app, source=PHONE, refused=[("", OTHER)])) == first, "the phone is another user"
+    assert sign_in(app, source=PHONE) is None, "one code signed a phone in twice"
+    code, _, body = through_proxy(CASA, "/devices", session)
+    assert "Phone sign-ins" in body and PHONE in body and OTHER in body and "refused" in body, f"Trusted devices = {code}: {body}"
+
+    # (6) Another secret, as after a boot: the sign-in tells Actual before Actual spends the code.
+    node1.succeed(f"printf %s {'ab' * 32} > {SECRET}")
+    assert owner(sign_in(f"https://{ACTUAL_CASA}", session)) == first
   '';
 }

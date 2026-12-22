@@ -247,14 +247,12 @@ var known = map[string]entry{
 		gateHeader: mealie.SecretHeader,
 	},
 	actualbudget.Name: {
-		// Its settings bound read-only; the address the reverse proxy reaches the pod network from
-		// is the one Actual takes the header from, and the header carries the password itself.
+		// Its settings bound read-only, and the secret of the provider's client, which the
+		// dashboard writes into its database: nothing gates it.
 		volumes: actualbudget.Volumes,
-		prepare: func(ctx context.Context, x Executor, m manifest.Manifest, podGateway string) error {
-			return actualbudget.Prepare(ctx, x, m, podGateway)
+		prepare: func(ctx context.Context, x Executor, m manifest.Manifest, _ string) error {
+			return actualbudget.Prepare(ctx, x, m)
 		},
-		gate:       actualbudget.KeyPath,
-		gateHeader: actualbudget.PasswordHeader,
 	},
 	audiobookshelf.Name: {
 		// The secret of the provider's client, which the dashboard tells Audiobookshelf through its

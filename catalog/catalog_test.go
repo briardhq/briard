@@ -353,12 +353,11 @@ func TestFreshRSSEntryMatchesWhatTheProductAssumes(t *testing.T) {
 }
 
 // Actual Budget's entry is what agent/actualbudget assumes: reached only through the reverse
-// proxy, which signs the user in with the password it holds -- so private, with nothing
-// published; its data one area at the directory the settings file names, so the password kept
-// beside that area is out of the container's sight; the container the dashboard runs Actual's
-// scripts in; and no setting of Actual's own, because Actual lets an environment variable
+// proxy -- so private, with nothing published; its data one area at the directory the settings
+// file names, where the dashboard writes its sign-in; the container the dashboard runs Actual's
+// Node in; and no setting of Actual's own, because Actual lets an environment variable
 // overrule its settings file. It names the oldest briard that knows it: an older one would run
-// it with the image's own settings, where the password form takes anyone on the network.
+// it with the image's own settings, where the first to open it sets its password.
 func TestActualBudgetEntryMatchesWhatTheProductAssumes(t *testing.T) {
 	m, _, err := manifest.Parse(current(t, actualbudget.Name))
 	if err != nil {
@@ -368,11 +367,11 @@ func TestActualBudgetEntryMatchesWhatTheProductAssumes(t *testing.T) {
 		t.Errorf("Actual Budget is reachable other than through the reverse proxy: network %q, ports %v", m.Network, m.Ports)
 	}
 	if m.MinBriard == "" {
-		t.Error("Actual Budget names no minBriard: a briard that predates it would run it ungated")
+		t.Error("Actual Budget names no minBriard: a briard that predates it would run it with its password for the first to take")
 	}
 	p := m.Primary()
 	if p.Name != actualbudget.Container {
-		t.Errorf("Actual Budget's container is %q; the dashboard runs Actual's scripts in %q", p.Name, actualbudget.Container)
+		t.Errorf("Actual Budget's container is %q; the dashboard runs Actual's Node in %q", p.Name, actualbudget.Container)
 	}
 	if want := []manifest.Mount{{Tier: manifest.TierData, Dir: "data", Path: actualbudget.DataMount}}; !slices.Equal(p.Mounts, want) {
 		t.Errorf("Actual Budget mounts %v, want its data at %s", p.Mounts, actualbudget.DataMount)

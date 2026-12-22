@@ -1,23 +1,17 @@
 // Package actualbudget is the product-side knowledge Briard holds about Actual Budget, the
-// household budget: what it is told on this node, and how the reverse proxy signs the user into it.
+// household budget: what it is told on this node, and how the user is signed in to it.
 //
-// Signed in by the reverse proxy, by header. Actual's header sign-in carries its server password
-// itself, in X-Actual-Password, and Actual takes it only from the addresses it is told to trust
-// for it: here the one address the reverse proxy reaches the pod network from. The password is
-// briard's, made once and never typed, and the reverse proxy sends it on every request it lets
-// through with the dashboard's session (shared/routes: Gate, GateHeader). Actual has one
-// anonymous admin under the password and header sign-ins, so there is no username to send: the
-// one the reverse proxy adds beside it is ignored.
+// Signed in by the dashboard's provider, in a browser and in a phone's app alike: Actual has its
+// own OpenID Connect sign-in, and nothing of it is gated, since it checks every request itself.
+// It has no password here: OpenID is its one way in, its first sign-in makes the user its owner,
+// and it makes nobody else's account.
 //
-// Actual keeps the password only as a hash in its own data, so the password the reverse proxy
-// sends has to be the one that database was given. It is kept beside that database, in the app's
-// data area (KeyPath), so an undo or a restore takes the two back together. The dashboard makes
-// Actual ready at every check of a session (accounts.go): the password made and set the first
-// time, and set again whenever Actual refuses it.
-//
-// Its settings are a file: Prepare writes config.json, bound read-only where Actual looks for it
-// with nothing to say otherwise. A file and not the container's environment, because the address
-// to trust is this node's, and the environment is the catalog's, the same on every node.
+// What it is told is in two places, by how long it holds. Its settings file, written by Prepare
+// and bound read-only where Actual looks for it with nothing to say otherwise, says that OpenID
+// is the only sign-in, which is true on every node. Who the provider is changes with the
+// household's name and with the boot, and Actual keeps that in its own database, read at every
+// sign-in: the dashboard writes it there (accounts.go). Given in the file, Actual would take it
+// at its start alone.
 //
 // It runs only over https: its page needs cross-origin isolation, which a browser gives only to a
 // secure origin. The dashboard opens it on the household's casa name and nowhere else.
@@ -36,51 +30,44 @@ import (
 const Name = "actual-budget"
 
 // Container is the catalog's name for Actual's one container, which the dashboard runs Actual's
-// own scripts in.
+// own Node in.
 const Container = "app"
 
 // Dir is Actual's own directory on the guest; /run, so every boot re-derives it. ConfigPath is
-// its settings there, bound read-only at ConfigMount, where Actual reads them.
+// its settings there, bound read-only at ConfigMount, where Actual reads them. SecretPath is the
+// provider's secret for its client, the boot's: the dashboard reads it to check a token request,
+// and writes the same value into Actual's database.
 const (
 	Dir         = "/run/briard/" + Name
 	ConfigPath  = Dir + "/config.json"
 	ConfigMount = "/app/config.json"
+	SecretPath  = Dir + "/oidc-secret"
 )
 
-// DataRoot is the app's data area on the guest, the same path agent/quadlet derives for it
-// (checked there): this package cannot import that one, which imports the registry of apps.
-// DataMount is where the entry mounts it, the data directory config.json names.
-const (
-	DataRoot  = "/var/lib/briard/data/" + Name
-	DataMount = "/data"
-)
+// DataMount is where the entry mounts the app's data, the data directory config.json names.
+const DataMount = "/data"
 
-// KeyPath is the server password the reverse proxy sends Actual, in PasswordHeader. In the data
-// area and out of the container's sight: rolled back with the database that holds its hash.
-const (
-	KeyPath        = DataRoot + "/.server-password"
-	PasswordHeader = "X-Actual-Password"
-)
+// OpenPath is where the dashboard sends a browser to open Actual, whose page goes on to its
+// sign-in when it has none. Callbacks are the paths, on its own names, the provider's answer comes
+// back to.
+const OpenPath = "/"
 
-// SessionPath is the one session of Actual's the dashboard keeps to see that the password still
-// signs in without making a new session at every check (accounts.go). On /run: a boot without it
-// signs in once.
-const SessionPath = Dir + "/session"
+var Callbacks = []string{"/openid/callback"}
 
 // Executor is the guest-side command runner Prepare needs.
 type Executor interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
 	WriteFile(path string, data []byte) error
+	ReadFile(path string) ([]byte, error)
 }
 
-// Config is Actual's settings on a node whose reverse proxy reaches the pod network from trusted:
-// the header sign-in and no other, taken from that one address, and the data where the entry
-// mounts it (which Actual's own scripts, run in its container, find by this file too).
-func Config(trusted string) ([]byte, error) {
+// config is Actual's settings, the same on every node: OpenID and no other sign-in, and the data
+// where the entry mounts it.
+func config() ([]byte, error) {
 	return json.Marshal(map[string]any{
-		"loginMethod":         "header",
-		"allowedLoginMethods": []string{"header"},
-		"trustedAuthProxies":  []string{trusted + "/32"},
+		"loginMethod":         "openid",
+		"allowedLoginMethods": []string{"openid"},
+		"enforceOpenId":       true,
 		"dataDir":             DataMount,
 	})
 }
@@ -93,17 +80,14 @@ func Volumes(m manifest.Manifest, c manifest.Container) []string {
 	return []string{ConfigPath + ":" + ConfigMount + ":ro"}
 }
 
-// Prepare writes Actual's settings on this node, before the container starts. trusted is the
-// address the reverse proxy reaches the pod network from. The file holds no secret; it is written
-// beside and renamed over, so a container that starts mid-Prepare never reads half of it.
-func Prepare(ctx context.Context, x Executor, m manifest.Manifest, trusted string) error {
+// Prepare writes Actual's settings and keeps the boot's secret for the provider's client, before
+// the container starts. The secret is kept, never minted anew at each converge: the dashboard has
+// told a running Actual the value, and a new one would leave it holding the old.
+func Prepare(ctx context.Context, x Executor, m manifest.Manifest) error {
 	if m.Name != Name {
 		return nil
 	}
-	if trusted == "" {
-		return fmt.Errorf("actual-budget: no address for the reverse proxy on the pod network")
-	}
-	conf, err := Config(trusted)
+	conf, err := config()
 	if err != nil {
 		return fmt.Errorf("actual-budget: %w", err)
 	}
@@ -111,6 +95,16 @@ func Prepare(ctx context.Context, x Executor, m manifest.Manifest, trusted strin
 		return fmt.Errorf("actual-budget: %s: %w", Dir, err)
 	}
 	if err := appdir.Write(ctx, x, ConfigPath, conf, "", "0644"); err != nil {
+		return fmt.Errorf("actual-budget: %w", err)
+	}
+	secret, fresh, err := appdir.Secret(x, SecretPath, 32)
+	if err != nil {
+		return fmt.Errorf("actual-budget: %w", err)
+	}
+	if !fresh {
+		return nil
+	}
+	if err := appdir.Write(ctx, x, SecretPath, []byte(secret), "", "0400"); err != nil {
 		return fmt.Errorf("actual-budget: %w", err)
 	}
 	return nil

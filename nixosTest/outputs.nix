@@ -128,9 +128,9 @@ let
   # ordinary Mealie.
   mealieFixture = import ./catalog-fixture.nix { inherit pkgs catalog; app = "mealie"; };
   mealieTest = import ./mealie.nix { inherit pkgs guestModule mealieFixture; };
-  # Actual Budget as a catalogued app, on a lone node: its settings from a bound file, made ready
-  # at the first open with its own tools, the user signed in by header on the casa name alone, its
-  # password set back when changed, and its data still an ordinary Actual.
+  # Actual Budget as a catalogued app, on a lone node: its settings from a bound file, told
+  # its provider at the first open, the user signed in on the casa name alone, and a phone by the
+  # window its code opens.
   actualBudgetFixture = import ./catalog-fixture.nix { inherit pkgs catalog; app = "actual-budget"; };
   actualBudgetTest = import ./actual-budget.nix { inherit pkgs guestModule actualBudgetFixture; };
   # Navidrome as a catalogued app, on a lone node with a LAN host beside it: its settings from its
@@ -521,7 +521,7 @@ in
       apps-pair = appsPair; # two apps: upgrade one, the other keeps serving
       files = filesTest; # every app's directories, through the reverse proxy, signed in by the dashboard
       mealie = mealieTest; # recipes, signed in by the reverse proxy by header, never locked in
-      actual-budget = actualBudgetTest; # the budget, signed in by the reverse proxy by header, over https alone
+      actual-budget = actualBudgetTest; # the budget, signed in by the dashboard's provider, in a browser and by a phone's window, over https alone
       navidrome = navidromeTest; # music, signed in by the reverse proxy's address, its API open to phones
       freshrss = freshrssTest; # feeds, signed in by the reverse proxy's address, its Google Reader API open to phones
       audiobookshelf = audiobookshelfTest; # audiobooks, signed in by the dashboard's provider, its own password for phones

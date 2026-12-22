@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"briard.io/agent/actualbudget"
 	apps "briard.io/agent/apps"
 	"briard.io/agent/docker"
 	"briard.io/agent/hass"
@@ -806,9 +805,6 @@ func TestAnEngineIsGivenWhatItNeedsAndNoOtherIs(t *testing.T) {
 	// The package names the data area this one derives: it cannot import it.
 	if docker.DataRoot != DataRoot(docker.Name) {
 		t.Errorf("agent/docker writes Arcane's key under %s; the app's data area is %s", docker.DataRoot, DataRoot(docker.Name))
-	}
-	if actualbudget.DataRoot != DataRoot(actualbudget.Name) {
-		t.Errorf("agent/actualbudget keeps Actual's password under %s; the app's data area is %s", actualbudget.DataRoot, DataRoot(actualbudget.Name))
 	}
 	if docker.UnversionedRoot != Area(manifest.TierUnversioned, docker.Name) {
 		t.Errorf("agent/docker keeps the record's copy under %s; the app's unversioned area is %s", docker.UnversionedRoot, Area(manifest.TierUnversioned, docker.Name))

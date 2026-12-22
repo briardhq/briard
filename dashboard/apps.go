@@ -60,8 +60,10 @@ type appEntry struct {
 // for Android and one for iPhone, each free and open source and from the list the app's own
 // project keeps, and that list for the rest. Navidrome's Android players are two: Symfonium, the
 // one its users recommend most (paid), and Tempus, free. Home Assistant's is its own companion
-// app, in each store. Docker's is Arcane's own, Arcane Mobile, which Arcane's page links.
-// Mealie, Actual Budget and Files are web apps, and ESPHome is one with no manifest, kept as a link.
+// app, in each store. Docker's is Arcane's own, Arcane Mobile, which Arcane's page links. Actual
+// Budget's own apps are in beta, and its page on them says how to join; Actua is another's, on
+// Android. Both open by the address Actual's server knows its apps by.
+// Mealie and Files are web apps, and ESPHome is one with no manifest, kept as a link.
 var appEntries map[string]appEntry
 
 // Filled at start: the entries name functions that read the table back.
@@ -88,10 +90,15 @@ func init() {
 			clients: &phoneClients{Web: true},
 		},
 		actualbudget.Name: {
-			gated:   true,
-			admin:   actualBudgetAdmin,
-			clients: &phoneClients{Web: true},
-			https:   true,
+			clients: &phoneClients{Noun: "an app", Recommended: []phoneLink{
+				{"Actua for Android", "https://play.google.com/store/apps/details?id=com.azimulkabir.actua"},
+				{"Actual's own, in beta, for iPhone and Android", "https://actualbudget.org/blog/release-26.12.0"},
+			}, OpenID: true, Android: "actualbudget://localhost", IPhone: "actualbudget://localhost"},
+			oidc: &oidcClient{
+				callbacks: actualbudget.Callbacks, secret: actualbudget.SecretPath,
+				open: actualbudget.OpenPath, user: actualBudgetUser,
+			},
+			https: true,
 		},
 		navidrome.Name: {
 			gated: true,
@@ -242,21 +249,30 @@ func mealieAdmin(a *app, ctx context.Context, s routes.App, acct account) (strin
 	return user, false, err
 }
 
-// actualBudgetAdmin makes Actual Budget ready for the reverse proxy's sign-in, one check at a time
-// (agent/actualbudget), with the password at the gate's path. Actual has one admin and no
-// username: the gate is given the record's, which Actual ignores.
-func actualBudgetAdmin(a *app, ctx context.Context, s routes.App, _ account) (string, bool, error) {
+// actualBudgetUser makes Actual Budget ready for a sign-in by the provider, as this node and this
+// boot have it, and names its owner, one check at a time.
+func actualBudgetUser(a *app, ctx context.Context, s routes.App, acct account) (string, error) {
 	base, err := appBase(s)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	mu := a.appLock(actualbudget.Name)
+	secret, err := os.ReadFile(appEntries[s.Name].oidc.secret)
+	if err != nil {
+		return "", fmt.Errorf("read the provider's secret for Actual Budget: %w", err)
+	}
+	mu := a.appLock(s.Name)
 	mu.Lock()
 	defer mu.Unlock()
-	return "", true, actualbudget.Accounts{
-		Base: base, In: a.inContainer(actualbudget.Name, actualbudget.Container, ""),
-		Key: s.Gate, Session: actualbudget.SessionPath,
-	}.Ready(ctx)
+	return actualbudget.Accounts{
+		Base: base, In: a.inContainer(s.Name, actualbudget.Container, ""),
+	}.Ready(ctx, acct.Username, actualbudget.Provider{
+		Issuer:    oidcIssuer(s.Name),
+		Authorize: oidcEndpoint(a.authorizeBase(), s.Name, "authorize"),
+		Token:     oidcEndpoint(oidcPodBase, s.Name, "token"),
+		Userinfo:  oidcEndpoint(oidcPodBase, s.Name, "userinfo"),
+		Client:    s.Name, Secret: strings.TrimSpace(string(secret)),
+		Server: a.phoneAddress(s),
+	})
 }
 
 // typed is a password of n words for a phone's client (passphrase).
