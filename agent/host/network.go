@@ -303,8 +303,8 @@ func coldStartHold(override, prefer string, exists func(string) bool, settling f
 const netSwap = 2 * time.Minute
 
 // swapBeforeLaunch swaps sel.SwapIn into the bridge the cold start chose. Swap first, then boot:
-// a guest that boots after the swap sends its DHCP request through the new member, and every
-// switch upstream learns its port at once; a running guest announces nothing after a swap.
+// a guest that boots after the swap announces its address through the new member when it claims
+// it, and every switch upstream learns its port at once; a running guest announces nothing after a swap.
 // ⚠️ Never under a running guest: an agent whose guest is still up is no cold start, and the hot
 // path keeps it off this one (linksPresent). This guards what slips past, a rig that owns the
 // substrate itself: the guest keeps the member it has, and the live rule decides whether that

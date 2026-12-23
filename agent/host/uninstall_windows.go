@@ -27,9 +27,8 @@ import (
 
 // What the Windows install made (install.ps1 and layDownOS), and so what goes:
 //
-//   - the agent's service and the warden's, the update task, the hand-over task (OpenTask) when
-//     nobody has logged on since the install, and the console task an earlier install.ps1
-//     registered for the closing;
+//   - the agent's service and the warden's, the update task, and the hand-over task (OpenTask) when
+//     nobody has logged on since the install;
 //   - the bridge, with its member's checksum offload put back from the record, the TAP adapter by
 //     instance, the bridge's spanning-tree value, and the backup store's firewall rule;
 //   - the tree under %ProgramData%\briard, its bin on the system PATH, and its entry in Installed

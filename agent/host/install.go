@@ -24,7 +24,8 @@
 // Cattle/pet FHS:
 //
 //	/opt/briard     = cattle: signed self-updating binaries + qemu bundle + guest image, plus
-//	                  config.env. `rm -rf /opt/briard` + reinstall = a fresh host.
+//	                  config.env, which is not cattle: it says where the disks are and holds
+//	                  what the household set, so a reinstall over the node keeps those lines.
 //	/var/lib/briard = pet: the data volume and the state disk, which the install makes, and this
 //	                  node's identifiers and the subnets it drew, which the agent does.
 //	/run/briard     = tmpfs flags.
