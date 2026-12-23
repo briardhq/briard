@@ -143,6 +143,10 @@ const mqttPortToken = "@MQTT_PORT@"
 // by the registry for the broker's reason.
 const esphomePortToken = "@ESPHOME_PORT@"
 
+// httpPortToken is the planter's one placeholder: the port the reverse proxy forwards to, which is
+// the manifest's.
+const httpPortToken = "@HTTP_PORT@"
+
 // alertsPathToken, appsPathToken, dashboardURLToken and externalURLPathToken are the
 // integration's other placeholders: where it reads the alert copy and the apps' releases inside
 // the container, the page its Repairs issues and updates link to, and where it reads the
@@ -332,7 +336,8 @@ func Prepare(ctx context.Context, x Executor, m manifest.Manifest, mqttPort, esp
 	if err := write(ctx, x, notifierPath, notifierSource, "0644"); err != nil {
 		return err
 	}
-	if err := write(ctx, x, planterPath, planterSource, "0644"); err != nil {
+	planter := strings.Replace(planterSource, httpPortToken, strconv.Itoa(m.Primary().Port), 1)
+	if err := write(ctx, x, planterPath, planter, "0644"); err != nil {
 		return err
 	}
 	if err := writeIntegration(ctx, x, mqttPort, esphomePort); err != nil {

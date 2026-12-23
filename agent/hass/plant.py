@@ -5,8 +5,9 @@ Run one-shot, on the image's own python, in a STOPPED window — the wrapper run
 `custom_components` at boot and reads configuration.yaml once, so a directory or a line that
 appears later is a directory or a line HA will not see until something restarts it.
 
-And it drops one thing: the address of ESPHome's dashboard that Home Assistant stored, once
-ESPHome is no longer installed (forget_gone_dashboard).
+And it corrects two things Home Assistant stored: the address of ESPHome's dashboard, dropped
+once ESPHome is no longer installed (forget_gone_dashboard), and the address Home Assistant itself
+serves at, put back to the one the reverse proxy forwards to (serve_the_proxy).
 
 It plants THREE things, all of them repeatedly, because every one of them is wiped by a config
 restore and re-planting is how they come back:
@@ -49,6 +50,11 @@ YAML = "configuration.yaml"
 # briard's integration gives it (briard_ha.py's ESPHOME_SLUG).
 ESPHOME = "esphome"
 ESPHOME_DASHBOARD = os.path.join(".storage", "esphome.dashboard")
+
+# Where Home Assistant's http integration stores its server's settings, and the port the reverse
+# proxy forwards to: the app's own, from its manifest.
+HTTP = os.path.join(".storage", "http")
+HTTP_PORT = @HTTP_PORT@
 
 
 def ensure_default_config(config_dir):
@@ -151,12 +157,61 @@ def forget_gone_dashboard(config_dir, apps_path):
     os.remove(path)
 
 
+def serve_the_proxy(config_dir):
+    """Put Home Assistant's stored server settings back to what the reverse proxy forwards to.
+
+    A backup restored from another installation brings that installation's own: port 80 from a
+    Home Assistant OS, which here is the reverse proxy's; a certificate in /ssl, a directory this
+    container does not have; an address of the other machine. With any of them Home Assistant
+    cannot open its server and starts in recovery mode, or answers HTTPS where the proxy speaks
+    HTTP, and recovery mode offers no way to change it.
+
+    This overrides a setting of the household's, which is right only because no other value
+    works: plain HTTP on this port is the one way in the proxy has, and it is the proxy that
+    serves the encrypted address. So only what decides that is touched, and everything else (the
+    trusted proxies, the bans) stays as stored.
+
+    `stable` alone, never `pending`: a change made in the UI is on trial there, and Home Assistant
+    takes it back by itself when nobody confirms it within minutes. A file that is missing or has
+    another shape is left alone: without one, Home Assistant's own default is this port. An
+    `http:` block left in configuration.yaml is the household's file and is not edited, though
+    Home Assistant still refuses one that names a missing certificate.
+    """
+    path = os.path.join(config_dir, HTTP)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            stored = json.load(fh)
+        stable = stored["data"]["stable"]
+        found = dict(stable)
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    stable["server_port"] = HTTP_PORT
+    for key in ("server_host", "ssl_certificate", "ssl_key", "ssl_peer_certificate"):
+        stable.pop(key, None)
+    # Asks for the peer certificate just removed; Home Assistant's UI refuses it without one.
+    if stable.get("ssl_peer_certificate_remote"):
+        stable["ssl_peer_certificate_remote"] = False
+    if stable == found:
+        return
+    # Beside it and renamed over, with its mode: a file cut short here is one Home Assistant
+    # cannot read at the start that follows.
+    tmp = path + ".briard"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        shutil.copymode(path, tmp)
+        json.dump(stored, fh, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    print(f"briard: Home Assistant's server settings put back to plain HTTP on port {HTTP_PORT}")
+
+
 def main():
     config_dir, stub, apps = sys.argv[1], sys.argv[2], sys.argv[3]
     ensure_default_config(config_dir)
     ensure_yaml_key(config_dir)
     plant_stub(config_dir, stub)
     forget_gone_dashboard(config_dir, apps)
+    serve_the_proxy(config_dir)
 
 
 main()

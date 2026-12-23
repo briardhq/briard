@@ -452,6 +452,11 @@ func TestPrepareMaterialisesTheIntegration(t *testing.T) {
 	if w := f.files[wrapperPath]; !strings.Contains(w, "plant.py") {
 		t.Errorf("the wrapper does not run the planter:\n%s", w)
 	}
+	// The planter puts Home Assistant's server back on the port the reverse proxy forwards to,
+	// the manifest's. An unsubstituted token is a syntax error, and then nothing is planted.
+	if p := f.files[planterPath]; !strings.Contains(p, "\nHTTP_PORT = 8123\n") || strings.Contains(p, httpPortToken) {
+		t.Errorf("the planter does not carry the app's port:\n%s", p)
+	}
 }
 
 // TestPrepareRefusesAnIntegrationThatLostItsPlaceholder — the token is the contract between the Go

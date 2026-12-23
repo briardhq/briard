@@ -1181,6 +1181,17 @@ pkgs.testers.runNixOSTest {
         f"curl -fsS -H 'Authorization: Bearer {system}' ${ha}/api/config | grep -qE '\"state\": ?\"RUNNING\"'",
         timeout=300,
     )
+    # The same restart takes the server settings a backup of a Home Assistant OS brings: its port,
+    # which here is the reverse proxy's, a certificate in a directory that is not here, and that
+    # machine's address. Any one of them starts Home Assistant in recovery mode.
+    http_store = f"{dataroot}/${fixture.dataDir}/.storage/http"
+    brought = _zj.loads(node1.succeed(f"cat {http_store}"))
+    kept_http = {k: v for k, v in brought["data"]["stable"].items() if k != "server_port"}
+    brought["data"]["stable"].update(
+        server_port=80, server_host=["192.0.2.5"],
+        ssl_certificate="/ssl/fullchain.pem", ssl_key="/ssl/privkey.pem",
+    )
+    node1.succeed(f"printf %s {_sx.quote(_zj.dumps(brought))} > {http_store}")
     node1.succeed(f"curl -fsS -X POST -H 'Authorization: Bearer {system}' ${ha}/api/services/homeassistant/restart")
     node1.wait_until_fails(f"curl -fsS -o /dev/null -H 'Authorization: Bearer {system}' ${ha}/api/config", timeout=300)
     token_now = node1.succeed("cat /run/briard/home-assistant/token").strip()
@@ -1195,6 +1206,12 @@ pkgs.testers.runNixOSTest {
     )
     node1.fail(f"test -e {esphome_store}")
     print("the planter dropped ESPHome's address at the restart: no ESPHome on the node")
+    core = _zj.loads(node1.succeed(f"curl -fsS -H 'Authorization: Bearer {system}' ${ha}/api/config"))
+    assert core["recovery_mode"] is False, f"Home Assistant came back in recovery mode: {core}"
+    served = _zj.loads(node1.succeed(f"cat {http_store}"))["data"]["stable"]
+    assert served.pop("server_port") == ${toString fixture.port}, f"the stored port was not put back: {served}"
+    assert served == kept_http, f"more than the server's address changed: {served} vs {kept_http}"
+    print("the planter put Home Assistant's server back where the reverse proxy forwards to")
     shown, dialog = on_phone()
     assert shown == ["http://briard-home-assistant.local", "kostas", kept], f"after a restart the dialog shows {shown}: {dialog}"
     assert login(kept).get("type") == "create_entry", "the kept words stopped signing in at a restart"
