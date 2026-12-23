@@ -15,7 +15,7 @@ share no code, the seam and the guest image being all they have in common.
 | reachable | `curl -fsS <VIP>/healthz` everywhere; `https://<name>` in `tls-serving.nix`; and with **no backend configured** in `zero-app.nix` — the shipped shape, where the reverse proxy itself is what answers |
 | single-primary | `drbd-promote.nix` (promote unit on the primary and nowhere else) |
 | minority-refuses | `drbd-fence.nix`, `drbd-witness-loss.nix` (isolated minority demotes, never promotes) |
-| data-not-rewound | `drbd-failover.nix`, `hass-failover.nix` (`t2 >= t1` ticks across the kill) |
+| data-not-rewound | `drbd-failover.nix`, `drbd-fence.nix` (`t2 >= t1 - 2` ticks across the kill: the tail not yet flushed may go), `hass-failover.nix` (the sign-in records survive the kill) |
 | settles-in-slo | `wait_until_succeeds(..., timeout=N)` bounds on the post-kill reconverge |
 | alert-correctness | not here — needs a long-running fleet (red ⇒ alert ⇒ gate blocks; heal ⇒ recovered ⇒ green) |
 | no-silent-restarts | not here — a hermetic run is too short for a crash loop to appear |
@@ -26,9 +26,10 @@ share no code, the seam and the guest image being all they have in common.
 | rollback-is-clean | `hass-upgrade-rollback.nix` (a deliberately broken upgrade rolls code and data back together) |
 | storage-seam-linear | `luks-convert.nix` (the data LV is one linear segment before and after an encryption round trip) |
 | user-data-on-the-replicated-volume | `zero-app.nix` (an empty node's volume is where app data would land) — partial; the rest is a review invariant |
+| quota-tree | `agent-install-undo.nix` (after a real install and a restore: the volume is in simple-quota mode and every subvolume that owns bytes sits under its app's group, so no limit is blind to it) |
 
-Three of these (alert-correctness, no-silent-restarts, no-bad-kernel-log) are checked by our
-long-running soak rather than by these tests; the rows are kept so the set stays complete and
+Three of these are checked outside these tests: no-silent-restarts and no-bad-kernel-log by
+our long-running soak, alert-correctness on a fleet of whole nodes; the rows are kept so the set stays complete and
 the gaps are visible rather than implied.
 
 When a test adds or changes an assertion here, update the table with it. The value of the

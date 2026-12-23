@@ -7,7 +7,9 @@ judge the foundations and find your way around the code, not a subsystem referen
 
 One **agent** runs on the host you own. It is privileged, and it is the only thing you
 install. Everything it manages runs inside a **guest VM** built from a NixOS image that
-ships with the agent.
+ships with the agent. The host is a Linux or a Windows machine: the agent is a systemd service
+on the one, and on the other a Windows service with an icon in the notification area. The
+guest is the same image on both, run by the QEMU a release ships, under KVM or WHPX.
 
 ```
         ┌──────────────────────────────────────────────┐
@@ -40,31 +42,36 @@ whole disk image, and its identity is the store path of its system closure. Ever
 makes a node *this* node — its name, its addresses, its storage layout, its peers — is held by
 the host and pushed in at every bring-up, never baked into the image. A fact shared by the whole
 home lives instead on the replicated volume, written by the primary and read by whichever node
-promotes next. Five qualify: the VIP address, the installed apps' manifests, the TLS
-material, and the backup's key with the flag that says you have saved it. Everything else is
-re-derived or pushed, so a stale copy has nowhere to live.
+promotes next. Eight qualify: the VIP address, the installed apps' manifests, the TLS
+material, the backup's key with the flag that says you have saved it, and the dashboard's
+three records (the trusted devices, the user, and a "Not now" on the address step). Everything
+else is re-derived or pushed, so a stale copy has nowhere to live.
 
 The guest's OS is a **read-only image** under a tmpfs root: nothing it writes lands in the OS,
 and an OS update is a different file, never a changed one. Everything it does write — the
 container store, the journal, each boot's scratch — goes to a small node-local **state disk**
-that an install grows before it pulls. Its memory is grown, never guessed: the guest boots with
-what the installed apps declare they need, is given more by memory hotplug as they ask (up
-to the host's RAM less what the host keeps), and starts over at the next launch, so a relaunch
-is the deliberate shrink. A host that fills up under a running guest never pauses it: the write
-fails inside the guest, where the app can see it, and the host warns you.
+that an install grows before it pulls. Its memory is grown and given back, never guessed: the
+guest boots small, is grown by memory hotplug to what the installed apps declare they hold
+before they start, is given more whenever a reading finds it short (while the host keeps a
+floor for itself), and hands a block back once it has had room to spare for half an hour.
+Every launch starts over at the boot size. A host that fills up under a running guest never
+pauses it: the write fails inside the guest, where the app can see it, and the host warns you.
 
 **The guest is a citizen of your LAN, not a tenant behind your host.** Its network interfaces
-are children of the host's own NIC (macvtap on a wired NIC, ipvtap on a wireless one), so it
-takes an address from your router like any other machine, owns the service address (the
-**VIP**) natively, and is found by name (`briard-<name>.local`, and optionally a claimed
-`<name>.briard.casa` with a real certificate) with no reflector or relay. We never create a
-bridge, never move the host's address, and never run a second DHCP server; if the machine
-already has a bridge — libvirt, Proxmox, Incus — the guest joins it instead. Which shape a
-node gets is *derived from the machine*, never configured. A Wi-Fi machine is a
+sit on the host's own NIC, so it takes an address from your router like any other machine,
+owns the service address (the **VIP**) natively, and is found by name (`briard-<name>.local`,
+and optionally a claimed `<name>.briard.casa` with a real certificate) with no reflector or
+relay. On Linux they are children of that NIC (macvtap on a wired NIC, ipvtap on a wireless
+one): we never create a bridge, never move the host's address, and never run a second DHCP
+server; if the machine already has a bridge — libvirt, Proxmox, Incus — the guest joins it
+instead. Windows has no such child device, so its install bridges the NIC with a TAP adapter
+for the guest, once, and the bridge carries the guest after the one restart the install asks
+for. Which shape a node gets is *derived from the machine*, never configured. A Wi-Fi machine is a
 **single-anchor** node: fully serving, and unable to take a second machine until it is wired,
-because a wireless station carries one MAC and the guest borrows it. If the NIC the guest hangs off disappears, the agent re-parents
-the guest onto the machine's new uplink. A macvtap cannot move, so that costs one guest restart,
-and it is paced so an ordinary blip does not trigger it.
+because a wireless station carries one MAC and the guest borrows it. If the NIC the guest
+hangs off disappears, the agent re-parents the guest onto the machine's new uplink. A macvtap
+cannot move, so that costs one guest restart, and it is paced so an ordinary blip does not
+trigger it.
 
 **Every node has a node IP, the one address anything uses to reach it.** DRBD binds there, and
 so does everything a peer or the host dials. It sits on a **system subnet** the first node draws
@@ -75,13 +82,15 @@ with the variable to set rather than guess when the host has 10/8 carved up. A m
 joins takes the existing home's subnet. Under macvtap a host cannot reach its own guest across
 the LAN, so each host also gets a **private link** to its guest: a point-to-point tap on a
 subnet drawn the same way, carrying the host's half of recovery and the witness forwarder.
-Addressing is IPv4 only.
+The addresses Briard draws are IPv4 only. The guest also takes the IPv6 your router
+advertises, as any machine on the LAN does.
 
 **There is no Briard account and no Briard password.** Proof of access to the `briard` CLI on
 the host is the household's credential: it mints a one-time code that becomes a per-device
-session, further devices join by a six-digit quick-connect code, and the admin is whoever owns
-the Home Assistant instance. The dashboard is served from the guest at the VIP; the host keeps
-only a local admin socket, driven by the `briard` CLI, for the jobs a guest cannot do for itself.
+session, and further devices join by a six-digit quick-connect code. The admin is one user
+record on the volume, written at the first open: who every app is told it is talking to. The
+dashboard is served from the guest at the VIP; the host keeps only a local admin socket, driven
+by the `briard` CLI and, on Windows, the tray icon, for the jobs a guest cannot do for itself.
 
 ## High availability
 
@@ -102,7 +111,7 @@ the failure mode. Two architecture tests hold the line, one at the API surface a
 the exec surface.
 
 What promotion starts is the **promoter chain**: five units, in order — the data mount, the
-apps, the VIP, the reverse proxy and the dashboard. The list is defined once, in
+VIP, the apps, the reverse proxy and the dashboard. The list is defined once, in
 [`shared/chain`](shared/chain), and read by both the product and the test rigs. On a node with
 peers, drbd-reactor starts the chain on whichever node wins promotion; on a lone node a static
 target starts it. Apps are rendered *at promotion* from the manifests on the volume, so a
@@ -158,27 +167,39 @@ one btrfs subvolume per app at `/var/lib/briard/<tier>/<app>`: **data**, what it
 rolled back with it; **files**, what the household keeps in it, never rolled back and kept as
 hourly-to-weekly Versions; **cache**, what it can make again, emptied at every rollback; and
 **unversioned**, kept but never snapshotted or backed up. A snapshot and a rollback touch one
-app and nothing else, and an app writes only the directories its manifest mounts.
+app and nothing else, and an app writes only the directories its manifest mounts. The Files
+app shows every app's folders in a browser, and a Samba container in its pod serves the same
+view to the machine Briard runs on as a drive (a letter the tray maps on Windows), opened with
+a credential the host mints and no person is shown.
+
+**The volume is resized while the apps run.** It starts at 4 GB. `briard storage resize` grows
+or shrinks it, and a lone node does both by itself: it grows the volume when room runs short,
+keeping free space on the host, and shrinks one with room to spare at night, after the backup.
+`briard storage move` moves the node's disks to another folder under the running guest.
 
 **Off-site is a folder you own.** Every night the node backs up, with `restic`, each app's
 data — the same read-only sample its History already takes, so consistency is free — and the
 household's files, into a
-folder on the host (`Briard Backup` in the installing user's home by default, or any folder you
-point it at: a USB disk, a NAS mount, a synced drive). It is on from install, asks nothing, and
+folder on the host (`Briard Backup` in the installing user's home by default, their Documents
+on Windows, or any folder you point it at: a USB disk, a NAS mount, a synced drive). It is on
+from install, asks nothing, keeps the last two nights, and
 ships inside each night everything a fresh install needs to come back as *this* household. The
 archive's key lives on the replicated volume and stays on the Briard dashboard until you say you
 have saved it, with a README beside the
-archive telling you to copy it; the node warns after two failed nights and never gates an
+archive telling you to copy it; the node warns after two failed runs in a row or when the
+newest backup is three days old, runs one at once when it is a week old, and never gates an
 update on the copy. Restoring a night is an ordinary undo (below): the night is materialised as
-a point in the app's History and the same Undo steps back to it.
+a point in the app's History and the same Undo steps back to it. That puts back an app's data;
+the files in a night are read out of the folder with `restic` itself.
 
 ## Updates, and undoing them
 
 The update model is the product, so it is built to be reversible. There are two kinds of
 update, and they are deliberately kept apart:
 
-**An app update** — a new signed manifest pinning a new container image — is a
-`{code + data}` unit:
+**An app update** — a new version of its catalog entry, pinning a new container image — is
+taken when you ask (a node offers what the catalog lists and never installs it unasked), and is
+a `{code + data}` unit:
 
 1. **Snapshot** the app's data before anything changes.
 2. **Switch** to the new manifest.
@@ -193,7 +214,8 @@ Code and data revert as a unit deliberately. Rolling back code while leaving mig
 in place is how a "safe" rollback corrupts a home; the snapshot and the manifest are pinned
 to each other so that cannot happen.
 
-The same pairs make a short **history** that `briard app undo` can step back through. Every
+The same pairs make a short **history** that `briard app undo` and the dashboard's History
+page can step back through. Every
 app start and every operation takes a snapshot, and an hourly sample fills the quiet
 stretches. Points stay undoable for five days, and the most recent update's for two weeks,
 since "the update broke my house" is found days later. Home Assistant is **quiesced** for a
@@ -206,7 +228,8 @@ or still starting, never on unknown. Undoing a row undoes exactly the rows above
 Leaving is the install's inverse: `briard uninstall` stops the units (the guest by a clean
 stop), removes what the install laid down, and by default keeps your data and the node's
 identity whole, so the same install resumes the same home; `-delete-data` is the only finer
-knob. It tells nobody — a claimed name simply lapses.
+knob. It tells nobody — a claimed name simply lapses. Uninstalling one app keeps its data for
+30 days, and installing it again within them brings it back as it was.
 
 **An OS update** — a whole new guest image — never touches your apps. The new OS boots,
 runs the same containers on the same data, and is gated on their health; if it fails the
@@ -216,25 +239,31 @@ never rewrite what an app owns. On a two-machine home, a node that is serving re
 reboot for an update while a peer could take over: that reboot *is* a failover, and sequencing
 one is a handover to schedule, not a decision a node makes about itself.
 
-The agent can also update **itself**. Because an agent cannot supervise its own
-replacement, the mechanism is deliberately dumb and agent-independent: a frozen wrapper
-starts the new binary, and the new binary signalling readiness *is* the commit. If it never
-signals, the old one comes back with no timer, no coordinator, and no decision to get wrong.
+The agent can also update **itself**, daily, by one procedure on both systems. Because an
+agent cannot supervise its own replacement, the launcher is deliberately dumb: a frozen script
+(`briard-update`, run by a systemd timer on Linux; its PowerShell twin, by a scheduled task on
+Windows) downloads the target release's agent, has the installed agent check it against the
+signed release manifest, and runs it with `--update`. That candidate binary does the whole update:
+it stages what changed, tests the QEMU it brings, stops the agent, swaps, and starts the new
+one. The new agent signalling readiness *is* the commit; if it never does, the old release is
+put back.
 
-The agent itself is watched by init: a systemd watchdog catches the one failure shape with
-no other reflex — an agent that is alive but stuck. A trip kills it with a full stack dump
-of every goroutine in the journal (evidence, not just a restart), the restarted agent
-re-adopts the running guest, and your app never notices.
+The agent itself is watched from outside for the one failure shape with no other reflex — an
+agent that is alive but stuck. On Linux that is systemd's watchdog; Windows has none, so
+there a second Windows service of ours does it. A trip kills the agent with a full stack dump
+of every goroutine in its log (evidence, not just a restart), the restarted agent re-adopts
+the running guest, and your app never notices.
 
 ## When something needs you
 
-The agent keeps a small, closed set of **alerts** — a disk filling up, a clock an hour out of
-sync, updates that stopped, an app down for ten minutes, the guest not answering, a backup
-that failed two nights running, a disk reporting media errors. Each is raised by the thing that
+The agent keeps a small, closed set of **alerts** — a disk filling up, a clock that has not
+synchronised for an hour, updates that stopped, an app down for ten minutes, an app killed for
+memory, the guest not answering, a backup that failed twice running or has grown old, a disk
+reporting media errors, a machine that went to sleep. Each is raised by the thing that
 observes it and cleared by the same thing when the condition ends; an alert the code does not
 list does not exist. They land where you already look: `sudo briard alerts` on the host, the
-Briard dashboard's banner, Home Assistant's Repairs panel, and — if you set an `ntfy` topic — your
-phone. Nothing is sent anywhere else.
+Briard dashboard's banner, the tray icon on Windows, Home Assistant's Repairs panel, and — if
+you set an `ntfy` topic (`NOTIFY_URL` in `config.env`) — your phone. Nothing is sent anywhere else.
 
 ## Local-first, and cloudless by default
 
@@ -246,7 +275,7 @@ telemetry, nothing periodic. A free install contacts us in exactly three ways, a
 you can read in this tree:
 
 - It downloads signed files from the same static channel the installer used: the daily update
-  check (`briard-update.timer`), the daily read of the catalog's index, and an app's catalog
+  check (`briard-update`), the daily read of the catalog's list, and an app's catalog
   entry when you install it.
 - A household that has chosen a `briard.casa` name sends its claim, the address the name should
   answer at, and its certificate requests.
@@ -279,12 +308,40 @@ Your home's data — automations, history, photos — stays on your hardware eit
 ## Apps
 
 A node installs **no app**: a machine is set up first, and then you choose what runs on
-it. What can run is the **catalog** — signed manifests, served beside a detached signature
-over their exact bytes and checked in here (`catalog/`) so a change to what the fleet installs
-is reviewable before it is live. A manifest names the image by digest; the node keeps the raw
-manifest on its replicated volume, renders it into Podman units on whichever node is primary,
-and the reverse proxy routes to it by name. Nothing about an app is baked into the guest
-image, which is why the OS and the apps update on independent schedules.
+it. What can run is the **catalog**, which lives in its own repository,
+[briardhq/catalog](https://github.com/briardhq/catalog): one manifest file per version of an
+app, and a list that names each app's newest version by the SHA-256 of its file. Only the list
+is signed, with the release key, in [briardhq/signing](https://github.com/briardhq/signing),
+so a change to what nodes are offered is reviewable before it is live. A node reads the list
+from the release channel once a day and checks each manifest against the hash its line names.
+A manifest names the image by digest; the node keeps the raw manifest on its replicated
+volume, renders it into Podman units on whichever node is primary, and the reverse proxy
+routes to it by name. Nothing about an app is baked into the guest image, which is why the OS
+and the apps update on independent schedules. What an app needs beyond its manifest is code
+here, keyed on its catalog name (`agent/apps`).
+
+The catalog holds ten apps: Home Assistant, Mosquitto, Files, ESPHome, Audiobookshelf,
+Navidrome, FreshRSS, Mealie, Actual Budget and Docker.
+
+**A browser is signed in to an app from the dashboard's session**, one way per app, by what the
+app can take. An app that reads its user from a reverse proxy is **gated**
+(`reverse-proxy/gate.go`): the proxy admits only a device the dashboard trusts and tells the
+app who it is, by a signed token (Files), a header with a secret (Mealie) or a header the app
+trusts by address (Navidrome). An app that takes its user only from an OpenID Connect provider
+(Audiobookshelf, Actual Budget, Docker's Arcane) is signed in by the dashboard, which is that
+provider (`dashboard/oidc.go`). A phone's app signs in through the same provider where it can:
+opening the QR code under "On your phone" arms a ten-minute window for that app and the
+address that opened it, good for one sign-in (`dashboard/window.go`). One that cannot uses the
+app's own credential, which the same dialog shows.
+
+**Docker is the unmanaged tier.** The Docker app is an engine nested in one container, with
+Arcane as the page to run it from, for the containers the catalog lacks. Its volumes are the
+app's data, with History and backup like any other; which containers run there, and their
+updates, are the household's.
+
+**Radios ride the LAN.** ESPHome's Device Builder is a catalog app. Home Assistant's entry
+carries the Matter Server as a second container, started by the first connection to its port,
+and Matter devices on the wire or on Wi-Fi are reached over the LAN's own IPv6.
 
 ## The protocols
 
@@ -317,15 +374,22 @@ demultiplexed by id: a deadline abandons its own call (and cancels it in the gue
 channel is declared down only when the guest has answered nothing at all since that call was
 sent. A hung act therefore never stops the tick that would notice the guest is gone.
 
-One tiny channel points the other way. An app that restarts *itself* — Home Assistant does,
-far more often than we restart it — needs to tell the guest agent so, and be told when it may
-proceed, so each app gets one socket and a token minted for it alone. The caller is
-untrusted (for Home Assistant that is every custom component ever installed): it never names
-itself, no verb names a path, no verb chooses what is destroyed, and every verb is bounded.
+What the guest has to tell the host goes in its **outbox**
+([`agent/guestagent/outbox`](agent/guestagent/outbox)): a spool on the state disk that any
+process in the guest can put a message in. The guest rings, the ring carries nothing, and the
+host takes the messages and acknowledges them at its next take, so one lost on the way is taken
+again. An alert raised in the guest, and the report of a backup or another long run, arrive
+this way; the host polls for none of them.
 
-A prose specification will follow when there is a cloud tier worth writing one for. Until
-then, pointing you at types that are compiled and tested is more honest than a document
-that could quietly drift from them.
+One more tiny channel runs from an app to the guest agent. An app that restarts *itself* —
+Home Assistant does, far more often than we restart it — needs to tell the guest agent so, and
+be told when it may proceed, so each app gets one socket and a token minted for it alone. The
+caller is untrusted (for Home Assistant that is every custom component ever installed): it
+never names itself, no verb names a path, no verb chooses what is destroyed, and every verb is
+bounded.
+
+There is no prose specification of either protocol. Pointing you at types that are compiled
+and tested is more honest than a document that could quietly drift from them.
 
 ## Reproducibility
 
@@ -375,6 +439,13 @@ A test that cannot fail is not evidence, so the suite is written to fail: the ro
 tests use a deliberately broken upgrade, and the fencing tests assert that a node
 *refuses* to promote.
 
+A release passes one more gate before it is published, and the published one passes it again
+every night: its own installer, fetched from the live channel onto a stock Ubuntu and a stock
+Windows, then the README's steps, asserted from another machine. That gate runs on our
+hardware and is not in this repository. It is also where the Windows mechanisms are proven
+(the bridge, sleep and resume, re-adopting the guest), since a Windows host has no
+`nixosTest`. The unit tests run on both systems at every push.
+
 ## Terms
 
 The words the code and its comments use, briefly:
@@ -394,13 +465,19 @@ The words the code and its comments use, briefly:
 - **Node IP, system subnet, private link** — a node's own address, the home's range it comes
   from, and the host-to-guest tap (see [The shape](#the-shape)).
 - **Substrate** — how the guest's NICs attach to your LAN: macvtap on a wired NIC, ipvtap on a
-  wireless one, or the bridge the
-  machine already has. Derived, never configured.
+  wireless one, or a bridge: the one a Linux machine already has, or the one the Windows
+  install builds. Derived, never configured.
 - **Bring-up** — the host starting a guest and pushing it everything that makes it this node:
   binaries, name, addresses, storage spec, peers.
 - **Node-scoped / flock-scoped** — a fact the host holds and pushes, or one that lives on the
   replicated volume.
 - **Promoter chain** — the five units promotion starts, in order.
+- **Briard chain / VM chain** — the two release lines on the channel: every Briard binary,
+  wherever it runs, and the guest's OS image. `briard update` moves the first,
+  `briard update -vm` the second.
+- **Outbox** — the guest's spool of what it has to tell the host: the guest rings, the host
+  takes.
+- **Gated app** — an app the reverse proxy signs a trusted device in to.
 - **Deadman** — the guest's reboot when its host agent has gone silent.
 - **Quiesce** — pausing an app's writes so a snapshot of it is consistent.
 - **Storage tiers** — data, files, cache and unversioned (see [Storage](#storage)), named for
@@ -418,6 +495,7 @@ The words the code and its comments use, briefly:
 
 ```
 agent/            the host daemon: orchestration, and the provider seams
+  agent/cmd       the programs: the agent, the guest's two, the Windows tray and setup, the witness forwarder
   agent/host      orchestration — talks to providers only through interfaces
   agent/cli       `briard`, the operator front: a mode of the same binary
   agent/drbd      reads DRBD status; drives nothing
@@ -426,17 +504,20 @@ agent/            the host daemon: orchestration, and the provider seams
   agent/guestagent  the guest side of that boundary: executes and reports, decides nothing
   agent/platform  launching and stopping the guest: QEMU, its units and routes, per OS behind a build tag
   agent/nic, agent/subnet  the guest's place on your LAN, derived from the host's
-  agent/apps, agent/hass, agent/mosquitto  what a catalogued app needs beyond its manifest
-  agent/install, agent/selfupdate  fetching and verifying a release; the agent's own frozen pivot
+  agent/quadlet   a manifest rendered into Podman units; an app's history
+  agent/apps      the registry of what a catalogued app needs beyond its manifest, one package
+                  per app beside it (agent/hass, agent/files, agent/docker, ...)
+  agent/cloud, agent/overlay  the cloud and overlay seams, each with a stub
+  agent/install, agent/selfupdate  fetching and verifying a release; the agent's own update
   agent/reportcard  the install-time verdict on whether this machine can be a node
 shared/           wire types (api), domain types (model), the manifest schema, the casa contract, the notify seam
-catalog/          the signed app manifests, exactly as published
+catalog/          the check of the catalog against this code, and the recipe of the drive's Samba image
 guest-image/      the NixOS guest: DRBD, drbd-reactor, storage (ships running nothing)
-reverse-proxy/    the reverse proxy: answers the VIP, routes by name, terminates TLS, hot-reloads both
+reverse-proxy/    the reverse proxy: answers the VIP, routes by name, terminates TLS, hot-reloads both, gates apps
 dashboard/        the household dashboard, served from the guest at the VIP
 internal/arch     the architecture guards, as failing tests
 nixosTest/        real-VM tests of the mechanisms above
-scripts/          the installer, and the units and frozen scripts it ships
+scripts/          the installers, the units and the frozen update script they ship, the release pipeline
 ```
 
 The reverse proxy, the dashboard and the guest agent are not baked into the image: the host pushes

@@ -63,10 +63,16 @@ cp -L  result-guest/nixos.qcow2 stage/nixos.qcow2
 sudo BRIARD_ARTIFACTS="$PWD/stage" ./scripts/install.sh
 ```
 
-The units and the three scripts under `scripts/agent/` are shipped artifacts, not something the
-installer renders: it refuses a staging directory without them. The guest bundle is what lets the
-guest serve at all — the image bakes no reverse proxy, dashboard or guest agent; the host pushes them
-in from that bundle at every bring-up.
+The units and the update script under `scripts/agent/` (`briard-update`, beside its Windows
+twin) are shipped artifacts, not something the installer renders: it refuses a staging directory
+without them. The guest bundle is what lets the guest serve at all — the image bakes no reverse
+proxy, dashboard or guest agent; the host pushes them in from that bundle at every bring-up.
+
+The Windows programs are cross-built from the same checkout, on Linux
+(`.#artifacts.agent-windows`, `.#artifacts.tray-windows`, `.#artifacts.setup-windows`,
+`.#artifacts.qemu-bundle-windows`), and [`scripts/install.ps1`](scripts/install.ps1) takes a
+`BRIARD_ARTIFACTS` directory as `install.sh` does. A released Windows binary is also
+Authenticode-signed, which a build from source is not.
 
 The last step runs as root: it sets up the guest's networking and boots the VM, the same thing the
 hosted installer does — so it changes the machine, and it checks the host first and **refuses with
@@ -99,11 +105,19 @@ writing the patch.
    `--overwrite-data-of-peer`. DRBD is the sole write-authority, and a split brain resolved by
    forcing one side is data loss with extra steps.
 
-Two more guards run in the same package, about the tree rather than the architecture. Public code
+4. **Host-OS calls stay in the per-OS files.** The packages built for both Linux and Windows
+   (`agent/host`, `agent/platform`, `agent/nic`, `agent/subnet`, `agent/reportcard`) keep each
+   mechanism in a `_linux.go` file with a `_windows.go` counterpart. A file both systems build
+   names no `systemctl`, `ip`, `drbdadm` or `journalctl` and no path under `/proc`, `/sys` or
+   `/etc`: those compile everywhere and fail only when run on the other system.
+
+Three more guards run in the same package, about the tree rather than the architecture. Public code
 and docs cite only the public docs (README, ARCHITECTURE, CONTRIBUTING, THIRD-PARTY) and public
 external sources — never our private planning documents, an item id from our tracker, or a link to a maintainer's note —
-so a rationale has to stand on its own words; and no key material or credential may be committed.
-Both read every text file in the tree, not only Go. (The package also keeps two build facts in
+so a rationale has to stand on its own words; no key material or credential may be committed;
+and what a household installs is an *app* everywhere, the word *service* kept for its other
+meanings (a systemd or Windows service, the VIP's service address, DNS-SD service records).
+All three read every text file in the tree, not only Go. (The package also keeps two build facts in
 step: the guest image's input hash covers every package its baked binary links, and the test rigs'
 copy of the promoter chain matches the product's.)
 
@@ -119,22 +133,29 @@ These further rules are not machine-checked but are equally load-bearing:
   "no" and "I could not tell" never gates a format, a metadata create or a delete. At every
   destructive call site, ask what its guard returns when the guard itself fails, and where that
   routes.
+- **Where a directive came from is the call site's to say.** The origin (the cloud's channel or
+  a local door) is a parameter to `dispatch` in `agent/host`, never a field on `api.Directive`:
+  a field is something a sender could set, and the local-only kinds are refused by origin.
 - **A fact whose only copy is a file survives a power cut.** Node-local state is written tmp +
-  fsync + rename (`agent/selfupdate/layout.go` is the shape). On the replicated volume, sync the
-  filesystem after the write (`sync -f`), because stopping the guest is a power cut to it.
+  fsync + rename (`shared/atomicfile` does it; `agent/selfupdate/layout.go` is the shape). On
+  the replicated volume, sync the filesystem after the write (`sync -f`), because stopping the
+  guest is a power cut to it.
 - **Where a fact lives follows its scope.** A node-scoped fact is held durably by the host and
   pushed to the guest at bring-up; a flock-scoped one lives on the replicated volume. The host
   cannot push what it does not durably hold.
 - **Convergence restores drift; it never undoes an act.** A loop that puts back something an
-  operator or a test did on purpose fights its own users. And only the three wrapper scripts that
-  supervise the agent's own replacement are frozen by necessity: a fix to anything else baked
-  into an installed script ships in a release and reaches no installed node.
+  operator or a test did on purpose fights its own users. And only the script that launches the
+  agent's own replacement (`briard-update`, and its PowerShell twin) is frozen by necessity: a
+  fix to anything else baked into an installed script ships in a release and reaches no
+  installed node.
 - **Configuration is deployment wiring.** It is environment variables, with
   `/opt/briard/config.env` loaded once in `agent/host/config.go` as the layer under them, defaults
   in code and an empty
   value meaning off. Behavioural feature flags are not accepted. There are two writers and no
-  third: `install.sh` appends every `BRIARD_K` in its environment as `K` and holds no key list,
-  and `briard config set` rewrites one key at runtime (`vip` and the backup's three). The
+  third: `briard-agent install`, which both installers call, appends every `BRIARD_K` in the
+  installer's environment as `K` and holds no key list, and `briard config set` rewrites one key
+  at runtime (`vip` and the backup's three; `briard storage move` writes where the disks are
+  through the same code). A reinstall keeps what the runtime writer wrote. The
   installer configures only what never changes — where files live, which units exist; every
   per-machine decision is the agent's, re-asked at every start, and the node's identity is
   minted by the agent, never the script.
@@ -168,12 +189,19 @@ Some specific defaults, so they are not a surprise in review:
   loop and the tick reads its last result; anything that changes the node is an act that runs
   off the loop, one at a time, refused as busy rather than queued. The guest channel is
   multiplexed by id and never wrapped — a new directive names its lane, or it is on the loop by
-  accident.
+  accident. What the guest has to tell the host goes in its outbox (`agent/guestagent/outbox`):
+  a new report from the guest is a kind there, never a verb the host polls.
 - **Durable writes have one shape.** A fact whose only copy is the file must survive a power cut:
-  node-local state is written tmp + fsync + rename (`agent/selfupdate/layout.go` is the canonical
-  form); writes on the replicated volume are `sync -f`'d, because stopping the guest *is* a power
-  cut to the guest. This holds across language boundaries — a shell script gets the same care as a
-  Go verb.
+  node-local state is written tmp + fsync + rename (`shared/atomicfile`;
+  `agent/selfupdate/layout.go` is the canonical form); writes on the replicated volume are
+  `sync -f`'d, because stopping the guest *is* a power cut to the guest. This holds across
+  language boundaries — a shell script gets the same care as a Go verb.
+- **One sign-in per app, by what the app can take.** An app that reads its user from a reverse
+  proxy is gated (`reverse-proxy/gate.go`); one that takes it only from an OpenID Connect
+  provider signs in through the dashboard, which is that provider (`dashboard/oidc.go`). Never
+  a second provider, and never a password of Briard's own.
+- **Sizes said to a person are binary and named GB and MB**, as a file manager on Windows shows
+  them (`gb` in `agent/host/app.go`); GiB is for comments.
 - **Name components for the role, not the mechanism**, and prefer the standard term over an
   invented one (`reverse-proxy`, not a coined name): the audience is developers who already have
   the precise word, and the name should outlive the implementation.
@@ -186,7 +214,12 @@ Some specific defaults, so they are not a surprise in review:
 - **Decision logic gets a unit test**, exhaustively — enumerate the state combinations rather than
   sampling them.
 - **Mechanisms get a `nixosTest`.** Don't mock the thing you are verifying: the failover, upgrade,
-  and install tests boot real VMs with real DRBD, real `drbd-reactor`, and a real VIP.
+  and install tests boot real VMs with real DRBD, real `drbd-reactor`, and a real VIP. A Windows
+  mechanism has no `nixosTest`: it is proven on a Windows machine, by a probe with a control
+  that fails.
+- **The unit tests run on Windows too**, in CI at every push, for `./agent/...` and
+  `./shared/...` without the guest's own packages. A test of Linux behaviour lives in a
+  `_linux_test.go` file, never behind a skip.
 - **New behaviour ships with the test that proves it**, and the test must be able to fail. An
   assertion that cannot fail — because the sandbox is offline, or the condition is vacuously true —
   is worse than no assertion, because it reads as coverage.
@@ -204,6 +237,8 @@ You can run the fast suite anywhere:
 
 ```sh
 go build ./... && go vet ./... && go test ./...
+GOOS=windows go build ./... && GOOS=windows go vet ./...   # the Windows arm still compiles
+nix build .#catalog-test -L   # the pinned app catalog, checked against this code
 nix flake check          # evaluates the flake and builds config closures; boots no VMs
 ```
 
@@ -243,8 +278,9 @@ go test ./internal/arch/
 ```
 
 They reject a force-promotion appearing anywhere in the tree, an orchestrator importing a concrete
-provider instead of its interface, any direct promote/demote call, a pointer at a document a reader
-of this repository cannot open, and committed secret material.
+provider instead of its interface, any direct promote/demote call, a host-OS call in a file both
+systems build, a pointer at a document a reader of this repository cannot open, committed secret
+material, and *service* said of an app.
 
 ## Where the design lives
 
@@ -257,8 +293,10 @@ that is a bug in the comment — please report it.
 
 ## Issues, discussions, and security
 
-- **Issues** are for bugs — something behaves differently from what the docs say.
-- **Discussions** are for help, questions, and "should this work like X?".
+- **[Issues](https://github.com/briardhq/briard/issues)** are for bugs — something behaves
+  differently from what the docs say.
+- **[Discussions](https://github.com/briardhq/briard/discussions)** are for help, questions,
+  and "should this work like X?".
 - **Security bugs**: please email **security@briard.io** instead of opening a public issue, so it
   can be fixed before it is public. You will get a human reply, and credit in the fix unless you
   would rather not be named.
