@@ -49,7 +49,8 @@ python3 /briard/ensure-token.py /config /briard/token || true
 # the `briard:` line into configuration.yaml, and — on a node's first boot only — Home
 # Assistant's own default config, so that line has a file to live in before HA reads it. And
 # ESPHome's stored address dropped once the node's copy of its apps lists no ESPHome, and Home
-# Assistant's own server settings put back to what the reverse proxy forwards to.
+# Assistant's own server settings put back to what the reverse proxy forwards to, a certificate
+# in configuration.yaml included.
 python3 /briard/plant.py /config /briard/stub /briard-alerts/apps.json || true
 
 exec /briard/run.original

@@ -1183,7 +1183,8 @@ pkgs.testers.runNixOSTest {
     )
     # The same restart takes the server settings a backup of a Home Assistant OS brings: its port,
     # which here is the reverse proxy's, a certificate in a directory that is not here, and that
-    # machine's address. Any one of them starts Home Assistant in recovery mode.
+    # machine's address. Any one of them starts Home Assistant in recovery mode, and so does the
+    # certificate where it was set before Home Assistant kept it in its store: configuration.yaml.
     http_store = f"{dataroot}/${fixture.dataDir}/.storage/http"
     brought = _zj.loads(node1.succeed(f"cat {http_store}"))
     kept_http = {k: v for k, v in brought["data"]["stable"].items() if k != "server_port"}
@@ -1192,7 +1193,15 @@ pkgs.testers.runNixOSTest {
         ssl_certificate="/ssl/fullchain.pem", ssl_key="/ssl/privkey.pem",
     )
     node1.succeed(f"printf %s {_sx.quote(_zj.dumps(brought))} > {http_store}")
-    node1.succeed(f"curl -fsS -X POST -H 'Authorization: Bearer {system}' ${ha}/api/services/homeassistant/restart")
+    config_yaml = f"{dataroot}/${fixture.dataDir}/configuration.yaml"
+    own_yaml = node1.succeed(f"cat {config_yaml}")
+    # The lines land once the restart is accepted, as a restore's do: Home Assistant checks the file
+    # before it accepts one, and refuses over these.
+    node1.succeed(
+        f"curl -fsS -X POST -H 'Authorization: Bearer {system}' ${ha}/api/services/homeassistant/restart && "
+        "printf '\\nhttp:\\n  ssl_certificate: /ssl/fullchain.pem\\n  ssl_key: /ssl/privkey.pem\\n' "
+        f">> {config_yaml}"
+    )
     node1.wait_until_fails(f"curl -fsS -o /dev/null -H 'Authorization: Bearer {system}' ${ha}/api/config", timeout=300)
     token_now = node1.succeed("cat /run/briard/home-assistant/token").strip()
     node1.wait_until_succeeds(
@@ -1211,6 +1220,11 @@ pkgs.testers.runNixOSTest {
     served = _zj.loads(node1.succeed(f"cat {http_store}"))["data"]["stable"]
     assert served.pop("server_port") == ${toString fixture.port}, f"the stored port was not put back: {served}"
     assert served == kept_http, f"more than the server's address changed: {served} vs {kept_http}"
+    now_yaml = node1.succeed(f"cat {config_yaml}")
+    assert now_yaml == own_yaml + (
+        "\nhttp:\n  # Not used under Briard: ssl_certificate: /ssl/fullchain.pem\n"
+        "  # Not used under Briard: ssl_key: /ssl/privkey.pem\n"
+    ), f"configuration.yaml after the restart: {now_yaml}"
     print("the planter put Home Assistant's server back where the reverse proxy forwards to")
     shown, dialog = on_phone()
     assert shown == ["http://briard-home-assistant.local", "kostas", kept], f"after a restart the dialog shows {shown}: {dialog}"

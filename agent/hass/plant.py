@@ -7,7 +7,8 @@ appears later is a directory or a line HA will not see until something restarts 
 
 And it corrects two things Home Assistant stored: the address of ESPHome's dashboard, dropped
 once ESPHome is no longer installed (forget_gone_dashboard), and the address Home Assistant itself
-serves at, put back to the one the reverse proxy forwards to (serve_the_proxy).
+serves at, put back to the one the reverse proxy forwards to (serve_the_proxy). For the same
+reason it comments out a certificate configuration.yaml names (comment_out_certificate).
 
 It plants THREE things, all of them repeatedly, because every one of them is wiped by a config
 restore and re-planting is how they come back:
@@ -40,6 +41,7 @@ there.
 
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -55,6 +57,10 @@ ESPHOME_DASHBOARD = os.path.join(".storage", "esphome.dashboard")
 # proxy forwards to: the app's own, from its manifest.
 HTTP = os.path.join(".storage", "http")
 HTTP_PORT = @HTTP_PORT@
+
+# A certificate setting in configuration.yaml, with its value on the same line. A block scalar or
+# a value on the next line does not match: commenting out half of one breaks the file.
+CERTIFICATE_LINE = re.compile(r"(\s+)(ssl_(?:peer_)?certificate|ssl_key)\s*:\s+[^\s|>#]")
 
 
 def ensure_default_config(config_dir):
@@ -157,6 +163,48 @@ def forget_gone_dashboard(config_dir, apps_path):
     os.remove(path)
 
 
+def replace(path, body):
+    """Write a file beside itself and rename it over, with its mode: a file cut short here is one
+    Home Assistant cannot read at the start that follows."""
+    path = os.path.realpath(path)
+    tmp = path + ".briard"
+    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+        shutil.copymode(path, tmp)
+        fh.write(body)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def comment_out_certificate(config_dir):
+    """Comment out the certificate settings under `http:` in configuration.yaml.
+
+    Home Assistant takes its server's settings from its own store and ignores that block's, but it
+    still checks the block at every start, and a certificate that is not there starts it in
+    recovery mode. That is what the backup of a home with its own certificate brings: the lines
+    name /ssl, a directory this container does not have. They can do nothing here, where the
+    reverse proxy serves the encrypted address, so they are kept as comments, and only they: the
+    file is the household's.
+    """
+    path = os.path.join(config_dir, YAML)
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:
+            lines = fh.read().splitlines(keepends=True)
+    except (OSError, ValueError):
+        return
+    found, block = False, False
+    for i, line in enumerate(lines):
+        if line[:1] not in ("", " ", "\t", "\r", "\n", "#"):  # a top-level key, or a document mark
+            block = line.split("#")[0].rstrip() == "http:"
+        elif block and (m := CERTIFICATE_LINE.match(line)):
+            indent = m.group(1)
+            lines[i] = f"{indent}# Not used under Briard: {line[len(indent):]}"
+            found = True
+    if found:
+        replace(path, "".join(lines))
+        print("briard: the certificate settings in configuration.yaml commented out")
+
+
 def serve_the_proxy(config_dir):
     """Put Home Assistant's stored server settings back to what the reverse proxy forwards to.
 
@@ -173,9 +221,7 @@ def serve_the_proxy(config_dir):
 
     `stable` alone, never `pending`: a change made in the UI is on trial there, and Home Assistant
     takes it back by itself when nobody confirms it within minutes. A file that is missing or has
-    another shape is left alone: without one, Home Assistant's own default is this port. An
-    `http:` block left in configuration.yaml is the household's file and is not edited, though
-    Home Assistant still refuses one that names a missing certificate.
+    another shape is left alone: without one, Home Assistant's own default is this port.
     """
     path = os.path.join(config_dir, HTTP)
     try:
@@ -193,15 +239,7 @@ def serve_the_proxy(config_dir):
         stable["ssl_peer_certificate_remote"] = False
     if stable == found:
         return
-    # Beside it and renamed over, with its mode: a file cut short here is one Home Assistant
-    # cannot read at the start that follows.
-    tmp = path + ".briard"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        shutil.copymode(path, tmp)
-        json.dump(stored, fh, indent=2)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    replace(path, json.dumps(stored, indent=2))
     print(f"briard: Home Assistant's server settings put back to plain HTTP on port {HTTP_PORT}")
 
 
@@ -211,6 +249,7 @@ def main():
     ensure_yaml_key(config_dir)
     plant_stub(config_dir, stub)
     forget_gone_dashboard(config_dir, apps)
+    comment_out_certificate(config_dir)
     serve_the_proxy(config_dir)
 
 
