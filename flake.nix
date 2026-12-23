@@ -23,7 +23,7 @@
         overlays = [ self.overlays.default ];
       };
       # The release id, derived from the tree: `<epoch>.<commit-hour>.<short-rev>`, e.g.
-      # `v5.26111809.92d4eee`. The epoch carries the only high-level semantics we have (an epoch
+      # `v6.26122409.abc1234`. The epoch carries the only high-level semantics we have (an epoch
       # scheme, not semver) and moves when one closes; nothing orders on it, so a bump is free. The
       # commit hour, YYMMDDHH in UTC, is quasi-incremental and readable at a glance (two commits in
       # one hour share it, which is fine); the short rev makes it unique and, unlike a commit count,
@@ -40,7 +40,7 @@
       # release pipeline's acceptance test. A dirty tree has no rev, so it stamps `v<epoch>.dirty`,
       # which the publish script refuses (a build nobody can reproduce must not be publishable);
       # dev builds still work, labelled as what they are, which the startup banner reports.
-      epoch = "5";
+      epoch = "6";
       agentVersion =
         if self ? shortRev
         then "v${epoch}.${builtins.substring 2 8 self.lastModifiedDate}.${self.shortRev}"
