@@ -19,4 +19,7 @@ rustPlatform.buildRustPackage {
   # does not do.
   cargoBuildFlags = [ "--package" "ssign" ];
   cargoTestFlags = [ "--package" "ssign" ];
+  # Its TLS library is the copy the pinned Cargo.lock names, built here: nixpkgs asks every Rust
+  # build for a system one, which is a version this release was never read against.
+  preBuild = "unset AWS_LC_SYS_USE_SYSTEM";
 }
