@@ -90,12 +90,6 @@ in
   documentation.info.enable = false;
   documentation.doc.enable = false;
 
-  # -75 MB. podman 5 uses netavark (the generated containers.conf says so), never the legacy CNI
-  # backend, but the NixOS module writes `cni_plugin_dirs` unconditionally, which makes the whole
-  # plugin set a runtime dependency. Removing the path removes the reference; the backend is
-  # unchanged.
-  virtualisation.containers.containersConf.cniPlugins = lib.mkForce [ ];
-
   # -162 MB of closure / -61 MB of install download, jointly with `disableInstallerTools` below:
   # python3 had two referrers (criu and nixos-rebuild), so neither lever alone removes it. They are
   # separable in principle and joint in effect, which is why both are here, and why removing

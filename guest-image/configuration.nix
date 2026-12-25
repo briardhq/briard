@@ -156,9 +156,9 @@ in
     # DRBD 9: the out-of-tree module (the one with quorum), built against the default
     # 6.18 LTS kernel and loaded at boot. /proc/drbd then reports a 9.x module.
     #
-    # Pinned ahead of nixpkgs, for good: nixos-26.05 ships 9.2.16 for the channel's life,
-    # nixpkgs does not track the 9.2 maintenance line, and unstable has jumped to the 9.3
-    # feature branch, so no channel bump is coming. Five 9.2 releases are worth having:
+    # Pinned apart from nixpkgs, for good: nixpkgs does not track the 9.2 maintenance line. The
+    # last 9.2 it shipped is 9.2.16, and nixos-26.11 ships the 9.3 feature branch, so no channel
+    # bump brings the five 9.2 releases since, which are worth having:
     #
     #   9.2.17  DRBD asks the kernel for BLK_FEAT_STABLE_WRITES again, after kernel-side
     #           changes silently dropped it. DRBD needs it structurally: the same page feeds

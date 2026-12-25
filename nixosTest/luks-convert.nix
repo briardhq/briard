@@ -99,6 +99,7 @@ pkgs.testers.runNixOSTest {
     { lib, ... }:
     {
       imports = [ node ];
+      virtualisation.efi.OVMF = pkgs.OVMF; # the default asks for a q35 machine, whose root bus takes no hotplug
       # The data disk the seam unit claims, resized from the lib.nix 256 MiB (an install makes
       # 4 GiB by default, DATA_SIZE, and a 256 MiB move would measure nothing), with a qdev id,
       # which `device_del` names to retire it, and a serial, which makes

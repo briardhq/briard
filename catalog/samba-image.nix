@@ -30,7 +30,7 @@
 let
   drop = [ python3Packages.python dbus bash talloc tevent tdb ldb ];
   smbd = (samba.override {
-    systemd = null;
+    systemdLibs = null;
     enableRegedit = false;
     enableLibunwind = false;
     enableProfiling = false;

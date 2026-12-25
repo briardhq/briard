@@ -56,7 +56,7 @@ let
     { name = "zstd-1.5.7-2"; sha256 = "dbdb8427280046a2b41697780aa4c52983b708082b0da4755951dc3bea96ca89"; }
   ];
 
-  win = pkgs.pkgsCross.ucrt64;
+  win = pkgs.pkgsCross.mingw-ucrt-x86_64;
   # Two runtime DLLs come from the cross gcc rather than MSYS2: its threads are mcfgthread, and
   # QEMU builds with -fstack-protector-strong, which links libssp.
   toolchainDlls = [

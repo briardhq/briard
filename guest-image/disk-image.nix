@@ -88,7 +88,6 @@ let
       };
       # /etc is an overlay of the generation's own image with its writable layer on the tmpfs root,
       # so there is no activation script rewriting it at every boot; users come from userborn.
-      boot.initrd.systemd.enable = true;
       system.etc.overlay.enable = true;
       services.userborn.enable = true;
 
@@ -187,13 +186,13 @@ let
       # support question is ever about. journald deletes whole archived files, never entries, so
       # MaxFileSec starts a new file daily: without it a quiet node can sit in one file for a month
       # and "seven days" means "seven days plus however long that file has been open".
-      services.journald.extraConfig = ''
-        ForwardToConsole=yes
-        MaxLevelConsole=info
-        SystemMaxUse=128M
-        MaxRetentionSec=7day
-        MaxFileSec=1day
-      '';
+      services.journald.settings.Journal = {
+        ForwardToConsole = true;
+        MaxLevelConsole = "info";
+        SystemMaxUse = "128M";
+        MaxRetentionSec = "7day";
+        MaxFileSec = "1day";
+      };
       # No core dumps: a crash is logged to the journal (process, signal, stack summary) and its
       # core discarded, never written; a core is as large as the process, lands on a state disk
       # nobody sized for it, and nobody here reads one. Done through systemd-coredump, not by

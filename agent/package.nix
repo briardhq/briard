@@ -75,7 +75,7 @@ buildGoModule {
   # fact a stranger's kernel reads. A dependency that quietly re-enables cgo would otherwise ship
   # an agent that cannot start without this exact store path, a failure no NixOS test can see.
   # Checked on the built binary, so it cannot go vacuous.
-  nativeBuildInputs = [ patchelf ] ++ lib.optional (winres != null) pkgsCross.ucrt64.buildPackages.binutils;
+  nativeBuildInputs = [ patchelf ] ++ lib.optional (winres != null) pkgsCross.mingw-ucrt-x86_64.buildPackages.binutils;
   postFixup = lib.optionalString (goos == null) ''
     if interp=$(patchelf --print-interpreter "$out/bin/briard-agent" 2>/dev/null) && [ -n "$interp" ]; then
       echo "briard-agent has an ELF interpreter ($interp) -- it must be STATIC, or it cannot exec" >&2

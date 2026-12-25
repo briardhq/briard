@@ -1,7 +1,7 @@
 {
   description = "Briard — managed, highly-available home automation";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
   # The app catalog, its own repository: the version files, the list of each app's newest (main.json,
   # what the tests run), a copy of the list nodes are served (latest.json), and the
   # image hashes the test fixtures pull by. The tests read it from here (outputs.nix, `.#catalog-test`);
@@ -177,7 +177,7 @@
         # The nixpkgs-pinned Postgres, surfaced by name so the private sibling's soak (a host
         # script, not a nixosTest) runs a real, ephemeral PG from the same pin its cloud-store
         # tests use.
-        postgresql = pkgs.postgresql;
+        postgresql = pkgs.postgresql_17;
         # The release pipeline's Authenticode signer (scripts/ssign.nix).
         ssign = pkgs.callPackage ./scripts/ssign.nix { };
         # The catalog check (catalog/package.nix): catalog/catalog_test.go over the `catalog` input.
