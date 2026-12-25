@@ -209,12 +209,24 @@ let
   # agent, the reverse proxy and the dashboard exist in the guest only once pushed. One directory,
   # `bin/<name>`, the names the guest's pivot and the push verbs agree on
   # (agent/guestfirmware/bin.go BinNames).
+  #
+  # Every one of them must be static. The bundle moves without the image: an updated host pushes it
+  # into a guest still running the previous one, and a cgo build names its loader by the exact
+  # store path of the glibc it was built with, which an image of any other nixpkgs revision does
+  # not hold. The guest then refuses the push and the update never finishes. The rigs build both
+  # halves from one nixpkgs, so none of them can see it; the interpreter is read here instead.
   guestAgentPkg = pkgs.callPackage ../agent/package.nix { subPackage = "agent/cmd/briard-guest-agent"; version = agentVersion; };
-  guestBundle = pkgs.runCommand "briard-guest-bundle-${agentVersion}" { } ''
+  guestBundle = pkgs.runCommand "briard-guest-bundle-${agentVersion}" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
     mkdir -p $out/bin
     install -m0755 ${guestAgentPkg}/bin/briard-guest-agent $out/bin/briard-guest-agent
     install -m0755 ${pkgs.reverse-proxy}/bin/reverse-proxy $out/bin/briard-reverse-proxy
     install -m0755 ${pkgs.dashboard}/bin/dashboard $out/bin/briard-dashboard
+    for b in $out/bin/*; do
+      if interp=$(patchelf --print-interpreter "$b" 2>/dev/null) && [ -n "$interp" ]; then
+        echo "$(basename "$b") has an ELF interpreter ($interp): it must be static, or a guest on another image cannot run it" >&2
+        exit 1
+      fi
+    done
   '';
 
   # The layout a rig's host dresses from. install.sh lays it on every install, so a host without

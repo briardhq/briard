@@ -8,6 +8,7 @@ buildGoModule {
   version = "0.0.0";
   src = ../.;
   vendorHash = import ../vendor-hash.nix;
+  env.CGO_ENABLED = 0; # static: pushed into guests of other images (nixosTest/outputs.nix, guestBundle)
   subPackages = [ "reverse-proxy" ];
   meta.description = "Briard reverse proxy (serves the VIP, terminates TLS, hot-reloads on renewal)";
 }

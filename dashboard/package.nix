@@ -8,6 +8,7 @@ buildGoModule {
   version = "0.0.0";
   src = ../.;
   vendorHash = import ../vendor-hash.nix;
+  env.CGO_ENABLED = 0; # static: pushed into guests of other images (nixosTest/outputs.nix, guestBundle)
   subPackages = [ "dashboard" ];
   meta.description = "Briard household dashboard (behind the reverse proxy at the VIP)";
 }
