@@ -23,7 +23,9 @@
 # agent): one source for every way the address was set, since a hand-set VIP and a lease the
 # host holds have no lease here to read one from. None given, nothing is routed and the
 # household reaches the VIP from its own subnet only. The mark is one bit of our own, OR-ed in
-# and matched under its mask, so it composes with netavark's marks rather than replacing them.
+# and matched under its mask, so it leaves netavark's marks alone. netavark does not return the
+# favour: its nftables rules assign a published connection's whole conntrack mark while they rewrite
+# the destination (at dstnat), so ours is set after them, at dstnat + 10, and still before routing.
 #
 # `up` re-installs from scratch, so it is idempotent; `down` is everything `up` does, undone.
 # Never fatal, never silent: the VIP serves its own subnet either way.
@@ -51,7 +53,7 @@ if ! $ip route replace default via "$VIP_ROUTER" dev "$VIP_DEV" table 100 ||
    ! $nft -f - <<EOF
 table inet briard-vip {
   chain prerouting {
-    type filter hook prerouting priority mangle; policy accept;
+    type filter hook prerouting priority dstnat + 10; policy accept;
     iifname "$VIP_DEV" ct state new ct mark set ct mark | $mark
     iifname != "$VIP_DEV" ct mark & $mark == $mark meta mark set meta mark | $mark
   }
