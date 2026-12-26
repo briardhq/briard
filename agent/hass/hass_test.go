@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"briard.io/shared/casa"
 	"briard.io/shared/dashboard"
@@ -564,16 +565,17 @@ func TestPrepareRefusesAnIntegrationMissingAnyPlaceholder(t *testing.T) {
 	}
 }
 
-// The external URL is named only for a registered casa name the household's network resolves:
-// anything short of that positive answer leaves the file empty, and Home Assistant untouched.
+// The external URL is named only for a registered casa name the household's network resolves and a
+// certificate is held for: anything short of that leaves the file empty, and Home Assistant untouched.
 func TestExternalURLOnlyForAResolvingName(t *testing.T) {
-	reg := dashboard.Casa{State: casa.ClaimRegistered, Name: "brave-elf.briard.casa", Resolves: dashboard.CasaResolves}
+	reg := dashboard.Casa{State: casa.ClaimRegistered, Name: "brave-elf.briard.casa", Resolves: dashboard.CasaResolves, CertUntil: time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)}
 	if got := ExternalURL(reg); got != "https://home-assistant.brave-elf.briard.casa" {
 		t.Errorf("resolving name = %q", got)
 	}
 	cases := map[string]func(c *dashboard.Casa){
 		"not checked yet":    func(c *dashboard.Casa) { c.Resolves = "" },
 		"blocked":            func(c *dashboard.Casa) { c.Resolves = dashboard.CasaBlocked },
+		"no certificate yet": func(c *dashboard.Casa) { c.CertUntil = time.Time{} },
 		"pending":            func(c *dashboard.Casa) { c.State = casa.ClaimPending },
 		"nothing claimed":    func(c *dashboard.Casa) { c.State = "" },
 		"not a casa name":    func(c *dashboard.Casa) { c.Name = "brave-elf.example.org" },

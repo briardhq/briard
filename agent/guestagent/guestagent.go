@@ -1502,8 +1502,8 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 			}
 			if c, ok := v.(*dashboard.Casa); ok {
 				// The same view, as Home Assistant's integration reads it: the external URL, named
-				// only once the household's network resolves the name (hass.ExternalURL). 0644 in
-				// HA's app directory, beside a 0600 token, so its own mode is set.
+				// only once the name can be opened by https (hass.ExternalURL). 0644 in HA's app
+				// directory, beside a 0600 token, so its own mode is set.
 				if out, err := x.Run(ctx, "mkdir", "-p", hass.Dir); err != nil {
 					return nil, fmt.Errorf("%s: %w: %s", verb, err, strings.TrimSpace(string(out)))
 				}

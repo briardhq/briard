@@ -162,17 +162,18 @@ const (
 
 // ExternalURLPath is the URL the integration sets as Home Assistant's external_url when it has
 // none: `https://` and the app's casa name, written by the guest agent from the host's casa
-// view only once the household's network is known to resolve that name, and empty otherwise.
+// view only once the household's network is known to resolve that name and its certificate is in
+// place, and empty otherwise. Both, because the integration never takes back a URL it has set.
 // It is runtime state in the app directory, which the container sees at /briard: converge
 // writes its own files there by name and never clears the directory, and a change to it
 // restarts nothing (only a changed unit file does).
 const ExternalURLPath = Dir + "/external-url"
 
 // ExternalURL is that file's content for the host's casa view: the URL only for a registered
-// name the household's network resolves, else "". The view names the flock's apex
-// (`<flock>.briard.casa`); anything else yields "".
+// name the household's network resolves and a certificate is held for, else "". The view names the
+// flock's apex (`<flock>.briard.casa`); anything else yields "".
 func ExternalURL(c dashboard.Casa) string {
-	if c.State != casa.ClaimRegistered || c.Resolves != dashboard.CasaResolves {
+	if c.State != casa.ClaimRegistered || c.Resolves != dashboard.CasaResolves || c.CertUntil.IsZero() {
 		return ""
 	}
 	flock, ok := strings.CutSuffix(c.Name, "."+casa.Zone)

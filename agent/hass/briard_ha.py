@@ -505,8 +505,8 @@ async def async_setup_update_platform(hass, async_add_entities):
 # The casa name as Home Assistant's external URL. Without one Home Assistant cannot cast a
 # dashboard to a Chromecast or Nest Hub, which needs https, and the casa name has a real
 # certificate. The node writes the URL to EXTERNAL_URL_PATH only once the household's own network
-# has been seen to resolve that name, and empties it otherwise, so nothing here decides whether
-# the name works.
+# has been seen to resolve that name and its certificate is in place, and empties it otherwise, so
+# nothing here decides whether the name works.
 #
 # Fill an empty slot, never anything else. An external URL already set (Nabu Casa, DuckDNS, the
 # household's own domain, or ours from an earlier start) is left alone, and this never clears one:

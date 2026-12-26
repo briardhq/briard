@@ -2279,12 +2279,12 @@ func TestDashboardCasaIsWrittenThenMovedIn(t *testing.T) {
 	if got, ok := x.files[urlTmp]; !ok || got != "" {
 		t.Errorf("external URL = %q (written %v), want an empty file for a name not known to resolve", got, ok)
 	}
-	raw, _ = json.Marshal(dashboard.Casa{State: "registered", Name: "alert-fox.briard.casa", Resolves: dashboard.CasaResolves})
+	raw, _ = json.Marshal(dashboard.Casa{State: "registered", Name: "alert-fox.briard.casa", Resolves: dashboard.CasaResolves, CertUntil: time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)})
 	if _, err := dispatch(x)(context.Background(), verbDashboardCasa, raw); err != nil {
 		t.Fatal(err)
 	}
 	if got := x.files[urlTmp]; got != "https://home-assistant.alert-fox.briard.casa" {
-		t.Errorf("external URL = %q, want the app's casa name once it resolves", got)
+		t.Errorf("external URL = %q, want the app's casa name once it resolves with a certificate", got)
 	}
 	if _, err := dispatch(x)(context.Background(), verbDashboardCasa, []byte(`not json`)); err == nil {
 		t.Error("a malformed view was accepted")
