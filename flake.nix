@@ -237,6 +237,7 @@
         # drbd-utils, nixosTest plumbing) are added as needed.
         default = pkgs.mkShell {
           packages = with pkgs; [
+            bashInteractive # else stdenv's bash, built without readline, is first on PATH and breaks VS Code's terminal
             go
             gopls
             gotools # goimports, etc.
