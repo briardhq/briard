@@ -818,6 +818,14 @@ type reactorStartRequest struct {
 	Snippet  string `json:"snippet"`
 }
 
+// evictPeerWait is how many seconds an eviction waits for a peer to become Primary before this
+// node takes the work back. A drbd-reactor that tried to promote within the last 20 s ignores the
+// release and promotes at its next 20 s tick instead, so evict's own default of 20 races that tick
+// and can lose: the work comes straight back, and evict still exits 0. 45 outlasts two ticks, so
+// one failed attempt on the peer is covered too. The cost is a house dark for that long when no
+// peer can take the work at all.
+const evictPeerWait = "45"
+
 // evictRequest asks this node to give the work to a peer (reactor.evict).
 // KeepMasked leaves the node ineligible afterwards -- the reboot path, so it cannot reclaim the
 // resource before its new generation has been verified. Unmask is the release, and runs no
@@ -1815,10 +1823,10 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 				}
 				return nil, run("systemctl", "start", chainTarget)
 			}
-			args := []string{"evict"}
+			args := []string{"evict", "--delay", evictPeerWait}
 			switch {
 			case req.Unmask:
-				args = append(args, "-u")
+				args = []string{"evict", "-u"}
 			case req.KeepMasked:
 				args = append(args, "--keep-masked")
 			}

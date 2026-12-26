@@ -2106,6 +2106,31 @@ func TestReactorVerbsOnALoneNode(t *testing.T) {
 	}
 }
 
+// TestReactorEvictOnAFlock: with peers the verb is drbd-reactorctl's own evict, and both evicting
+// forms name how long to wait for the peer. Left out, evict waits its default 20 s, the same 20 s
+// a peer's reactor may sit out before it promotes, and the work can come straight back.
+func TestReactorEvictOnAFlock(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	for _, tc := range []struct {
+		name               string
+		keepMasked, unmask bool
+		want               []string
+	}{
+		{"plain", false, false, []string{"drbd-reactorctl", "evict", "--delay", "45"}},
+		{"keep-masked", true, false, []string{"drbd-reactorctl", "evict", "--delay", "45", "--keep-masked"}},
+		{"unmask", false, true, []string{"drbd-reactorctl", "evict", "-u"}},
+	} {
+		f.runs = nil
+		if err := g.ReactorEvict(context.Background(), tc.keepMasked, tc.unmask); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !reflect.DeepEqual(f.runs, [][]string{tc.want}) {
+			t.Errorf("%s: ran %v, want %v", tc.name, f.runs, tc.want)
+		}
+	}
+}
+
 // TestRingTakeIsAdvertised: the ring's take is reachable only by a name an old guest does not
 // advertise, because the field it adds is one whose absence would be silent -- an older guest
 // would take the call, ignore the field and report success while the volume filled with
