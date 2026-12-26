@@ -76,7 +76,7 @@ func TestFragmentsPollOnlyWhileMovingThenRefreshThePage(t *testing.T) {
 
 	// A claim waiting on its link polls the step; the link opened, the step is over and its
 	// fragment refreshes the page (never the offer again, over a registered name); a registered
-	// name waiting on its check polls the card; resolved, neither.
+	// name waiting on its check, then on its certificate, polls the card; with both, neither.
 	r2.hostSays(t, dashboard.Casa{State: casa.ClaimPending, Name: galleryName, Email: "ana@example.org"})
 	if resp, body := get(t, r2, "/f/address-step?home", c2); resp.StatusCode != 200 || !strings.Contains(body, "Check your email") || !strings.Contains(body, `hx-get="/f/address-step?home"`) {
 		t.Errorf("the address-step fragment while pending = %d: %s", resp.StatusCode, body)
@@ -89,8 +89,12 @@ func TestFragmentsPollOnlyWhileMovingThenRefreshThePage(t *testing.T) {
 		t.Errorf("the address-card fragment while checking = %d: %s", resp.StatusCode, body)
 	}
 	r2.hostSays(t, dashboard.Casa{State: casa.ClaimRegistered, Name: galleryName, Email: "ana@example.org", Resolves: dashboard.CasaResolves})
+	if resp, body := get(t, r2, "/f/address-card", c2); resp.StatusCode != 200 || !strings.Contains(body, `hx-get="/f/address-card"`) {
+		t.Errorf("the address-card fragment with no certificate yet = %d: %s", resp.StatusCode, body)
+	}
+	r2.hostSays(t, dashboard.Casa{State: casa.ClaimRegistered, Name: galleryName, Email: "ana@example.org", Resolves: dashboard.CasaResolves, CertUntil: galleryClock.Add(80 * 24 * time.Hour)})
 	if resp, _ := get(t, r2, "/f/address-card", c2); resp.Header.Get("HX-Refresh") != "true" {
-		t.Error("the address-card fragment once resolving does not refresh")
+		t.Error("the address-card fragment once certified does not refresh")
 	}
 	if body := r2.page(c2); strings.Contains(body, "hx-get=") {
 		t.Errorf("a home with nothing moving still polls somewhere: %s", body)

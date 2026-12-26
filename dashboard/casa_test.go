@@ -85,7 +85,17 @@ func TestCasaClaimIsOfferedRelayedAndFollowed(t *testing.T) {
 		t.Errorf("the registered page, name blocked: %s", body)
 	}
 
+	// Found to resolve before its certificate is in place: still not linked, since a link now would
+	// lead to plain HTTP, and the page keeps polling.
 	reg.Resolves = dashboard.CasaResolves
+	uncertified := reg
+	uncertified.CertUntil = time.Time{}
+	r.hostSays(t, uncertified)
+	body = r.page(c)
+	if strings.Contains(body, `href="/hop`) || strings.Contains(body, "no browser warnings") || strings.Contains(body, "home-assistant.brave-elf.briard.casa") || !strings.Contains(body, "once the certificate is in place") || !strings.Contains(body, `hx-get="/f/address-card"`) {
+		t.Errorf("the registered page, no certificate yet: %s", body)
+	}
+
 	r.hostSays(t, reg)
 	body = r.page(c)
 	if !strings.Contains(body, `href="/hop?name=brave-elf.briard.casa"`) || !strings.Contains(body, "valid until 2 Jan 2027") || strings.Contains(body, `hx-get=`) || strings.Contains(body, `action="/casa/claim"`) {

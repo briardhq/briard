@@ -70,14 +70,22 @@ type casaView struct {
 	Host       string // the host the browser is on, which it marks "Not secure" (main.go, view)
 }
 
+// Ready says a browser can open the name over https now: registered, found to resolve on the home
+// network, and with a certificate. The last two arrive in either order, so a link to the name, or a
+// word that it works, waits for both.
+func (v *casaView) Ready() bool {
+	return v != nil && v.State == casa.ClaimRegistered && v.Resolves == dashboard.CasaResolves && v.CertUntil != ""
+}
+
 // Refresh says whether the page should poll itself: a claim is in flight, or one was just asked
-// and the host has not yet said pending, or a registered name's resolve check has not answered.
+// and the host has not yet said pending, or a registered name still waits for its resolve check
+// or its certificate.
 func (v *casaView) Refresh() bool {
 	if v == nil {
 		return false
 	}
 	return v.State == casa.ClaimPending || (v.Asked != nil && !v.Asked.Failed && v.State != casa.ClaimRegistered) ||
-		(v.State == casa.ClaimRegistered && v.Resolves == "")
+		(v.State == casa.ClaimRegistered && v.Resolves != dashboard.CasaBlocked && !v.Ready())
 }
 
 // casaName is the household's name as the host last said it, "" for a host that never did. The

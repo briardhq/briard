@@ -1204,7 +1204,7 @@ func (a *app) view(ctx context.Context, r *http.Request, self device) view {
 	// the household's name on the name, by `.local` otherwise. A page reached by `.local` or an
 	// address while the name resolves with a certificate is offered the name.
 	byName := onName(r, v.Casa)
-	if c := v.Casa; !byName && c != nil && c.State == casa.ClaimRegistered && c.Resolves == dashboard.CasaResolves && c.CertUntil != "" {
+	if c := v.Casa; !byName && c.Ready() {
 		v.Secure = "https://" + c.Name
 	}
 	var ha *haView
