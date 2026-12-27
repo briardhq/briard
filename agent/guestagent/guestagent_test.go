@@ -396,6 +396,22 @@ func TestConfigureNet(t *testing.T) {
 	}
 }
 
+// What the guest sends its own host over the private link comes from the node IP, not from the
+// link's own address: the host's backup store answers the node IP alone.
+func TestConfigureNetReachesTheHostFromTheNodeIP(t *testing.T) {
+	f := &fakeExec{addrs: map[string][]string{"eth1": {"10.0.0.1/24"}}}
+	g := dial(t, f)
+	if err := g.ConfigureNet(context.Background(), NetConfig{
+		Dev: "eth1", CIDR: "10.0.0.1/24", PrivDev: "eth3", PrivCIDR: "10.11.9.2/24", PrivHostIP: "10.0.0.129",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ip", "route", "replace", "10.0.0.129/32", "dev", "eth3", "src", "10.0.0.1"}
+	if last := f.runs[len(f.runs)-1]; !reflect.DeepEqual(last, want) {
+		t.Errorf("the route to the host = %v, want %v", last, want)
+	}
+}
+
 // Renumbering: the NIC holds an old address (the node's island subnet) and ConfigureNet is called
 // with the new one (the adopter's: identity is flock-scoped). `ip addr replace` alone would leave
 // both, so the stale one must be deleted, and the new one must be on the NIC before it goes.

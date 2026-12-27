@@ -1977,7 +1977,13 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 						return nil, err
 					}
 				}
-				if err := run("ip", "route", "replace", req.PrivHostIP+"/32", "dev", req.PrivDev); err != nil {
+				// Spoken from the node IP, the one address the host knows this guest by: left to choose,
+				// the kernel takes the link's own, and the host's backup store refuses that caller.
+				route := []string{"route", "replace", req.PrivHostIP + "/32", "dev", req.PrivDev}
+				if ip, _, err := net.ParseCIDR(req.CIDR); err == nil {
+					route = append(route, "src", ip.String())
+				}
+				if err := run("ip", route...); err != nil {
 					return nil, err
 				}
 			}

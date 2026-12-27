@@ -129,7 +129,7 @@ pkgs.testers.runNixOSTest {
         # tar + zstd: the host-bundle section below re-publishes the qemu bundle with one file added,
         # the way the release script builds it, and the shipped update verb unpacks it with tar(1).
         # NixOS closes every port by default, which a stock host does not.
-        networking.firewall.allowedTCPPorts = [ 6638 ];
+        networking.firewall.allowedTCPPorts = [ 6638 7791 ];
         environment.systemPackages = [ pkgs.iproute2 pkgs.iputils pkgs.kmod pkgs.curl pkgs.avahi pkgs.gnutar pkgs.zstd pkgs.e2fsprogs ];
         # An mDNS resolver on the install host, as on a desktop install (where the name half was
         # measured), to make a dependency visible rather than flatter the result: a host that
@@ -1390,6 +1390,11 @@ pkgs.testers.runNixOSTest {
     drawn = host.succeed("sed -n 's/^SYSTEM_SUBNET=//p' /var/lib/briard/subnets").strip()
     assert_tether("${tether}", "briard-priv0", f"{drawn}.129")
     assert_vm_reaches_stick("briard-priv0", f"{drawn}.129")
+    # The backup store on the host answers the guest: its 404 (the folder holds no repository yet), not
+    # the 403 a caller gets that is not the node IP. The private link has an address of its own too.
+    said = guest_shell(f"exec 3<>/dev/tcp/{drawn}.129/7791; printf \"HEAD /config HTTP/1.0\\n\\n\" >&3; read -t 5 x <&3; echo GOT=$x=; exec 3>&-", wait=8)
+    assert "GOT=HTTP/1.0 404" in said, f"the host's backup store did not answer the VM:\n{said}"
+    print("the VM reaches the host's backup store from its node IP")
     tether_pid = assert_tether("${tether}", "briard-priv0", f"{drawn}.129", theirs=STICK)
     host.succeed(f"mkdir -p /root/bundle2 && zstd -dc < /srv/briard/{V}/linux-amd64/qemu-bundle.tar.zst | tar -xf - -C /root/bundle2")
     host.succeed("echo b86b > /root/bundle2/PROVENANCE.b86b")
