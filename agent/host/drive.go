@@ -121,19 +121,23 @@ func driveAnswer(addr string, filesUnits []string, password string) LocalDrive {
 	return LocalDrive{Up: true, Address: addr, Share: files.DriveShare, User: files.DriveUser, Password: password}
 }
 
-// applyDrive answers DirectiveDrive, from the host's own state and with no guest round trip.
-func (cfg Config) applyDrive(d api.Directive, logf func(string, ...any)) api.DirectiveOutcome {
-	var addr string
+// heldAddr is the address the guest held at the last tick, "" when none.
+func (cfg Config) heldAddr() string {
 	if cfg.held != nil {
 		if p := cfg.held.Load(); p != nil {
-			addr = *p
+			return *p
 		}
 	}
+	return ""
+}
+
+// applyDrive answers DirectiveDrive, from the host's own state and with no guest round trip.
+func (cfg Config) applyDrive(d api.Directive, logf func(string, ...any)) api.DirectiveOutcome {
 	password, err := cfg.driveKey()
 	if err != nil {
 		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: err.Error()}
 	}
-	b, err := json.Marshal(driveAnswer(addr, cfg.installedByName(logf)[files.Name].Units, password))
+	b, err := json.Marshal(driveAnswer(cfg.heldAddr(), cfg.installedByName(logf)[files.Name].Units, password))
 	if err != nil {
 		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeFailed, Detail: err.Error()}
 	}

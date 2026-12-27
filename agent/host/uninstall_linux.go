@@ -19,6 +19,7 @@ import (
 //   - the host's side of the guest's L2 (nic.Converge): the taps, and the address on a user's bridge;
 //   - the files: /opt/briard (but config.env when the data is kept), the `briard` link on $PATH, the
 //     tmpfs under /run, the guest console log;
+//   - the names in /etc/hosts (hostsfile.go);
 //   - tether, when the agent installed it (tether.go), by its own uninstall;
 //   - /var/lib/briard, the pet -- kept unless the operator asks for it to go.
 

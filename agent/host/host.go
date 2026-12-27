@@ -408,6 +408,9 @@ type Config struct {
 	// moved says, once, that the service address changed (addressmoved.go). Machinery like beat;
 	// nil-safe. Set by Run.
 	moved *addressWatch
+	// hosts keeps this node's names in this machine's hosts file (hostsfile.go). Machinery like
+	// beat; nil-safe. Set by Run.
+	hosts *hostsFile
 	// acts runs the directives that leave the loop (acts.go). Machinery like beat; nil-safe, and
 	// nil means everything runs on the loop (tests). Set by Run.
 	acts *actLane
@@ -756,6 +759,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	// asks it for the address to push.
 	cfg.lease = cfg.newVIPLeaser()
 	cfg.moved = newAddressWatch(cfg.stateDir())
+	cfg.hosts = &hostsFile{path: hostsPath()}
 	// A node that spent time degraded re-resolves its identity, in place. The first Resolve above
 	// ran while this node may have had no path to the cloud at all, so it fell back to the cache
 	// (possibly an empty one on a first boot); re-asking now that a network exists is what makes
@@ -1608,6 +1612,9 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			}
 			wasPrimary = primary
 		}
+		// This machine's own hosts file, once the apps are what the volume says and ahead of the
+		// status line, which is what an install waits for before it prints the dashboard's address.
+		cfg.hosts.tick(cfg, vip, time.Now(), logf)
 		if undoDue && known && cl.Serving() {
 			cfg.beat.Beat()
 			i, ok := r.(appInstaller)
@@ -1932,6 +1939,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			// bookkeeping lives; it wakes the loop and waits on, like a local request.
 			cfg.acts.drained(res.d.ID)
 			cfg.finish(res, pending, logf)
+			cfg.hosts.tick(cfg, vip, time.Now(), logf) // an app that came or went, before anyone opens it
 			goto wait
 		case <-t.C:
 			cfg.alertGuestRevert(ctx, n, logf, &revertAlerted)

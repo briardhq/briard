@@ -33,6 +33,7 @@ import (
 //     instance, the bridge's spanning-tree value, and the backup store's firewall rule;
 //   - the tree under %ProgramData%\briard, its bin on the system PATH, and its entry in Installed
 //     apps;
+//   - the names in the hosts file (hostsfile.go);
 //   - the tray, running in its owner's session, its Run and RunOnce values in that account's hive,
 //     and the all-users Start menu entry that runs it;
 //   - tether, when the agent installed it (tether.go), by its own uninstall;

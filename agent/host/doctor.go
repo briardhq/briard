@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"briard.io/agent/nic"
@@ -70,6 +72,13 @@ type doctorFacts struct {
 	FlockName string
 	Published string
 	Other     string // another briard heard answering the shared briard.local at bring-up; "" when none
+
+	// Held is the address this node holds and Found what this machine's own resolver answers for
+	// briard.local, asked only of a node holding one; HostsErr is why the hosts file could not be
+	// written (hostsfile.go).
+	Held              string
+	Found             []string
+	FindErr, HostsErr error
 
 	VolAsked        bool
 	VolFree, VolTot int64
@@ -125,6 +134,12 @@ func (cfg Config) applyDoctor(ctx context.Context, d api.Directive, r guestReade
 		}
 		// The volume is mounted only where the node serves, so only there can it be asked.
 		if cl.Serving() {
+			if a := cfg.heldAddr(); a != "" && cfg.FlockName != "" && cfg.hosts != nil {
+				f.Held, f.HostsErr = a, cfg.hosts.failure()
+				fctx, fcancel := context.WithTimeout(ctx, 5*time.Second)
+				f.Found, f.FindErr = resolveHere(fctx, routes.BareFlockHostName)
+				fcancel()
+			}
 			if s, ok := r.(storageFreeReader); ok && s.SupportsStorageFree() {
 				f.VolAsked = true
 				f.VolFree, f.VolTot, f.VolErr = s.StorageFree(ctx)
@@ -269,6 +284,27 @@ func judgeDoctor(f doctorFacts) []reportcard.Check {
 				"this one is always "+want+"; use that name when it matters which")
 		default:
 			add("name", reportcard.Pass, "published as "+want+" and "+routes.BareFlockHostName, "")
+		}
+	}
+
+	// What this machine makes of the name, which the line above does not say: that one is what the
+	// guest answers on the network, and this machine may never ask the network (hostsfile.go).
+	if f.Held != "" {
+		if slices.Contains(f.Found, f.Held) {
+			add("lookup", reportcard.Pass, fmt.Sprintf("this machine finds %s at %s", routes.BareFlockHostName, f.Held), "")
+		} else {
+			got := "it finds no such name"
+			switch {
+			case f.FindErr != nil:
+				got = f.FindErr.Error()
+			case len(f.Found) > 0:
+				got = "it finds " + strings.Join(f.Found, ", ")
+			}
+			fix := fmt.Sprintf("open http://%s/ on this machine instead; other devices are not affected", f.Held)
+			if f.HostsErr != nil {
+				fix = fmt.Sprintf("Briard could not write the name into this machine's hosts file (%v); ", f.HostsErr) + fix
+			}
+			add("lookup", reportcard.Warn, fmt.Sprintf("this machine does not find %s at %s: %s", routes.BareFlockHostName, f.Held, got), fix)
 		}
 	}
 

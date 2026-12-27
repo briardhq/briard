@@ -48,6 +48,9 @@ func (cfg Config) Uninstall(ctx context.Context, deleteData bool, logf func(stri
 	} else {
 		logf("removed briard's network devices")
 	}
+	if _, err := putHostsLines(hostsPath(), nil); err != nil {
+		errs = append(errs, fmt.Errorf("taking briard's names out of the hosts file: %w", err))
+	}
 	// Absolute and not a root: this is a recursive delete of a path read out of a config.
 	dir := cfg.stateDir()
 	del := deleteData && filepath.IsAbs(dir) && filepath.Dir(dir) != dir

@@ -29,6 +29,7 @@ func servingLone() doctorFacts {
 		Probe:     "http://192.168.1.50/healthz",
 		Healthy:   true,
 		FlockName: "brave-elf", Published: "brave-elf",
+		Held: "192.168.1.50", Found: []string{"192.168.1.50"},
 		VolAsked: true, VolFree: 3 << 30, VolTot: 4 << 30,
 		CertAsked: true,
 		Now:       time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC),
@@ -48,7 +49,7 @@ func checkNamed(t *testing.T, cs []reportcard.Check, name string) reportcard.Che
 
 func TestDoctorHealthyLoneNodeAllPass(t *testing.T) {
 	cs := judgeDoctor(servingLone())
-	want := []string{"network", "data-disk", "guest", "role", "address", "name", "volume", "cert"}
+	want := []string{"network", "data-disk", "guest", "role", "address", "name", "lookup", "volume", "cert"}
 	if len(cs) != len(want) {
 		t.Fatalf("checks = %+v, want exactly %v (a lone node has no replication check)", cs, want)
 	}
@@ -273,5 +274,34 @@ func TestDoctorNamesAChainDownForWhatItIs(t *testing.T) {
 	f.Cluster.ChainDown = true
 	if c := checkNamed(t, judgeDoctor(f), "role"); strings.Contains(c.Detail, "quorum") || !strings.Contains(c.Detail, "not serving") {
 		t.Errorf("role = %+v, want the chain-down wording", c)
+	}
+}
+
+// What this machine's own resolver makes of briard.local is a warning when it is not this node's
+// address, whatever the reason, and names the address to open meanwhile; a hosts file that could
+// not be written is part of the answer.
+func TestDoctorSaysWhatThisMachineResolves(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		mutate       func(*doctorFacts)
+		detail, hint string
+	}{
+		{"no such name", func(f *doctorFacts) { f.Found = nil }, "no such name", "http://192.168.1.50/"},
+		{"another address", func(f *doctorFacts) { f.Found = []string{"192.168.1.9"} }, "192.168.1.9", "http://192.168.1.50/"},
+		{"no answer", func(f *doctorFacts) { f.Found, f.FindErr = nil, errors.New("timed out") }, "timed out", "http://192.168.1.50/"},
+		{"the hosts file refused", func(f *doctorFacts) { f.Found, f.HostsErr = nil, errors.New("read-only file system") }, "no such name", "read-only file system"},
+	} {
+		f := servingLone()
+		c.mutate(&f)
+		got := checkNamed(t, judgeDoctor(f), "lookup")
+		if got.Status != reportcard.Warn || !strings.Contains(got.Detail, c.detail) || !strings.Contains(got.Fix, c.hint) {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+	// A file that could not be written costs nothing where the name is found anyway.
+	f := servingLone()
+	f.HostsErr = errors.New("read-only file system")
+	if got := checkNamed(t, judgeDoctor(f), "lookup"); got.Status != reportcard.Pass {
+		t.Errorf("found, yet %+v", got)
 	}
 }
