@@ -7,6 +7,8 @@
 //	                           compares the channel against
 //	<base>/briard-net-wrap     the guest launch shim, cattle that rides with the agent
 //	<base>/briard-tray.exe     Windows only: the notification-area icon, likewise
+//	<base>/briard-tether       the Zigbee stick's server as this release ships it; the agent installs
+//	                           it as an OS service of its own (agent/host)
 //	<base>/qemu                a symlink to the committed qemu tree, qemu-<release>/ beside it --
 //	                           so moving qemu is a rename of a link, never a recursive delete, and
 //	                           N-1 stays on disk for free
@@ -29,8 +31,8 @@
 // means exactly "a run stopped between its swap and its verdict", and the next run reverts it
 // (Interrupted). One rule, no flag, no state file.
 //
-// The bundle moves as one release: whatever of {agent, manifest, net-wrap, tray, qemu, guest} a
-// release changed is staged, and a partial set is the normal case (an unchanged artifact is not
+// The bundle moves as one release: whatever of {agent, manifest, net-wrap, tray, tether, qemu,
+// guest} a release changed is staged, and a partial set is the normal case (an unchanged artifact is not
 // re-fetched). A revert puts every displaced entry back, so the node lands on a combination that
 // was tested, never on agent N with qemu N-1.
 package selfupdate
@@ -64,6 +66,7 @@ const (
 	nextNetWrap  = "briard-net-wrap.next"
 	trayName     = "briard-tray.exe" // Windows only: the notification-area icon
 	nextTray     = trayName + nextSuffix
+	nextTether   = tetherName + nextSuffix
 	qemuLink     = "qemu"
 	nextQEMULink = "qemu.next"
 	qemuTree     = "qemu-" // + release id: one extracted bundle per release, beside the link
@@ -79,7 +82,7 @@ const (
 
 // entries are the names a swap moves, in swap order. The agent goes first: every run stages it,
 // so its .prev is on disk before any other entry moves, which is what makes it the trial marker.
-var entries = []string{agentName, manifestName, netWrapName, trayName, qemuLink, guestLink}
+var entries = []string{agentName, manifestName, netWrapName, trayName, tetherName, qemuLink, guestLink}
 
 // Layout resolves the self-update paths under a state base + a tmpfs run dir.
 type Layout struct {
@@ -130,6 +133,11 @@ func (l Layout) NextNetWrapPath() string { return filepath.Join(l.Base, nextNetW
 func (l Layout) TrayPath() string     { return filepath.Join(l.Base, trayName) }
 func (l Layout) NextTrayPath() string { return filepath.Join(l.Base, nextTray) }
 
+// TetherPath / NextTetherPath are the tether this release ships and its staged candidate. Nothing
+// runs it from here: the agent has it install itself, and its OS service runs that copy.
+func (l Layout) TetherPath() string     { return filepath.Join(l.Base, tetherName) }
+func (l Layout) NextTetherPath() string { return filepath.Join(l.Base, nextTether) }
+
 // QEMUPath / NextQEMUPath are the committed and staged links to a qemu tree; QEMUTree is where
 // the tree for one release lives. The link is what the agent's QEMU/QEMU_DATADIR point through
 // (on Linux the install keeps the public /opt/briard/qemu path as a link onto QEMUPath, because
@@ -170,6 +178,14 @@ func (l Layout) StageNextNetWrap(src io.Reader) error {
 // StageNextTray writes the candidate tray beside the agent's, the same way.
 func (l Layout) StageNextTray(src io.Reader) error {
 	return atomicWrite(l.NextTrayPath(), 0o755, func(f *os.File) error {
+		_, err := io.Copy(f, src)
+		return err
+	})
+}
+
+// StageNextTether writes the candidate tether beside the agent's, the same way.
+func (l Layout) StageNextTether(src io.Reader) error {
+	return atomicWrite(l.NextTetherPath(), 0o755, func(f *os.File) error {
 		_, err := io.Copy(f, src)
 		return err
 	})

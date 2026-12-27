@@ -25,7 +25,7 @@
 # Heavy (many nested guest boots + a multi-GB guest disk) -> rides the `install` nightly tag
 # alongside install-bridge, qemu-bundle + report-card. Run:
 #   nix build .#tests.install-macvtap -L
-{ pkgs, guestDisk, agent, qemuBundle, guestBundle, selfupdateStub, catalog }:
+{ pkgs, guestDisk, agent, qemuBundle, guestBundle, selfupdateStub, catalog, tether }:
 let
   # The release channel, built the way a release is built (mirroring scripts/publish-release.sh),
   # not a BRIARD_ARTIFACTS dir of loose files: the installer's first act on a stranger's machine
@@ -51,6 +51,7 @@ let
     install -m0644 ${../scripts/units/briard-update.service} "$H/briard-update.service"
     install -m0644 ${../scripts/units/briard-update.timer}   "$H/briard-update.timer"
     install -m0755 ${../scripts/agent/briard-update}  "$H/briard-update"
+    install -m0755 ${tether} "$H/briard-tether"
     # Deterministic tar, same flags as the release script: the bundle is a directory in the store
     # and the channel contract wants one file.
     tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
@@ -127,6 +128,8 @@ pkgs.testers.runNixOSTest {
         boot.kernel.sysctl."net.ipv6.conf.default.disable_ipv6" = 1;
         # tar + zstd: the host-bundle section below re-publishes the qemu bundle with one file added,
         # the way the release script builds it, and the shipped update verb unpacks it with tar(1).
+        # NixOS closes every port by default, which a stock host does not.
+        networking.firewall.allowedTCPPorts = [ 6638 ];
         environment.systemPackages = [ pkgs.iproute2 pkgs.iputils pkgs.kmod pkgs.curl pkgs.avahi pkgs.gnutar pkgs.zstd pkgs.e2fsprogs ];
         # An mDNS resolver on the install host, as on a desktop install (where the name half was
         # measured), to make a dependency visible rather than flatter the result: a host that
@@ -200,6 +203,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import time
     ${import ./multicast-receive.nix { inherit pkgs; }}
+    ${import ./tether-host.nix { inherit pkgs; }}
 
     # The guest's address is the router's to know, so the test reads it where a household would:
     # (ip, mac, hostname, client-id) from dnsmasq's lease table (<expiry> <mac> <ip> <hostname>
@@ -333,12 +337,14 @@ pkgs.testers.runNixOSTest {
             "for d in /opt /var/lib /var/lib/systemd/timers /var/log /usr/local/bin /run "
             "/run/systemd/system /run/systemd/transient; do find $d -mindepth 1 -maxdepth 1 2>/dev/null || true; done; "
             "find /run/systemd/system -mindepth 2 -maxdepth 2 2>/dev/null || true; "
+            f"{TETHER_FOOTPRINT}"
             "ip -o link show | awk -F': ' '{print \"link \" $2}' | cut -d@ -f1; "
             "ip -o addr show | awk '{print \"addr \" $2 \" \" $4}'; "
             "ip route show table all | awk '{r=$1\" \"$2; for (i=2; i<NF; i++) "
             "if ($i==\"dev\" || $i==\"table\") r=r\" \"$(i+1); print \"route \" r}'; "
             "systemctl list-units --all --plain --no-legend 'briard*' | awk '{print \"unit \" $1}'"
         ).splitlines())
+    stock_etc()
     pristine = footprint()
 
     host.fail(
@@ -396,7 +402,8 @@ pkgs.testers.runNixOSTest {
     for want in ("/opt/briard", "/var/lib/briard", "/usr/local/bin/briard", "/run/briard",
                  "/var/log/briard-guest-console.log", "/run/systemd/system/briard-agent.service",
                  "/run/systemd/transient/briard-guest.service", "link briard0", "link briard-priv0",
-                 "unit briard-guest.service"):
+                 "unit briard-guest.service", "unit briard-tether.service",
+                 "/etc/udev/rules.d/99-briard-tether.rules", "/etc/tether"):
         assert want in installed, f"the footprint cannot see {want!r}, so it cannot prove it gone: {sorted(installed)}"
     assert any(e.startswith("addr briard-priv0 ") for e in installed), sorted(installed)
     assert any(e.startswith("route ") and " briard-priv0" in e for e in installed), sorted(installed)
@@ -1353,9 +1360,9 @@ pkgs.testers.runNixOSTest {
     # published under, carrying the installed agent as bootstrap -- the divergence
     # agent-selfupdate.nix explains, the only way to swap in a candidate that is not itself a
     # working updater.
-    def publish_pin(version, bundle_dir, guest_dir=None, agent=None, pointer=None):
+    def publish_pin(version, bundle_dir, guest_dir=None, agent=None, pointer=None, tether=""):
         d = f"/srv/briard/{version}/linux-amd64"
-        host.succeed(f"mkdir -p {d} && cp -L /srv/briard/{V}/linux-amd64/briard-agent /srv/briard/{V}/linux-amd64/briard-net-wrap {d}/")
+        host.succeed(f"mkdir -p {d} && cp -L /srv/briard/{V}/linux-amd64/briard-agent /srv/briard/{V}/linux-amd64/briard-net-wrap /srv/briard/{V}/linux-amd64/briard-tether {d}/ && if [ -n '{tether}' ]; then install -m755 {tether} {d}/briard-tether; fi")
         host.succeed(f"tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - -C {bundle_dir} . | zstd -q -3 -o {d}/qemu-bundle.tar.zst")
         # The guest bundle rides every host release: the installed one's bytes unless a
         # pin brings its own (the bad-bundle case below).
@@ -1378,6 +1385,12 @@ pkgs.testers.runNixOSTest {
     def agent_invocation():
         return host.succeed("systemctl show -p InvocationID --value briard-agent.service").strip()
     V2 = "v3.99123000.b86b0000"
+    # tether, on the private link alone. Every release below carries it, and the agent restarts at
+    # each: until one brings another tether, the same process goes on serving.
+    drawn = host.succeed("sed -n 's/^SYSTEM_SUBNET=//p' /var/lib/briard/subnets").strip()
+    assert_tether("${tether}", "briard-priv0", f"{drawn}.129")
+    assert_vm_reaches_stick("briard-priv0", f"{drawn}.129")
+    tether_pid = assert_tether("${tether}", "briard-priv0", f"{drawn}.129", theirs=STICK)
     host.succeed(f"mkdir -p /root/bundle2 && zstd -dc < /srv/briard/{V}/linux-amd64/qemu-bundle.tar.zst | tar -xf - -C /root/bundle2")
     host.succeed("echo b86b > /root/bundle2/PROVENANCE.b86b")
     publish_pin(V2, "/root/bundle2")
@@ -1560,9 +1573,14 @@ pkgs.testers.runNixOSTest {
     proxy_pushed_before = console_count("briard-bin-exec: briard-reverse-proxy: pushed")
     host.succeed(f"mkdir -p /root/gbundle5/bin && cp /opt/briard/agent/guest-{V}/bin/briard-guest-agent /opt/briard/agent/guest-{V}/bin/briard-dashboard /root/gbundle5/bin/")
     host.succeed("printf '#!/bin/sh\\ncase \"$1\" in --test-launch) echo ok; exit 0;; esac\\necho \"reverse-proxy: not today\" >&2\\nexit 1\\n' > /root/gbundle5/bin/briard-reverse-proxy && chmod 755 /root/gbundle5/bin/*")
-    publish_pin(V5, "/root/bundle2", "/root/gbundle5")
+    # ...and this release brings another tether too: the same program with a byte more.
+    assert assert_tether("${tether}", "briard-priv0", f"{drawn}.129", theirs=STICK) == tether_pid, "tether was restarted by an update that did not change it"
+    host.succeed("cat ${tether} > /root/tether5 && echo >> /root/tether5")
+    publish_pin(V5, "/root/bundle2", "/root/gbundle5", tether="/root/tether5")
     out = host.succeed(f"/opt/briard/agent/briard-agent update -to {V5}").strip()
-    assert out.startswith(f"updated to {V5} (agent, guest); vm: "), f"briard update said: {out!r}"
+    assert out.startswith(f"updated to {V5} (agent, tether, guest); vm: "), f"briard update said: {out!r}"
+    assert assert_tether("/root/tether5", "briard-priv0", f"{drawn}.129", theirs=STICK) != tether_pid, "the new tether is noted and the old one still runs"
+    host.succeed("systemctl stop stick")
     assert host.succeed("readlink /opt/briard/agent/guest").strip() == f"guest-{V5}", "the guest link did not move on commit"
     host.wait_until_succeeds(f"journalctl -u briard-agent | grep -q 'guest bundle: {V5} staged, proven and activated'", timeout=300)
     host.wait_until_succeeds("journalctl -u briard-agent | grep -q 'guest bundle: PUSH REVERTED'", timeout=300)
@@ -1865,5 +1883,18 @@ pkgs.testers.runNixOSTest {
     client.wait_until_succeeds(f"curl -fsS http://{moved}/healthz", timeout=600)
     assert fsid(host) == pre, "the reinstall did not reattach the volume the uninstall kept"
     print("uninstall kept the data; a reinstall resumed the same home at the same address")
+
+    # ---- A tether the household installed is the household's ----------------------------------
+    # Its own install puts it under /opt/briard, which an uninstall otherwise deletes whole. Without
+    # the agent's note it is somebody else's: the agent leaves it on its own config, and an
+    # uninstall that deletes everything of ours leaves it running.
+    host.succeed("systemctl stop briard-agent.service && rm /opt/briard/agent/tether.installed /etc/tether/config.json")
+    host.succeed("systemctl restart briard-tether.service && systemctl start briard-agent.service")
+    host.wait_until_succeeds("journalctl -u briard-agent | grep -q 'was not installed by briard; leaving it'", timeout=120)
+    host.fail("test -e /etc/tether/config.json")
+    host.succeed("/usr/local/bin/briard uninstall -yes -delete-data")
+    assert host.succeed("ls -A /opt/briard").split() == ["briard-tether"], "uninstall -delete-data did not leave the household's tether alone"
+    host.succeed("systemctl is-active briard-tether.service")
+    print("the agent installed, kept and updated its own tether, and left the household's alone")
   '';
 }

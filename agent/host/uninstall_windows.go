@@ -35,6 +35,7 @@ import (
 //     apps;
 //   - the tray, running in its owner's session, its Run and RunOnce values in that account's hive,
 //     and the all-users Start menu entry that runs it;
+//   - tether, when the agent installed it (tether.go), by its own uninstall;
 //   - state\ under it, the pet, and config.env beside it, which says where its disks are -- kept
 //     unless the operator asks for them to go.
 //

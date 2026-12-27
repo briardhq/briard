@@ -12,10 +12,10 @@
 //
 // Order is the safety. The node goes down first, exactly as `briard stop` does it (Stop): the act
 // in flight aborted and named, the guest powered off cleanly -- or, with no agent answering, the
-// agent's unit and the guest stopped from here. Then the units, and one that will not stop ends
-// the uninstall there: nothing is deleted from under a guest that is still running. The install
-// tree goes last, because it holds this very binary, so an uninstall that stopped half way can be
-// run again.
+// agent's unit and the guest stopped from here. Then the units and the tether briard installed,
+// and one that will not go ends the uninstall there: nothing is deleted from under a guest that is
+// still running. The install tree goes last, because it holds this very binary, so an uninstall
+// that stopped half way can be run again.
 package host
 
 import (
@@ -35,6 +35,9 @@ func (cfg Config) Uninstall(ctx context.Context, deleteData bool, logf func(stri
 		return fmt.Errorf("stopping briard: %w -- nothing was removed; fix that and run this again", err)
 	}
 	if err := cfg.removeServices(ctx, logf); err != nil {
+		return fmt.Errorf("%w -- nothing else was removed; fix that and run this again", err)
+	}
+	if err := tetherAt(prefixDir, cfg.layout().Base).remove(ctx, logf); err != nil {
 		return fmt.Errorf("%w -- nothing else was removed; fix that and run this again", err)
 	}
 	logf("stopped and removed briard's system services")

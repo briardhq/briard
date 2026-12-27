@@ -9,7 +9,8 @@ import (
 )
 
 const (
-	agentName = "briard-agent"
+	agentName  = "briard-agent"
+	tetherName = "briard-tether"
 
 	// DefaultBase is where the committed agent and every release entry beside it live, so a swap
 	// is a same-filesystem rename.

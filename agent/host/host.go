@@ -734,6 +734,9 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	// numbered this node with. A first start has none on record until then, and a store started
 	// without them returns at once -- no backup for the agent's whole life.
 	go serveBackupStore(ctx, cfg.backupFolder, cfg.backupCandidateDir, cfg.hostNodeIP(), cfg.guestNodeIP(), logf)
+	// tether, for a Zigbee stick in this machine, from here for the same reason: what its config
+	// says is this node's interface and address.
+	go cfg.startTether(ctx, logf)
 	// The disks this node runs on, there before anything attaches them (disks.go): the install
 	// made them, and a start never does. One missing holds the start here, answering the door,
 	// until its drive is back.

@@ -432,6 +432,15 @@ let
   # The machine report card on a real host (the free-local install gate).
   reportCard = import ./report-card.nix { inherit pkgs; agent = agentPkg; };
 
+  # tether, which serves a Zigbee stick in the machine to the VM: its own project's release,
+  # pinned by hash and shipped in ours, so an install touches one origin and a tether bump is a
+  # release. Its Windows binary arrives signed.
+  tetherRelease = file: hash: pkgs.fetchurl {
+    url = "https://github.com/briardhq/tether/releases/download/v0.4.1/${file}";
+    inherit hash;
+  };
+  tether = tetherRelease "briard-tether-linux-amd64" "sha256-7ThKCU3kq4VV/3rwDq5poR8B1137tUzYmmdCzDTodQg=";
+
   # Bridge mode (Windows' official L2 shape, and its Linux testing clone), a pure delta over
   # installMacvtap: the substrate derived from the user bridge, joined with one tap and left
   # untouched, and a clean refusal that leaves it as found. Nothing mode-independent lives here;
@@ -440,6 +449,7 @@ let
     inherit pkgs guestDisk guestBundle;
     agent = agentPkg;
     qemuBundle = qemuBundle.bundle;
+    inherit tether;
   };
 
   # A wireless station -- the ipvtap substrate, single-anchor -- over real 802.11 framing
@@ -465,7 +475,7 @@ let
   installMacvtap = import ./install-macvtap.nix {
     # selfupdateStub serves the signed release channel over HTTP so the install runs the real
     # network path (fetch + verify + expand) rather than the BRIARD_ARTIFACTS escape hatch.
-    inherit pkgs guestDisk selfupdateStub guestBundle catalog;
+    inherit pkgs guestDisk selfupdateStub guestBundle catalog tether;
     agent = agentPkg;
     qemuBundle = qemuBundle.bundle;
   };
@@ -720,6 +730,8 @@ in
       url = "https://build.openvpn.net/downloads/releases/tap-windows-9.24.7-I601-Win10.exe";
       hash = "sha256-HETnerFI3fsXTegEEQDvw4xPI1ABg/r/iPm62sV4Ljw=";
     };
+    inherit tether;
+    tether-windows = tetherRelease "briard-tether-windows-amd64.exe" "sha256-KA4fuJ3N8W0uA5Mg5rKl3mG6VXXCjUWtXDhBsNhVuls=";
     net-wrap = netWrap; # macvtap launch wrapper; the fleet runs on it too
     guest-bundle = guestBundle; # the guest's briard binaries, shipped in the host chain
   };

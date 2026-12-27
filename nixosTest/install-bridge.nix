@@ -32,7 +32,7 @@
 #
 # Heavy (a nested guest boot on the bundled qemu), rides the `install` nightly tag.
 # Run: nix build .#tests.install-bridge -L
-{ pkgs, guestDisk, agent, qemuBundle, guestBundle }:
+{ pkgs, guestDisk, agent, qemuBundle, guestBundle, tether }:
 let
   # The staging dir install.sh reads with BRIARD_ARTIFACTS: the agent binary, the relocatable
   # qemu bundle, the guest bundle, and the base guest image. Laid out as briard-agent install
@@ -49,6 +49,7 @@ let
     cp ${../scripts/units/briard-update.service} "$out/briard-update.service"
     cp ${../scripts/units/briard-update.timer}   "$out/briard-update.timer"
     cp ${../scripts/agent/briard-update}  "$out/briard-update"
+    install -m0755 ${tether} "$out/briard-tether"
     cp -r ${qemuBundle}/. "$out/qemu/"
     # The guest bundle: the briard binaries the host pushes into the guest at bring-up. Without
     # it the guest runs the image firmware, which refuses every non-firmware verb, and crash-loops.
@@ -99,6 +100,8 @@ pkgs.testers.runNixOSTest {
         # is stated here, not assumed. The client is not a router and never forwards anything; the
         # route is what is needed.
         networking.defaultGateway = { address = "192.168.1.2"; interface = "br0"; };
+        # NixOS closes every port by default, which a stock host does not.
+        networking.firewall.allowedTCPPorts = [ 6638 ];
         # Host tools install.sh needs; no pkgs.qemu (the bundle is the only qemu).
         environment.systemPackages = [ pkgs.iproute2 pkgs.iputils pkgs.kmod pkgs.curl ];
       };
@@ -118,6 +121,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${import ./multicast-receive.nix { inherit pkgs; }}
+    ${import ./tether-host.nix { inherit pkgs; }}
     start_all()
     host.wait_for_unit("multi-user.target")
     client.wait_for_unit("multi-user.target")
@@ -143,12 +147,14 @@ pkgs.testers.runNixOSTest {
             "for d in /opt /var/lib /var/lib/systemd/timers /var/log /usr/local/bin /run "
             "/run/systemd/system /run/systemd/transient; do find $d -mindepth 1 -maxdepth 1 2>/dev/null || true; done; "
             "find /run/systemd/system -mindepth 2 -maxdepth 2 2>/dev/null || true; "
+            f"{TETHER_FOOTPRINT}"
             "ip -o link show | awk -F': ' '{print \"link \" $2}' | cut -d@ -f1; "
             "ip -4 -o addr show | awk '{print \"addr \" $2 \" \" $4}'; "
             "ip -4 route show table all | awk '{r=$1\" \"$2; for (i=2; i<NF; i++) "
             "if ($i==\"dev\" || $i==\"table\") r=r\" \"$(i+1); print \"route \" r}'; "
             "systemctl list-units --all --plain --no-legend 'briard*' | awk '{print \"unit \" $1}'"
         ).splitlines())
+    stock_etc()
     pristine = footprint()
 
     # --- DELTA 2: refuse cleanly, and leave the user bridge alone ---
@@ -207,6 +213,13 @@ pkgs.testers.runNixOSTest {
     host.wait_until_succeeds(f"ip -4 route show {node_ip} dev br0 | grep -q 'src {host_ip}'", timeout=60)
     host.fail(f"ip -4 route show {system_subnet}.0/24 | grep -q br0")
     print(f"host on the system subnet at {host_ip}, on the bridge")
+
+    # tether serves on the bridge, where the LAN arrives too, so it lets in the system subnet alone.
+    assert_tether("${tether}", "br0", host_ip, [f"{system_subnet}.0/24"])
+    assert_vm_reaches_stick("br0", host_ip)
+    said = client.succeed("timeout 10 ${pkgs.bash}/bin/bash -c 'exec 3<>/dev/tcp/192.168.1.1/6638; echo zigbee >&3; read -t 5 x <&3; echo GOT=$x='")
+    assert "GOT==" in said, f"a machine on the LAN reached the stick, which is the VM's alone: {said}"
+    host.succeed("systemctl stop stick")
 
     # The guest boots on the bundled qemu and the agent converges to quorate Primary holding the VIP.
     host.wait_until_succeeds("journalctl -u briard-agent | grep -q CONVERGED", timeout=900)
@@ -303,7 +316,8 @@ pkgs.testers.runNixOSTest {
     # other half, so nothing of ours may survive at all.
     installed = footprint() - pristine
     for want in ("/opt/briard", "/var/lib/briard", "/usr/local/bin/briard", "link briard-drbd0",
-                 f"addr br0 {host_ip}/32", f"route {node_ip} dev br0", "unit briard-guest.service"):
+                 f"addr br0 {host_ip}/32", f"route {node_ip} dev br0", "unit briard-guest.service",
+                 "unit briard-tether.service", "/etc/udev/rules.d/99-briard-tether.rules", "/etc/tether"):
         assert want in installed, f"the footprint cannot see {want!r}, so it cannot prove it gone: {sorted(installed)}"
 
     # Without -yes it only says what it would do, including that the data goes, as asked.

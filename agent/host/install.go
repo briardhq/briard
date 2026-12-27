@@ -245,6 +245,17 @@ func (r installRoots) layDown(ctx context.Context, hostSrc, guestSrc string, say
 		return fmt.Errorf("staging dir %s has no usable %s: %w", hostSrc, agentExe, err)
 	}
 
+	// tether, beside the agent, which installs it as an OS service once it runs (tether.go).
+	// Existence-guarded: a local artifact dir may carry none.
+	if src := filepath.Join(hostSrc, tetherExe); exists(src) {
+		if err := installFile(src, filepath.Join(agentDir, tetherExe), 0o755); err != nil {
+			return err
+		}
+		if err := tetherAt(r.prefix, agentDir).forget(); err != nil {
+			return err
+		}
+	}
+
 	// The qemu tree, reached through a link: one extracted bundle per release lives at
 	// agent/qemu-<release>/, inside the directory self-update swaps in, and agent/qemu is a symlink
 	// to the current one. An update extracts the next release's tree beside it and stages qemu.next

@@ -19,6 +19,7 @@ import (
 //   - the host's side of the guest's L2 (nic.Converge): the taps, and the address on a user's bridge;
 //   - the files: /opt/briard (but config.env when the data is kept), the `briard` link on $PATH, the
 //     tmpfs under /run, the guest console log;
+//   - tether, when the agent installed it (tether.go), by its own uninstall;
 //   - /var/lib/briard, the pet -- kept unless the operator asks for it to go.
 
 // cliLink is where the install puts `briard` on $PATH: a symlink to the agent binary.
@@ -71,7 +72,10 @@ func (cfg Config) removeFiles(deleteData bool, _ func(string, ...any)) error {
 	if t, err := os.Readlink(cliLink); err == nil && strings.HasPrefix(t, prefixDir+"/") {
 		remove(cliLink)
 	}
-	if deleteData {
+	// A tether still here is one briard did not install (tether.go): it is the household's, and its
+	// own install puts it under this same directory.
+	theirs := exists(tetherInstalledPath(prefixDir))
+	if deleteData && !theirs {
 		remove(prefixDir)
 		return errors.Join(errs...)
 	}
@@ -81,9 +85,10 @@ func (cfg Config) removeFiles(deleteData bool, _ func(string, ...any)) error {
 		errs = append(errs, err)
 	}
 	for _, e := range entries {
-		if e.Name() != filepath.Base(defaultConfigFile) {
-			remove(filepath.Join(prefixDir, e.Name()))
+		if e.Name() == tetherExe || !deleteData && e.Name() == filepath.Base(defaultConfigFile) {
+			continue
 		}
+		remove(filepath.Join(prefixDir, e.Name()))
 	}
 	return errors.Join(errs...)
 }

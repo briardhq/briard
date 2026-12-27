@@ -14,12 +14,12 @@
 #   briard-setup.exe                    likewise, of briard/stable/windows-amd64/briard-setup.exe -- the
 #                                       download page's installer, which installs current stable
 #   briard/
-#     <version>/linux-amd64/            manifest.json(+.sig), briard-agent, briard-net-wrap,
+#     <version>/linux-amd64/            manifest.json(+.sig), briard-agent, briard-net-wrap, briard-tether,
 #                                       install.sh, keyring.pem,
 #                                       briard-update,
 #                                       qemu-bundle.tar.zst, guest-bundle.tar.zst,
 #                                       briard-{agent,update}.service, briard-update.timer
-#     <version>/windows-amd64/          manifest.json(+.sig), briard-agent.exe, briard-tray.exe, install.ps1, briard-update.ps1, keyring.pem,
+#     <version>/windows-amd64/          manifest.json(+.sig), briard-agent.exe, briard-tray.exe, briard-tether.exe, install.ps1, briard-update.ps1, keyring.pem,
 #                                       qemu-bundle-windows.tar.zst, guest-bundle.tar.zst, tap-windows.exe,
 #                                       briard-setup.exe
 #     latest/{linux,windows}-amd64/     manifest.json(+.sig), briard-agent / briard-agent.exe
@@ -217,7 +217,7 @@ aws() { nix run nixpkgs#awscli2 -- "$@"; }
 # The Authenticode signature: Windows' own trust, never mixed with the channel's. The release
 # keyring signs manifests, which nodes verify; this certificate signs the PE files Windows
 # evaluates -- every .exe and .dll of the windows arm we ship, and the Store exe. A PE already
-# signed keeps its signature (the TAP driver is OpenVPN's). Timestamped, so a signature outlives
+# signed keeps its signature (the TAP driver is OpenVPN's, tether its own release's). Timestamped, so a signature outlives
 # the one-year certificate. The login is CERTUM_EMAIL and CERTUM_OTP (the SimplySign account's
 # e-mail and the seed of its one-time codes); without them the windows arm is not staged at all,
 # never staged unsigned. One ssign run signs a whole list on one login.
@@ -582,6 +582,7 @@ stage)
 	H="$DIR/briard/$V/$LINUX_ARM"; mkdir -p "$H"
 	install -m0755 "$(out_of .#artifacts.agent)/bin/briard-agent"        "$H/briard-agent"
 	install -m0755 "$(out_of .#artifacts.net-wrap)/bin/briard-net-wrap"  "$H/briard-net-wrap"
+	install -m0755 "$(out_of .#artifacts.tether)" "$H/briard-tether" # its own project's release, pinned in the flake
 	# The systemd units, shipped verbatim rather than generated (the agent install copies them into
 	# place): ordinary artifacts the manifest hashes and the signature covers. Read from the working
 	# tree like install.sh below, not a store path: static text with no build step.
@@ -654,6 +655,9 @@ stage)
 	# The TAP driver, OpenVPN's signed bytes pinned in the flake: the installer fetches it from this
 	# arm and checks the same hash, so a Windows install touches one origin.
 	install -m0644 "$(out_of .#artifacts.tap-windows)" "$W/tap-windows.exe"
+	# tether's Windows binary, pinned in the flake too, and signed by its own release: the signing
+	# pass below leaves it as it is and refuses it unsigned.
+	install -m0755 "$(out_of .#artifacts.tether-windows)" "$W/briard-tether.exe"
 	# The qemu tree is signed before it is packed, so a writable copy out of the store, under DIR
 	# outside every versioned directory: nothing uploads it and the next stage clears it.
 	Q="$DIR/.qemu-windows"
@@ -669,7 +673,7 @@ stage)
 	nix run nixpkgs#zip -- -q -j -X "$K/payload.zip" "$K/keyring.pem" || die "zipping the release key failed"
 	cat "$(out_of .#artifacts.setup-windows)/bin/windows_amd64/briard-setup.exe" "$K/payload.zip" > "$W/briard-setup.exe"
 	rm -rf "$K"
-	authenticode "$W/briard-agent.exe" "$W/briard-tray.exe" "$W/tap-windows.exe" "$W/briard-setup.exe" "${QPE[@]}"
+	authenticode "$W/briard-agent.exe" "$W/briard-tray.exe" "$W/briard-tether.exe" "$W/tap-windows.exe" "$W/briard-setup.exe" "${QPE[@]}"
 	dtar "$W/qemu-bundle-windows.tar" -C "$Q" .
 	rm -rf "$Q"
 	zst "$W/qemu-bundle-windows.tar" "$W/qemu-bundle-windows.tar.zst"
@@ -1257,7 +1261,7 @@ setup)
 	tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 	verify_manifest_at "$CHANNEL/briard/$(sub "$V" "$WINDOWS_ARM")" briard "$WINDOWS_ARM" "$V"
 	A="$tmp/arm"; mkdir -p "$A/qemu"
-	for f in briard-agent.exe briard-tray.exe tap-windows.exe install.ps1 briard-update.ps1 manifest.json manifest.json.sig; do
+	for f in briard-agent.exe briard-tray.exe briard-tether.exe tap-windows.exe install.ps1 briard-update.ps1 manifest.json manifest.json.sig; do
 		install -m0644 "$tmp/$f" "$A/$f"
 	done
 	nix run nixpkgs#zstd -- -d -q "$tmp/qemu-bundle-windows.tar.zst" -o "$tmp/qemu.tar" || die "expanding the qemu bundle failed"

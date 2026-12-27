@@ -32,16 +32,16 @@ import (
 // that check the running agent carries no update logic: its stop path is the safe point.
 //
 // Scope is the briard bundle: the agent, its manifest, the guest launch shim (the tray on
-// Windows), the qemu tree and the guest bundle move as one release, staged as .next siblings and
-// swapped together. Only entries whose sha256 differs from the installed manifest's are fetched
+// Windows), tether, the qemu tree and the guest bundle move as one release, staged as .next
+// siblings and swapped together. Only entries whose sha256 differs from the installed manifest's are fetched
 // (a JSON compare, no hashing the 86 MB qemu tree), so a daily tick costs the agent's ~9 MB, not
 // the bundle's ~28 MB; safe by construction, as an identical hash is an identical artifact and a
 // skipped qemu is still the tested pairing. This binary, the release's own agent, smoke-tests a
 // staged qemu before anything stops: a release that does not run on this host is refused at no
 // cost, and the node never lands on agent N with qemu N-1.
 
-// The artifacts of the briard bundle, by the names the manifest uses; the agent's and the qemu
-// bundle's are per OS (update_other.go, update_windows.go). Anything else a briard manifest
+// The artifacts of the briard bundle, by the names the manifest uses; the agent's, tether's and
+// the qemu bundle's are per OS (update_other.go, update_windows.go). Anything else a briard manifest
 // carries -- an installer, a driver -- is left to whoever installs it.
 const (
 	artifactNetWrap = "briard-net-wrap"      // Linux only: the Windows arm ships none
@@ -313,7 +313,7 @@ func (u *Update) Run(ctx context.Context, target string) (string, error) {
 	}
 	defer os.RemoveAll(tmp)
 	from := path.Join(u.Fetcher.Chain, want.Version, u.Fetcher.Platform)
-	var agent, netWrap, tray, keyring *Entry
+	var agent, netWrap, tray, tether, keyring *Entry
 	guestTree := ""
 	qemuTree := ""
 	for i := range want.Artifacts {
@@ -344,6 +344,15 @@ func (u *Update) Run(ctx context.Context, target string) (string, error) {
 				return "", err
 			}
 			tray = a
+		case artifactTether:
+			if unchanged(have, *a) {
+				logf("update: %s unchanged since %s; not fetched", a.Name, have.Version)
+				continue
+			}
+			if err := u.Fetcher.fetchArtifact(ctx, from, tmp, *a); err != nil {
+				return "", err
+			}
+			tether = a
 		case artifactQEMU:
 			if unchanged(have, *a) {
 				logf("update: %s unchanged since %s; not fetched", a.Name, have.Version)
@@ -429,6 +438,12 @@ func (u *Update) Run(ctx context.Context, target string) (string, error) {
 			return "", fmt.Errorf("install: stage tray: %w", err)
 		}
 		staged = append(staged, "tray")
+	}
+	if tether != nil {
+		if err := stageFile(filepath.Join(tmp, tether.Name), u.Layout.StageNextTether); err != nil {
+			return "", fmt.Errorf("install: stage tether: %w", err)
+		}
+		staged = append(staged, "tether")
 	}
 	if qemuTree != "" {
 		if err := u.Layout.StageNextQEMU(qemuTree); err != nil {

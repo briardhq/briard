@@ -626,18 +626,20 @@ func TestUpdateRefusesAnUnknownPin(t *testing.T) {
 }
 
 // bundleChannel is a release of the briard bundle without its guest bundle: an agent, a net-wrap,
-// and a real (tiny) qemu-bundle.tar.zst whose tree holds bin/qemu-system-x86_64 and PROVENANCE.
+// tether, and a real (tiny) qemu-bundle.tar.zst whose tree holds bin/qemu-system-x86_64 and PROVENANCE.
 func bundleChannel(t *testing.T, provenance string) *channel {
 	t.Helper()
 	agent := []byte("the briard-agent static binary")
 	wrap := []byte("#!/bin/sh\nexec \"$@\"\n")
+	tether := []byte("the tether static binary")
 	qemu := tarZst(t, map[string]string{"bin/qemu-system-x86_64": "#!/bin/sh\necho QEMU\n", "PROVENANCE": provenance})
 	arts := []Entry{
 		{Name: artifactAgent, SHA256: sha(agent), Size: int64(len(agent)), Mode: 0o755},
 		{Name: artifactNetWrap, SHA256: sha(wrap), Size: int64(len(wrap)), Mode: 0o755},
+		{Name: artifactTether, SHA256: sha(tether), Size: int64(len(tether)), Mode: 0o755},
 		{Name: artifactQEMU, SHA256: sha(qemu), Size: int64(len(qemu))},
 	}
-	return newChannel(t, arts, map[string][]byte{artifactAgent: agent, artifactNetWrap: wrap, artifactQEMU: qemu})
+	return newChannel(t, arts, map[string][]byte{artifactAgent: agent, artifactNetWrap: wrap, artifactTether: tether, artifactQEMU: qemu})
 }
 
 // tarZst builds a `tar -C bundle .`-shaped archive (./bin/..., the way publish-release.sh lays
@@ -672,11 +674,11 @@ func tarZst(t *testing.T, files map[string]string) []byte {
 	return zb.Bytes()
 }
 
-// assertBundleNotStaged: neither net-wrap nor qemu was staged or swapped in. Every fixture that
-// calls it starts with neither committed, so either name existing is this run's doing.
+// assertBundleNotStaged: none of net-wrap, tether and qemu was staged or swapped in. Every fixture that
+// calls it starts with none committed, so any name existing is this run's doing.
 func assertBundleNotStaged(t *testing.T, l selfupdate.Layout) {
 	t.Helper()
-	for _, p := range []string{l.NextQEMUPath(), l.QEMUPath(), l.NextNetWrapPath(), l.NetWrapPath()} {
+	for _, p := range []string{l.NextQEMUPath(), l.QEMUPath(), l.NextNetWrapPath(), l.NetWrapPath(), l.NextTetherPath(), l.TetherPath()} {
 		if _, err := os.Lstat(p); !os.IsNotExist(err) {
 			t.Errorf("%s exists", filepath.Base(p))
 		}
@@ -694,8 +696,11 @@ func TestUpdateSwapsTheWholeBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if !strings.Contains(line, "updated to "+testVersion+" (agent, net-wrap, qemu)") {
+	if !strings.Contains(line, "updated to "+testVersion+" (agent, net-wrap, tether, qemu)") {
 		t.Errorf("result line = %q", line)
+	}
+	if b, err := os.ReadFile(l.TetherPath()); err != nil || string(b) != "the tether static binary" {
+		t.Errorf("tether = %q, %v", b, err)
 	}
 	if b, err := os.ReadFile(l.NetWrapPath()); err != nil || !strings.HasPrefix(string(b), "#!/bin/sh") {
 		t.Errorf("net-wrap = %q, %v", b, err)
@@ -731,9 +736,9 @@ func TestUpdateSwapsTheWholeBundle(t *testing.T) {
 	assertNoOrphans(t, l)
 }
 
-// Download only what changed: an installed manifest pinning net-wrap and qemu at the same
-// hashes as the target means neither is fetched -- proven by making both 404, which the run
-// must never notice -- and neither is staged; the agent alone moves.
+// Download only what changed: an installed manifest pinning net-wrap, tether and qemu at the
+// same hashes as the target means none is fetched -- proven by making them 404, which the run
+// must never notice -- and none is staged; the agent alone moves.
 func TestUpdateFetchesOnlyWhatChanged(t *testing.T) {
 	c := bundleChannel(t, "same")
 	var target Manifest
@@ -742,11 +747,12 @@ func TestUpdateFetchesOnlyWhatChanged(t *testing.T) {
 	installed.Version = "v3.20260101.0000000"
 	ib, _ := json.Marshal(installed)
 	c.missing[releasePath(artifactNetWrap)] = true
+	c.missing[releasePath(artifactTether)] = true
 	c.missing[releasePath(artifactQEMU)] = true
 	u, l, _ := updateFixture(t, c, ib)
 	line, err := u.Run(context.Background(), TargetLatest)
 	if err != nil {
-		t.Fatalf("an unchanged net-wrap/qemu was fetched (or worse): %v", err)
+		t.Fatalf("an unchanged net-wrap/tether/qemu was fetched (or worse): %v", err)
 	}
 	if !strings.Contains(line, "updated to "+testVersion+" (agent)") {
 		t.Errorf("result line = %q", line)
@@ -801,7 +807,7 @@ func TestUpdateReusesAnExtractedQEMUTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if !strings.Contains(line, "(agent, net-wrap, qemu)") {
+	if !strings.Contains(line, "(agent, net-wrap, tether, qemu)") {
 		t.Errorf("result line = %q", line)
 	}
 	if got, _ := l.CommittedQEMUTree(); got != tree {
@@ -819,7 +825,7 @@ func TestUpdateReusesAnExtractedQEMUTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if got, _ := l2.CommittedQEMUTree(); !strings.Contains(line, "(agent, net-wrap)") || got != l2.QEMUTree(testVersion) {
+	if got, _ := l2.CommittedQEMUTree(); !strings.Contains(line, "(agent, net-wrap, tether)") || got != l2.QEMUTree(testVersion) {
 		t.Errorf("a committed qemu was re-staged: %q", line)
 	}
 }

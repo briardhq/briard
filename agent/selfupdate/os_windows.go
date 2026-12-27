@@ -11,7 +11,8 @@ import (
 )
 
 const (
-	agentName = "briard-agent.exe"
+	agentName  = "briard-agent.exe"
+	tetherName = "briard-tether.exe"
 
 	// DefaultBase is where the committed agent and every release entry beside it live, so a swap
 	// is a same-volume rename.
