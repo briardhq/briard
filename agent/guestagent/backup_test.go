@@ -215,8 +215,8 @@ func TestTheBackupCommandLines(t *testing.T) {
 		t.Errorf("restic backup reads a stamped member path: %q", args)
 	}
 	fg := resticRuns(f, "forget")
-	if len(fg) != 1 || !strings.Contains(strings.Join(fg[0], " "), "--host f1d --keep-daily 2 --keep-weekly 1 --prune") {
-		t.Errorf("forget %v, want the 2-daily 1-weekly policy with prune, on this household's group only", fg)
+	if len(fg) != 1 || !strings.Contains(strings.Join(fg[0], " "), "--host f1d --keep-daily 2 --keep-weekly 3 --prune") {
+		t.Errorf("forget %v, want 2 daily and 3 weekly (the running week is one) with prune, on this household's group only", fg)
 	}
 	if unlock := step(f, func(r []string) bool { return r[0] == "restic" && slices.Contains(r, "unlock") }); unlock < 0 || unlock > backup {
 		t.Error("a stale lock is not cleared before the backup")

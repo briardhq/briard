@@ -486,7 +486,7 @@ func TestTheBackupsCard(t *testing.T) {
 		if strings.Contains(rows[2], "Details") || strings.Contains(body, "older, and not shown") {
 			t.Errorf("a failed run has Details, or one older than the newest backup is listed:\n%s", body)
 		}
-		if !strings.Contains(body, "Briard keeps the backups of the last 2 days and 1 weekly.") || strings.Contains(body, "every 5s") {
+		if !strings.Contains(body, "Briard keeps the backups of the last 2 days and 2 weekly.") || strings.Contains(body, "every 5s") {
 			t.Errorf("no retention line, or an idle card polls:\n%s", body)
 		}
 		if strings.Contains(strings.ToLower(body), "night") {

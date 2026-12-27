@@ -200,7 +200,7 @@ type backupRequest struct {
 	// the node's -- the flock id -- so a failover continues one ladder rather than starting a
 	// second, and a repository an earlier household wrote is never pruned by this one: its nights
 	// stay, there to restore from until somebody deletes them on purpose, rather than pushed out
-	// within two nights by a new install's near-empty data.
+	// by a new install's near-empty data.
 	Group string `json:"group,omitempty"`
 	// Host is the host's node-held facts a new install could not re-derive, by file name.
 	Host map[string][]byte `json:"host,omitempty"`
@@ -496,7 +496,11 @@ func runBackup(ctx context.Context, x Executor, req backupRequest) BackupReport 
 	// snapshots, not days, so another household's nights in this repository stay exactly as they
 	// are -- but the flag says so, rather than the policy's arithmetic. The data's and the files'
 	// snapshots have different paths, so they are two groups under the one policy.
-	if _, err := restic("forget", "--host", group, "--keep-daily", "2", "--keep-weekly", "1", "--prune"); err != nil {
+	//
+	// Three weekly are two past ones: restic counts the running week, whose last is the newest
+	// night, already kept as a daily. Two would leave one past week, and on a Monday its last night
+	// is yesterday's: with three, a night at least a week old is always there.
+	if _, err := restic("forget", "--host", group, "--keep-daily", "2", "--keep-weekly", "3", "--prune"); err != nil {
 		rep.Error = strings.TrimSpace(rep.Error + "\n" + err.Error())
 		log.Printf("backup: %v", err)
 	}

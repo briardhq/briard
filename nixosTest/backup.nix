@@ -149,7 +149,7 @@ pkgs.testers.runNixOSTest {
 
     # ---- an earlier household's nights are not this one's to prune ----
     # Three snapshots under another group, as a previous install of this folder would leave them,
-    # then one more night here: the policy keeps 2 daily + 1 weekly of our group only and touches
+    # then one more night here: the policy keeps its nights of our group only and touches
     # nothing of theirs.
     for n in range(3):
         node1.succeed(f"echo earlier-{n} > /tmp/earlier.txt")
@@ -181,6 +181,20 @@ pkgs.testers.runNixOSTest {
     node1.fail(f"briard-guest-agent --harness-backup-restore=${url} -app nothing-installed -snapshot {first['snapshot']}")
     assert node1.succeed("ls /var/lib/briard/data/.snapshots").split() == before, "a refused night changed the ring"
     node1.fail("test -e /run/briard/backup.password")
+
+    # ---- three weeks of nights: the last two, and the last of each of the two weeks before ----
+    # The past is planted: one snapshot a night under our group and the run's own paths, which is
+    # what the policy groups by. The run that follows prunes. The two weeks' last nights are the last
+    # two Sundays: on a Monday the nearer one is also yesterday, on a Sunday it is a week old.
+    node1.succeed("mkdir -p /run/briard/backup/data /run/briard/backup/briard")
+    for n in range(21, 0, -1):
+        plain(f"backup --host briard --tag data --time \"$(date -d '{n} days ago' '+%F %T')\" /run/briard/backup/briard /run/briard/backup/data", repo="rest:${url}")
+    backup()
+    today, sunday = [int(x) for x in node1.succeed("date '+%s %u'").split()]
+    kept = [s["time"][:10] for s in json.loads(plain("snapshots --host briard --json"))]
+    want = [node1.succeed(f"date -d '@{today - n * 86400}' +%F").strip() for n in sorted({0, 1, sunday, sunday + 7}, reverse=True)]
+    assert sorted(kept) == want, f"three weeks of nights left {kept}, want {want}"
+    print(f"the retention kept {kept}")
 
     # ---- a folder under another key: named, not written; then adopted ----
     # An earlier install's folder, as a reinstall finds it: a repository plain restic made under

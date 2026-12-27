@@ -182,7 +182,8 @@ data — the same read-only sample its History already takes, so consistency is 
 household's files, into a
 folder on the host (`Briard Backup` in the installing user's home by default, their Documents
 on Windows, or any folder you point it at: a USB disk, a NAS mount, a synced drive). It is on
-from install, asks nothing, keeps the last two nights, and
+from install, asks nothing, keeps the last two nights and the last one of each of the two weeks
+before, and
 ships inside each night everything a fresh install needs to come back as *this* household. The
 archive's key lives on the replicated volume and stays on the Briard dashboard until you say you
 have saved it, with a README beside the

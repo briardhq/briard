@@ -352,9 +352,10 @@ func backupWorking(node, why string) notify.Alert {
 	}
 }
 
-// backupNightsKept is how many nights the page lists: a week. The repository itself keeps two
-// daily snapshots and one weekly (the guest's forget).
-const backupNightsKept = 7
+// backupNightsKept is how many nights this node's record holds, so the page can say what each one
+// added: as far back as the oldest the repository keeps (the guest's forget), which is the last
+// night of the week before last, 14 days old on a Sunday.
+const backupNightsKept = 15
 
 // folderSize is what the folder holds, summed from what each file says it is -- never read, so a
 // sync client's placeholder for a file it has moved to the cloud costs nothing. 0 when unreadable.
@@ -962,7 +963,7 @@ func (cfg Config) applyBackupList(ctx context.Context, g backupLister, d api.Dir
 }
 
 // backupListTimeout bounds the list: one restic call for the snapshots and one per backup, a
-// handful since the repository keeps two days and a week.
+// handful since the repository keeps two days and two weeks' last.
 const backupListTimeout = 2 * time.Minute
 
 // backupCandidateDir is the folder the store serves read-only under /candidate/, "" while none is.
