@@ -17,10 +17,6 @@ pkgs.testers.runNixOSTest {
     # verdict is asserted for self-consistency only.
     virtualisation.memorySize = 2048;
     environment.systemPackages = [ agent pkgs.iproute2 ];
-    # nss-mdns, so the mdns gate has a deterministic PASS. It is the one gate read from a config
-    # file rather than /proc or /sys, and the unit tests reach only the pure check: this puts the
-    # reader itself in front of a real /etc/nsswitch.conf.
-    services.avahi = { enable = true; nssmdns4 = true; };
   };
 
   testScript = ''
@@ -30,11 +26,11 @@ pkgs.testers.runNixOSTest {
     print(f"report-card exit={status}:\n{out}")
 
     # Each named gate is emitted (disk and the address checks are not in this list).
-    for name in ["kvm", "tun", "iproute2", "systemd", "memory", "network", "mdns", "encryption"]:
+    for name in ["kvm", "tun", "iproute2", "systemd", "memory", "network", "encryption"]:
         assert name in out, f"report card is missing the {name} check"
 
     # Deterministic gates on this node PASS (concrete, non-vacuous): iproute2 installed, systemd
-    # booted, a wired virtio NIC, nss-mdns configured.
+    # booted, a wired virtio NIC.
     import re
     def gate(name):
         m = re.search(r"\[(\w+)\s*\]\s+" + name + r"\b", out)
@@ -51,10 +47,6 @@ pkgs.testers.runNixOSTest {
     assert "add RAM to at least 4 GB" in out, f"a REFUSE must carry its fix, not just a verdict:\n{out}"
     assert "result: REFUSED" in out, f"the summary line must report the refusal:\n{out}"
     assert gate("network") == "PASS", f"network gate = {gate('network')}, want PASS (wired virtio)"
-    # The gatherer really read this machine's nsswitch: nss-mdns is configured above, so a WARN
-    # here means hasMDNSResolver failed to see a resolver that is demonstrably present.
-    assert gate("mdns") == "PASS", f"mdns gate = {gate('mdns')}, want PASS (nss-mdns is configured)"
-    machine.succeed("grep -qE '^hosts:.*mdns' /etc/nsswitch.conf")
     # The gate must agree with /proc/cpuinfo, so a gatherer that stopped reading the AES flag is
     # caught either way round (KVM on an AES builder, TCG on one that hides it). Never a REFUSE:
     # an AES-less box is a perfectly good node.

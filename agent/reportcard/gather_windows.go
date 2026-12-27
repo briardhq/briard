@@ -36,9 +36,6 @@ func Gather(ctx context.Context) HostFacts {
 		VIPAddr:           os.Getenv("VIP_ADDR"),
 		VIPAnswered:       os.Getenv("VIP_ADDR") != "" && AddressAnswers(os.Getenv("VIP_ADDR")),
 		HostLeased:        nic.Leased(sel.Dev),
-		// Windows resolves .local names itself (since Windows 10), so the briard-<name>.local the
-		// install hands over resolves on this machine without anything added.
-		HasMDNSResolver: true,
 	}
 }
 

@@ -86,13 +86,6 @@ type HostFacts struct {
 	// testable. False also covers "we could not probe", which reads as no evidence and never as
 	// proof the address is free.
 	VIPAnswered bool
-	// HasMDNSResolver is true when this machine can resolve .local names: nsswitch names an mDNS
-	// module (nss-mdns, or systemd-resolved, which answers mDNS through `resolve`). It is about the
-	// host's own software, not us: the name we hand over resolves through whatever resolver the
-	// household has, and a box with none resolves no .local name from any source. False also
-	// covers "could not read nsswitch", which warns rather than refuses: absence of evidence is not
-	// evidence of absence.
-	HasMDNSResolver bool
 	// HostLeased is true when this machine's own address looks DHCP-assigned (a lease file for the
 	// selected NIC, under any of the usual managers). Evidence, not proof: a deliberately static
 	// host on a DHCP-serving LAN reads false, so it may warn and must never refuse.
@@ -248,19 +241,6 @@ func Assess(f HostFacts) Report {
 		cs = append(cs, Check{"network", Warn, fmt.Sprintf("%s is Wi-Fi (it holds this machine's default route)", f.NIC.Dev), WifiFix})
 	default:
 		cs = append(cs, Check{"network", Pass, nicDetail(f.NIC), ""})
-	}
-
-	// mDNS on this machine. The install ends by handing over `briard-<flock>.local`, and whether
-	// that resolves on the machine reading it is the host's property, not ours: a box with no mDNS
-	// resolver resolves no .local name from anywhere, ours included. Nothing is missing on our side,
-	// but saying so before the install beats a user meeting a dead name after it. Never a Refuse,
-	// not even substrate-scoped: the address always works, the name is the convenience, and this
-	// warns about the household's own software.
-	if f.HasMDNSResolver {
-		cs = append(cs, Check{"mdns", Pass, "this machine can resolve .local names (mDNS)", ""})
-	} else {
-		cs = append(cs, Check{"mdns", Warn, "no mDNS resolver on this machine -- the briard-<name>.local address will not resolve HERE",
-			"the numeric address always works (and other machines on your LAN resolve the name fine); install avahi-daemon + libnss-mdns if you want the name on this box too"})
 	}
 
 	// Encryption at rest, decided on this machine by one hardware fact: the data volume is created

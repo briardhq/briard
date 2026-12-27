@@ -23,9 +23,6 @@ func capable() HostFacts {
 		// A capable host on a home network holds a DHCP lease, which makes the default install
 		// (no BRIARD_VIP_ADDR, address from the router) pass rather than warn.
 		HostLeased: true,
-		// It resolves the .local name the install hands over: a desktop (Ubuntu, Fedora) ships
-		// nss-mdns or systemd-resolved; a bare server may not, a warning, never a refusal.
-		HasMDNSResolver: true,
 		// It encrypts its data volume without paying on every write: every x86-64 CPU since ~2010
 		// and every Pi 5 can.
 		CPUAES: true,
@@ -104,27 +101,8 @@ func TestAssessRefusalsCarryFixes(t *testing.T) {
 	}
 }
 
-// Warns steer honestly but still admit: below-recommended RAM, no local mDNS resolver.
+// Warns steer honestly but still admit: below-recommended RAM, a Wi-Fi host.
 func TestAssessWarnsStillAdmit(t *testing.T) {
-	// A host with no mDNS resolver is told before the install that its name will not resolve on
-	// this box, and admitted anyway: the address always works, the rest of the LAN resolves the
-	// name, and refusing over the household's own software would block a good server for a
-	// convenience.
-	t.Run("no mdns resolver", func(t *testing.T) {
-		f := capable()
-		f.HasMDNSResolver = false
-		r := Assess(f)
-		c := find(t, r, "mdns")
-		if c.Status != Warn || c.Fix == "" {
-			t.Fatalf("no mDNS resolver = %+v, want warn+fix", c)
-		}
-		if !strings.Contains(c.Fix, "address") {
-			t.Errorf("the fix %q does not point at the address, which is what still works", c.Fix)
-		}
-		if !r.Admit() {
-			t.Error("a host without an mDNS resolver warns but is still admitted")
-		}
-	})
 	// A wireless station is the ipvtap substrate and works fully: a Warn, with the advice, and
 	// admitted.
 	t.Run("wifi only", func(t *testing.T) {
