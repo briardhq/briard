@@ -678,6 +678,27 @@ func TestConfigureNetWritesVIPRouter(t *testing.T) {
 	}
 }
 
+// The private link rides beside the device as PRIV_DEV, which briard-vip-up copies the guest's
+// multicast to. A witness has the link and no VIP device, so it still gets no file.
+func TestConfigureNetWritesPrivDev(t *testing.T) {
+	f := &fakeExec{}
+	g := dial(t, f)
+	if err := g.ConfigureNet(context.Background(), NetConfig{Dev: "eth1", CIDR: "10.0.0.2/24", VIPDev: "eth2", PrivDev: "eth3", PrivHostIP: "10.0.0.129"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.files[vipEnvPath]; got != "VIP_DEV=eth2\nSYSTEM_DEV=eth1\nPRIV_DEV=eth3\n" {
+		t.Errorf("%s = %q, want PRIV_DEV after SYSTEM_DEV", vipEnvPath, got)
+	}
+	f = &fakeExec{}
+	g = dial(t, f)
+	if err := g.ConfigureNet(context.Background(), NetConfig{Dev: "eth1", CIDR: "10.0.0.3/24", PrivDev: "eth3", PrivHostIP: "10.0.0.129"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := f.files[vipEnvPath]; ok {
+		t.Errorf("a node with no VIP device got %s = %q", vipEnvPath, got)
+	}
+}
+
 // A witness claims no VIP, so it gets no file at all -- SYSTEM_DEV must not create one on its own.
 // briard-vip.service takes vip.env as a required EnvironmentFile, so a file written for a node
 // whose promoter must never run is a unit that has quietly become startable.

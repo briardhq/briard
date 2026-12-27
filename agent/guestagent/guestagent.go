@@ -2057,6 +2057,11 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 			if req.VIPDev != "" && req.VIPRouter != "" {
 				env = append(env, "VIP_ROUTER="+req.VIPRouter+"\n"...)
 			}
+			// PRIV_DEV, the private host link: briard-vip-up copies the guest's multicast to it, since
+			// the host never hears the VIP's own NIC. Absent on the bridge substrate, where it does.
+			if req.VIPDev != "" && req.PrivDev != "" {
+				env = append(env, "PRIV_DEV="+req.PrivDev+"\n"...)
+			}
 			if len(env) > 0 {
 				return nil, x.WriteFile(vipEnvPath, env)
 			}

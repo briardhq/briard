@@ -247,6 +247,7 @@ pkgs.testers.runNixOSTest {
     # Inbound multicast over the air: the access point sends a group's frames to every station,
     # and the ipvtap child filters them by group exactly as a macvtap child does.
     assert_guest_receives_multicast(host, "wlan1", "192.168.7.1", vip, ns="ip netns exec lan ")
+    assert_host_hears_guest_multicast(vip)
     # ...and the lease renews: the host's INIT-REBOOT at T1, a minute into a two-minute lease. The
     # address does not move, so the guest is not restarted for it.
     host.wait_until_succeeds(

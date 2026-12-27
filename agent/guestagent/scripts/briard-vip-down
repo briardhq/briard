@@ -17,8 +17,9 @@ dhcpcd -x "$VIP_DEV" >/dev/null 2>&1 || true
 if [ -n "$live" ]; then
   ip addr del "$live" dev "$VIP_DEV" || true
 fi
-# The multicast route goes with the address it was added beside (briard-vip-up).
+# The multicast route and the host's copy go with the address they were added beside (briard-vip-up).
 ip route del 224.0.0.0/4 dev "$VIP_DEV" 2>/dev/null || true
+nft delete table netdev briard-vip 2>/dev/null || true
 "${0%/*}/briard-vip-reply-route" down
 rm -f /run/briard/vip.live
 # Take the NIC down when it is ours alone. The MAC on a dedicated service NIC is flock-scoped,

@@ -763,6 +763,8 @@ pkgs.testers.runNixOSTest {
     # it; this pins the property the household relies on, every group the guest joins, not just
     # the one whose failure happens to be visible.
     assert_guest_receives_multicast(client, "eth1", "192.168.1.2", vip)
+    # ...and the other way, to the one machine the macvtap hides the guest from: its own host.
+    assert_host_hears_guest_multicast(vip)
 
     # DELTA 5: the install host reaches its own guest, the one machine on this L2 that otherwise
     # could not. Everything above is proved from `client`, deliberately, and that alone would miss

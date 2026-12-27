@@ -97,6 +97,24 @@ fi
 # the NIC address, so a renewed lease needs nothing here. Only multicast moves; the WAN path
 # stays.
 ip route replace 224.0.0.0/4 dev "$VIP_DEV"
+# And a copy of it to our own host, where the household NIC cannot reach it: a macvtap or ipvtap
+# child is isolated from its parent, so the one machine that never hears what the guest asks the LAN
+# is the one it runs on, and a Zigbee stick served there is never found. PRIV_DEV is the private
+# link; unset, the host shares the guest's L2 and hears it already. The answer needs nothing here:
+# the host routes the VIP over that same link. IPv4 only, for that reason: there is no such route
+# for IPv6. UDP only: a group membership is told to the LAN, not to the host. Never fatal, never
+# silent: the LAN is served either way.
+nft delete table netdev briard-vip 2>/dev/null || true
+if [ -n "${PRIV_DEV:-}" ]; then
+  nft -f - <<EOF || echo "briard-vip: WARNING could not copy multicast to $PRIV_DEV; nothing on this host is discovered" >&2
+table netdev briard-vip {
+  chain multicast {
+    type filter hook egress device "$VIP_DEV" priority 0; policy accept;
+    ip daddr 224.0.0.0/4 meta l4proto udp dup to "$PRIV_DEV"
+  }
+}
+EOF
+fi
 "${0%/*}/briard-vip-reply-route" up
 
 printf 'VIP_ADDR=%s\n' "$addr" >/run/briard/vip.live
