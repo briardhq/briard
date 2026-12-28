@@ -140,7 +140,12 @@ func TestHostsFileRefusedThenWritten(t *testing.T) {
 	if l, err := os.Readlink(path); err != nil || l != target {
 		t.Fatalf("the link was replaced (%q, %v)", l, err)
 	}
-	if fi, err := os.Stat(target); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("the file's mode changed: %v %v", fi.Mode(), err)
+	fi, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows has no mode to keep: every writable file reads 0666 there.
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the file's mode changed: %v", fi.Mode())
 	}
 }
