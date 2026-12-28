@@ -119,6 +119,167 @@ func TestDestroyBridge(t *testing.T) {
 	}
 }
 
+// TestBuildLeavesNoHalfBridge has Windows build a bridge over a disabled TAP, which it leaves out: the
+// build must fail and leave the machine as it was -- no bridge, the member alone with its settings and its
+// link -- and the next one must succeed.
+func TestBuildLeavesNoHalfBridge(t *testing.T) {
+	member := bridgeMember(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	if b, ok := byName(adapters(), BridgeName); ok {
+		if err := destroyBridge(ctx, b, member); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitUp(ctx, member)
+	tap, ok := tapAdapter(adapters())
+	if !ok {
+		t.Skip("this test needs a TAP adapter")
+	}
+	was := map[string]string{}
+	for _, kw := range []string{checksumOffload, rscOffloadIPv4, rscOffloadIPv6} {
+		v, err := readSetting(ctx, member, kw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		was[kw] = v
+	}
+	enable := func() {
+		powershell(ctx, "Get-NetAdapter -InterfaceDescription '"+tapDescription+"*' | Enable-NetAdapter -Confirm:$false")
+	}
+	defer enable()
+	if _, err := powershell(ctx, "Disable-NetAdapter -Name "+psQuote(tap.name)+" -Confirm:$false -EA Stop"); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := BuildBridge(ctx, member)
+	t.Logf("record %+v, error %v", rec, err)
+	if err == nil {
+		t.Fatal("the build answered success: nothing was left out, and this proves nothing")
+	}
+	if b, ok := anyBridge(adapters()); ok {
+		t.Errorf("a bridge %q was left behind", b.name)
+	}
+	if m := master(member); m != "" {
+		t.Errorf("%s is still in %q", member, m)
+	}
+	for kw, want := range was {
+		if got, err := readSetting(ctx, member, kw); err != nil || got != want {
+			t.Errorf("%s = %q, %v; want %q back", kw, got, err, want)
+		}
+	}
+	waitUp(ctx, member)
+	if !up(member) {
+		t.Errorf("%s has no link after the undo", member)
+	}
+	enable()
+	if _, err := BuildBridge(ctx, member); err != nil || !BridgeWhole() {
+		t.Errorf("the build run again: %v, whole %v", err, BridgeWhole())
+	}
+}
+
+// TestDestroysABridgeOfTheTapAlone takes the member out of our bridge, which is what a build that
+// binds the TAP and never the NIC leaves: the bridge must go all the same, and a build over it must
+// end with a whole one.
+func TestDestroysABridgeOfTheTapAlone(t *testing.T) {
+	member := bridgeMember(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	if _, err := BuildBridge(ctx, member); err != nil {
+		t.Fatal(err)
+	}
+	half := func() adapter {
+		b, _ := byName(adapters(), BridgeName)
+		if err := bridgeRemove(ctx, member, b.guid); err != nil {
+			t.Fatal(err)
+		}
+		if err := waitMaster(ctx, member, ""); err != nil {
+			t.Fatal(err)
+		}
+		if other, _, _ := Member(BridgeName); other != "" || !tapBound() {
+			t.Fatal("no bridge is left holding the TAP alone: this proves nothing")
+		}
+		return b
+	}
+	b := half()
+	if err := destroyBridge(ctx, b, member); err != nil {
+		t.Error(err)
+	}
+	if b, ok := anyBridge(adapters()); ok {
+		t.Errorf("a bridge %q outlived its destroy", b.name)
+	}
+	waitUp(ctx, member)
+	if _, err := BuildBridge(ctx, member); err != nil || !BridgeWhole() {
+		t.Fatalf("the build after it: %v, whole %v", err, BridgeWhole())
+	}
+	half()
+	if _, err := BuildBridge(ctx, member); err != nil || !BridgeWhole() || master(member) != BridgeName {
+		t.Errorf("the build over a bridge of the TAP alone: %v, whole %v, member in %q", err, BridgeWhole(), master(member))
+	}
+}
+
+// TestRebuildsABridgeWithoutTheTap takes the TAP out of our bridge: that bridge is not whole, and a
+// build over it must end with one that is.
+func TestRebuildsABridgeWithoutTheTap(t *testing.T) {
+	member := bridgeMember(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	if _, err := BuildBridge(ctx, member); err != nil {
+		t.Fatal(err)
+	}
+	if !BridgeWhole() {
+		t.Fatal("the bridge is not whole after its build")
+	}
+	b, _ := byName(adapters(), BridgeName)
+	if err := bridgeRemove(ctx, TapName, b.guid); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(15 * time.Second); BridgeWhole(); time.Sleep(time.Second) {
+		if time.Now().After(deadline) {
+			t.Fatal("the bridge still reads whole with its TAP taken out: this proves nothing")
+		}
+	}
+	if _, err := BuildBridge(ctx, member); err != nil {
+		t.Fatal(err)
+	}
+	if !BridgeWhole() {
+		t.Error("the bridge is not whole after the build over it")
+	}
+	if got := master(member); got != BridgeName {
+		t.Errorf("master(%q) = %q, want %q", member, got, BridgeName)
+	}
+}
+
+// TestSettingOnlyInTheRegistry: a setting the driver keeps in the registry and does not offer as an
+// advanced property is read and written alike. The keyword is this test's own, planted in the
+// adapter's key.
+func TestSettingOnlyInTheRegistry(t *testing.T) {
+	member := bridgeMember(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	const kw = "*BriardTest"
+	m, ok := byName(adapters(), member)
+	if !ok {
+		t.Fatalf("no adapter %q", member)
+	}
+	key := `$k = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}' -EA SilentlyContinue | ` +
+		`Where-Object { $_.GetValue('NetCfgInstanceId') -eq '` + m.guid + `' }; `
+	if _, err := powershell(ctx, key+`New-ItemProperty -LiteralPath $k.PSPath -Name '`+kw+`' -Value '1' -PropertyType String -Force -EA Stop | Out-Null`); err != nil {
+		t.Fatal(err)
+	}
+	defer powershell(ctx, key+`Remove-ItemProperty -LiteralPath $k.PSPath -Name '`+kw+`'`)
+	if shown, err := powershell(ctx, "@(Get-NetAdapterAdvancedProperty -Name "+psQuote(member)+" | Where-Object RegistryKeyword -eq '"+kw+"').Count"); err != nil || shown != "0" {
+		t.Fatalf("the planted keyword shows as an advanced property (%q, %v): this proves nothing", shown, err)
+	}
+	for _, want := range []string{"0", "1"} {
+		if err := writeSetting(ctx, member, kw, want); err != nil {
+			t.Fatalf("writing %s: %v", want, err)
+		}
+		if got, err := readSetting(ctx, member, kw); err != nil || got != want {
+			t.Errorf("read %q, %v after writing %s", got, err, want)
+		}
+	}
+}
+
 // TestNetshBridgeCommands reads the two command lists Windows prints for `netsh bridge ?` -- 10
 // 22H2's, which can make no bridge, and 11 24H2's -- and an output that is not a list at all,
 // which must leave netsh the way.

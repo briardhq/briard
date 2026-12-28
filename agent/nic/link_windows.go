@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -199,12 +200,12 @@ func IsBridge(dev string) bool {
 	return ok && strings.EqualFold(componentID(a.guid), bridgeComponent)
 }
 
-// componentID is the ComponentId of the adapter whose NetCfgInstanceId is guid, from the network
-// class key; "" when none matches or the key cannot be read.
-func componentID(guid string) string {
+// classKey opens the network class subkey of the adapter whose NetCfgInstanceId is guid; the caller
+// closes it.
+func classKey(guid string) (registry.Key, error) {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, netClass, registry.ENUMERATE_SUB_KEYS)
 	if err != nil {
-		return ""
+		return 0, err
 	}
 	defer k.Close()
 	subs, _ := k.ReadSubKeyNames(-1)
@@ -213,14 +214,46 @@ func componentID(guid string) string {
 		if err != nil {
 			continue // "Properties" denies even an administrator
 		}
-		id, _, _ := sk.GetStringValue("NetCfgInstanceId")
-		c, _, _ := sk.GetStringValue("ComponentId")
-		sk.Close()
-		if id != "" && strings.EqualFold(id, guid) {
-			return c
+		if id, _, _ := sk.GetStringValue("NetCfgInstanceId"); id != "" && strings.EqualFold(id, guid) {
+			return sk, nil
 		}
+		sk.Close()
 	}
-	return ""
+	return 0, registry.ErrNotExist
+}
+
+// componentID is the ComponentId of the adapter whose NetCfgInstanceId is guid, from the network
+// class key; "" when none matches or the key cannot be read.
+func componentID(guid string) string {
+	k, err := classKey(guid)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+	c, _, _ := k.GetStringValue("ComponentId")
+	return c
+}
+
+// bridgeBound reports whether the adapter guid names is bound to a bridge, from its class key's
+// upper bindings: NdisImPlatform is the driver a Windows bridge stands on. It answers as soon as the
+// bridge is built, where the stack table (master) shows a TAP only after a restart, and in no
+// language, where `netsh bridge show adapter` says yes in the machine's own.
+func bridgeBound(guid string) (bool, error) {
+	k, err := classKey(guid)
+	if err != nil {
+		return false, err
+	}
+	defer k.Close()
+	l, err := registry.OpenKey(k, "Linkage", registry.QUERY_VALUE)
+	if err != nil {
+		return false, err
+	}
+	defer l.Close()
+	up, _, err := l.GetStringsValue("UpperBind")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(up, func(s string) bool { return strings.EqualFold(s, "NdisImPlatform") }), nil
 }
 
 // Wireless reports whether dev is an 802.11 adapter.
