@@ -11,13 +11,18 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -788,5 +793,153 @@ func TestVerifyAgent(t *testing.T) {
 				t.Errorf("err = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// flaky serves c's bodies through a line that fails: each request takes the next step, and the
+// steps over, everything is served. "cut" sends half of what was asked for and drops the
+// connection, "drop" closes it with no answer, "whole" answers with the entire file whatever the
+// range (a server that has none) and "wrong" with other bytes of the same length. It returns the
+// root and the ranges asked for the artifact, one per request ("" for none).
+func (c *channel) flaky(artifact string, steps ...string) (string, func() []string) {
+	c.t.Helper()
+	var mu sync.Mutex
+	var ranges []string
+	hangUp := func(w http.ResponseWriter) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			c.t.Error(err)
+			return
+		}
+		conn.Close()
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, ok := c.bodies[strings.TrimPrefix(r.URL.Path, "/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if filepath.Base(r.URL.Path) != artifact {
+			w.Write(b)
+			return
+		}
+		mu.Lock()
+		ranges = append(ranges, r.Header.Get("Range"))
+		n := len(ranges)
+		mu.Unlock()
+		step := ""
+		if n <= len(steps) {
+			step = steps[n-1]
+		} else if len(steps) > 0 && steps[len(steps)-1] == "drop forever" {
+			step = "drop"
+		}
+		switch step {
+		case "cut":
+			from := 0
+			fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &from)
+			rest := b[from:]
+			w.Header().Set("Content-Length", strconv.Itoa(len(rest)))
+			if from > 0 {
+				w.WriteHeader(http.StatusPartialContent)
+			}
+			w.Write(rest[:len(rest)/2])
+			w.(http.Flusher).Flush()
+			hangUp(w)
+		case "drop", "drop forever":
+			hangUp(w)
+		case "whole":
+			w.Write(b)
+		case "wrong":
+			w.Write(bytes.Repeat([]byte("x"), len(b)))
+		case "unavailable":
+			http.Error(w, "no", http.StatusServiceUnavailable)
+		default:
+			http.ServeContent(w, r, artifact, time.Time{}, bytes.NewReader(b))
+		}
+	}))
+	c.t.Cleanup(srv.Close)
+	return srv.URL, func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(ranges) }
+}
+
+// A fetch with Patience outlives a lost network: the file goes on from the byte it reached, and
+// only the network's failures are tried again.
+func TestFetchOutlivesALostConnection(t *testing.T) {
+	agent := bytes.Repeat([]byte("0123456789abcdef"), 4096) // 65536 bytes
+	c := newChannel(t, []Entry{{Name: "briard-agent", SHA256: sha(agent), Size: int64(len(agent)), Mode: 0o755}},
+		map[string][]byte{"briard-agent": agent})
+	for _, tc := range []struct {
+		name     string
+		artifact string
+		steps    []string
+		patience time.Duration
+		ranges   []string // what was asked of the artifact; nil = not checked
+		fails    func(error) bool
+	}{
+		{"cut short, refused for a while, then answered", "briard-agent", []string{"cut", "drop", "drop", "cut"}, 3 * time.Second,
+			[]string{"", "bytes=32768-", "bytes=32768-", "bytes=32768-", "bytes=49152-"}, nil},
+		{"a server without ranges", "briard-agent", []string{"cut", "whole"}, 3 * time.Second, []string{"", "bytes=32768-"}, nil},
+		{"the manifest", ManifestName, []string{"drop", "cut"}, 3 * time.Second, []string{"", "", ""}, nil},
+		{"never back", "briard-agent", []string{"cut", "drop forever"}, 300 * time.Millisecond, nil, Unreachable},
+		{"wrong bytes", "briard-agent", []string{"wrong"}, 3 * time.Second, []string{""},
+			func(err error) bool { return errors.Is(err, ErrArtifactMismatch) }},
+		{"an error status", "briard-agent", []string{"unavailable"}, 3 * time.Second, []string{""},
+			func(err error) bool { return !Unreachable(err) && strings.Contains(err.Error(), "503") }},
+		{"no Patience", "briard-agent", []string{"cut"}, 0, []string{""}, Unreachable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url, ranges := c.flaky(tc.artifact, tc.steps...)
+			waits := 0
+			f := &Fetcher{BaseURL: url, Chain: ChainBriard, Platform: PlatformHost, Keyring: c.kr, Patience: tc.patience,
+				Logf: func(format string, a ...any) {
+					if strings.Contains(format, "waiting for the network") {
+						waits++
+					}
+				}}
+			dest := stagedFresh(t)
+			err := f.FetchVerified(context.Background(), TargetLatest, dest)
+			if tc.ranges != nil && !slices.Equal(ranges(), tc.ranges) {
+				t.Errorf("asked for ranges %q, want %q", ranges(), tc.ranges)
+			}
+			if tc.fails != nil {
+				if err == nil || !tc.fails(err) {
+					t.Fatalf("err = %v", err)
+				}
+				if _, serr := os.Stat(dest); serr == nil {
+					t.Error("a failed fetch left a staging dir")
+				}
+				if tc.ranges == nil && len(ranges()) < 5 {
+					t.Errorf("gave up after %d tries", len(ranges()))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(filepath.Join(dest, "briard-agent")); err != nil || !bytes.Equal(got, agent) {
+				t.Errorf("the file is not the release's (%d bytes, %v)", len(got), err)
+			}
+			if waits != len(ranges())-1 {
+				t.Errorf("%d waits said for %d tries", waits, len(ranges()))
+			}
+		})
+	}
+}
+
+// A cancelled fetch stops waiting at once: Ctrl-C ends an install that has lost the network.
+func TestACancelledFetchDoesNotWait(t *testing.T) {
+	c := newChannel(t, []Entry{{Name: "briard-agent", SHA256: sha(nil)}}, map[string][]byte{"briard-agent": nil})
+	url, _ := c.flaky(ManifestName, "drop forever")
+	ctx, cancel := context.WithCancel(context.Background())
+	f := &Fetcher{BaseURL: url, Chain: ChainBriard, Platform: PlatformHost, Keyring: c.kr, Patience: time.Hour,
+		Logf: func(string, ...any) { cancel() }}
+	done := make(chan error, 1)
+	go func() { _, _, err := f.Manifest(ctx, TargetLatest); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a cancelled fetch returned a manifest")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waiting after the cancel")
 	}
 }

@@ -231,7 +231,7 @@ func (cfg Config) fetchImage(ctx context.Context, logf func(string, ...any)) err
 	}
 	defer os.RemoveAll(staging)
 	logf("install: fetching the guest image %s from %s", bm.VM, cfg.ChannelURL)
-	f := &install.Fetcher{BaseURL: cfg.ChannelURL, Chain: install.ChainVM, Platform: install.PlatformVM, Keyring: kr, Logf: logf}
+	f := &install.Fetcher{BaseURL: cfg.ChannelURL, Chain: install.ChainVM, Platform: install.PlatformVM, Keyring: kr, Logf: logf, Patience: install.Patience}
 	if err := f.FetchVerified(ctx, bm.VM, staging); err != nil {
 		return err
 	}

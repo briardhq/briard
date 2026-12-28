@@ -109,6 +109,11 @@ const (
 	// the bootstrap agent with plain curl/wget before any agent exists to decompress anything, so
 	// the one file a shell must read stays readable by a shell.
 	compressedSuffix = ".zst"
+
+	// Patience is how long a fetch that may wait (Fetcher.Patience) keeps trying a network that has
+	// gone: longer than a router's restart or a line that drops for a minute or two, and short
+	// enough that whoever is watching an install is told while they are still there.
+	Patience = 5 * time.Minute
 )
 
 // ErrNoKeyring is returned when no release keyring is wired. Fail closed: with no trusted key
@@ -141,7 +146,37 @@ const UnreachablePrefix = "could not reach the channel: "
 func Unreachable(err error) bool {
 	var ue *url.Error
 	var oe *net.OpError
-	return errors.As(err, &ue) || errors.As(err, &oe) || errors.Is(err, io.ErrUnexpectedEOF)
+	var ce *cutError
+	return errors.As(err, &ue) || errors.As(err, &oe) || errors.As(err, &ce) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// NotReached is an Unreachable failure as a person can act on it: the channel's host, what to
+// check, and which program (again) to run once it is fixed. The caller logs the transport's words.
+func NotReached(base, again string) error {
+	host := base
+	if u, err := url.Parse(base); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	return fmt.Errorf("could not reach %s. Check this computer's internet connection, then run %s again", host, again)
+}
+
+// cutError marks a response body that failed while it was read. The transport's own errors there
+// have no common type (an HTTP/2 stream the server reset is an unexported one), and a copy to disk
+// returns the disk's failures by the same road.
+type cutError struct{ err error }
+
+func (e *cutError) Error() string { return "the connection was lost: " + e.err.Error() }
+func (e *cutError) Unwrap() error { return e.err }
+
+// body is a response body whose read failures are cutErrors.
+type body struct{ r io.Reader }
+
+func (b body) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF {
+		err = &cutError{err}
+	}
+	return n, err
 }
 
 // Entry pins one artifact in the manifest: Name is both the URL path element
@@ -192,6 +227,8 @@ type Manifest struct {
 // BaseURL is the channel root (the chains sit directly under it); Chain names the release line
 // and Platform the arm within it (every chain has one); Keyring is the
 // release trust root; Client/Logf are optional (nil → a bounded-timeout client / a discard log).
+// Patience is how long a read goes on trying a network that does not answer (retry); 0, for a
+// caller that fails at once or whose own time limit has no room for the wait, is the first failure.
 type Fetcher struct {
 	BaseURL  string
 	Chain    string
@@ -199,6 +236,7 @@ type Fetcher struct {
 	Keyring  *selfupdate.Keyring
 	Client   *http.Client
 	Logf     func(string, ...any)
+	Patience time.Duration
 }
 
 // FetchVerified downloads <root>/<chain>/<target>/<platform>/manifest.json, verifies it
@@ -416,15 +454,6 @@ func (f *Fetcher) fetchArtifact(ctx context.Context, from, dir string, a Entry) 
 		return fmt.Errorf("%w: unsafe artifact name %q", ErrArtifactMismatch, a.Name)
 	}
 
-	resp, err := f.do(ctx, path.Join(from, a.Name))
-	if err != nil {
-		return fmt.Errorf("install: fetch %s: %w", a.Name, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("install: fetch %s: status %s", a.Name, resp.Status)
-	}
-
 	mode := os.FileMode(0o644)
 	if a.Mode != 0 {
 		mode = os.FileMode(a.Mode)
@@ -434,12 +463,38 @@ func (f *Fetcher) fetchArtifact(ctx context.Context, from, dir string, a Entry) 
 		return fmt.Errorf("install: create %s: %w", a.Name, err)
 	}
 	h := sha256.New()
-	// Bounded at Size+1 so a longer-than-declared body trips the size check, neither silently
-	// truncated nor accepted and then failed on the hash.
-	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(resp.Body, a.Size+1))
+	var n int64 // the bytes on disk and in the hash: a try after a cut connection goes on from here
+	err = f.retry(ctx, a.Name, func() (bool, error) {
+		resp, err := f.do(ctx, path.Join(from, a.Name), n)
+		if err != nil {
+			return false, fmt.Errorf("install: fetch %s: %w", a.Name, err)
+		}
+		defer resp.Body.Close()
+		in := body{resp.Body}
+		switch {
+		case resp.StatusCode == http.StatusPartialContent && n > 0:
+		case resp.StatusCode == http.StatusOK:
+			// A server without ranges sends the whole file again: what is here already is passed
+			// over. The bytes are a release's, which never change, and the hash judges the whole.
+			if _, err := io.CopyN(io.Discard, in, n); err != nil {
+				return false, fmt.Errorf("install: download %s: %w", a.Name, err)
+			}
+		default:
+			return false, fmt.Errorf("install: fetch %s: status %s", a.Name, resp.Status)
+		}
+		// Bounded at Size+1 so a longer-than-declared body trips the size check, neither silently
+		// truncated nor accepted and then failed on the hash.
+		m, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(in, a.Size+1-n))
+		n += m
+		// A connection lost after the last byte lost nothing, and there is no range left to ask for.
+		if err != nil && !(n == a.Size && Unreachable(err)) {
+			return m > 0, fmt.Errorf("install: download %s: %w", a.Name, err)
+		}
+		return true, nil
+	})
 	cerr := out.Close()
 	if err != nil {
-		return fmt.Errorf("install: download %s: %w", a.Name, err)
+		return err
 	}
 	if cerr != nil {
 		return fmt.Errorf("install: close %s: %w", a.Name, cerr)
@@ -509,15 +564,20 @@ func expand(src string, mode os.FileMode) error {
 // get fetches <root>/<rel> and returns its body, refusing a non-200 or an over-limit
 // response. Used for the small manifest + signature; artifacts stream via fetchArtifact.
 func (f *Fetcher) get(ctx context.Context, rel string, limit int64) ([]byte, error) {
-	resp, err := f.do(ctx, rel)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %s", resp.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	var data []byte
+	err := f.retry(ctx, path.Base(rel), func() (bool, error) {
+		// Read whole at each try, never resumed: a pointer's manifest can change between two.
+		resp, err := f.do(ctx, rel, 0)
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false, fmt.Errorf("status %s", resp.Status)
+		}
+		data, err = io.ReadAll(io.LimitReader(body{resp.Body}, limit+1))
+		return false, err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -527,8 +587,38 @@ func (f *Fetcher) get(ctx context.Context, rel string, limit int64) ([]byte, err
 	return data, nil
 }
 
-// do issues a bounded GET for <root>/<rel>. The caller owns resp.Body.
-func (f *Fetcher) do(ctx context.Context, rel string) (*http.Response, error) {
+// retry runs try until it succeeds, fails for a reason that is not the network's (Unreachable: a
+// status, a wrong size or hash is an answer, and is final), or has gone f.Patience since the
+// network's first failure with nothing new received. try says whether it got anything: a download
+// that moves between cuts is never given up on. Counted from the failure and not from the last
+// byte, so a connection found dead only minutes after it died is still tried again.
+func (f *Fetcher) retry(ctx context.Context, what string, try func() (got bool, err error)) error {
+	pause := f.Patience / 30
+	var down time.Time
+	for {
+		got, err := try()
+		if err == nil || !Unreachable(err) || ctx.Err() != nil {
+			return err
+		}
+		if got || down.IsZero() {
+			down = time.Now()
+		}
+		if time.Since(down)+pause >= f.Patience {
+			return err
+		}
+		if f.Logf != nil {
+			f.Logf("install: waiting for the network to fetch %s, trying again in %s (%v)", what, pause, err)
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
+		}
+	}
+}
+
+// do issues a bounded GET for <root>/<rel>, from byte from on. The caller owns resp.Body.
+func (f *Fetcher) do(ctx context.Context, rel string, from int64) (*http.Response, error) {
 	client := f.Client
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Minute} // the guest image is large
@@ -540,6 +630,9 @@ func (f *Fetcher) do(ctx context.Context, rel string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
+	}
+	if from > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
 	}
 	return client.Do(req)
 }
@@ -617,7 +710,7 @@ func FetchRelease(ctx context.Context, base, release string, kr *selfupdate.Keyr
 			os.RemoveAll(tmp)
 		}
 	}()
-	bf := &Fetcher{BaseURL: base, Chain: ChainBriard, Platform: PlatformHost, Keyring: kr, Logf: logf}
+	bf := &Fetcher{BaseURL: base, Chain: ChainBriard, Platform: PlatformHost, Keyring: kr, Logf: logf, Patience: Patience}
 	if err := bf.FetchVerified(ctx, release, filepath.Join(tmp, ChainBriard)); err != nil {
 		return err
 	}
@@ -631,7 +724,7 @@ func FetchRelease(ctx context.Context, base, release string, kr *selfupdate.Keyr
 	if bm.VM == haveVM {
 		logf("install: the guest image installed here is %s, the release's own; not fetched again", haveVM)
 	} else {
-		vf := &Fetcher{BaseURL: base, Chain: ChainVM, Platform: PlatformVM, Keyring: kr, Logf: logf}
+		vf := &Fetcher{BaseURL: base, Chain: ChainVM, Platform: PlatformVM, Keyring: kr, Logf: logf, Patience: Patience}
 		if err := vf.FetchVerified(ctx, bm.VM, filepath.Join(tmp, ChainVM)); err != nil {
 			return err
 		}

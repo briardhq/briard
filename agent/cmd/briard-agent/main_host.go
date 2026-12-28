@@ -124,7 +124,7 @@ func runUpdate(ctx context.Context, target string) (string, error) {
 	}
 	cfg := host.ConfigFromEnv()
 	u := &install.Update{
-		Fetcher: &install.Fetcher{BaseURL: base, Chain: install.ChainBriard, Platform: install.PlatformHost, Keyring: kr, Logf: log.Printf},
+		Fetcher: &install.Fetcher{BaseURL: base, Chain: install.ChainBriard, Platform: install.PlatformHost, Keyring: kr, Logf: log.Printf, Patience: install.Patience},
 		Layout:  selfupdate.New(os.Getenv("UPDATE_BASE"), os.Getenv("UPDATE_RUN_DIR")),
 		Keyring: keyPath,
 		Logf:    log.Printf,

@@ -124,6 +124,10 @@ func Install(ctx context.Context, say, logf func(string, ...any)) (err error) {
 		// briard bundle never lands without the VM image it was published beside -- unless that
 		// image is the one installed here already, which is kept rather than fetched again.
 		if err := install.FetchRelease(ctx, channel, release, kr, staging, r.installedImage(), logf); err != nil {
+			if install.Unreachable(err) && ctx.Err() == nil {
+				logf("%v", err)
+				return install.NotReached(channel, "the installer")
+			}
 			return fmt.Errorf("artifact verification failed (%w); nothing installed", err)
 		}
 		hostSrc, guestSrc = filepath.Join(staging, install.ChainBriard), filepath.Join(staging, install.ChainVM)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -48,7 +47,8 @@ func prepare(ctx context.Context, dir, base string, say func(string, ...any)) ([
 		return nil, fmt.Errorf("the release key this program carries: %w", err)
 	}
 	// The windows arm by name, not install.PlatformHost: this program installs Windows whatever
-	// it was built to be tested on.
+	// it was built to be tested on. No Patience: these two small files come in the first seconds,
+	// with nothing done yet, so a computer that is offline is told at once.
 	f := &install.Fetcher{BaseURL: base, Chain: install.ChainBriard, Platform: "windows-amd64", Keyring: kr,
 		Client: &http.Client{Timeout: 2 * time.Minute}}
 	say("briard: fetching the current stable release from %s ...", base)
@@ -83,14 +83,9 @@ func prepare(ctx context.Context, dir, base string, say func(string, ...any)) ([
 // the log. An answer the channel did give (a 404, a signature that does not verify) is no network
 // problem, and is said as it is.
 func unreached(base string, err error, say func(string, ...any)) error {
-	var ue *url.Error
-	if !errors.As(err, &ue) {
+	if !install.Unreachable(err) {
 		return err
 	}
 	say("briard: %v", err)
-	host := base
-	if u, perr := url.Parse(base); perr == nil && u.Host != "" {
-		host = u.Host
-	}
-	return fmt.Errorf("could not reach %s. Check this computer's internet connection, then run Briard Setup again", host)
+	return install.NotReached(base, "Briard Setup")
 }
