@@ -42,7 +42,7 @@ func TestRestartGate(t *testing.T) {
 	// A first install asks at every start until a cold boot, then marks the record and asks nothing.
 	t.Run("first install", func(t *testing.T) {
 		cfg, path := setup(t)
-		if err := keepBuiltBridge(path, off, built); err != nil {
+		if err := keepBuiltBridge(path, off, built, false); err != nil {
 			t.Fatal(err)
 		}
 		b := &bootRead{}
@@ -77,7 +77,7 @@ func TestRestartGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The bridge is already ours, so BuildBridge changes nothing and reports a zero offload.
-		if err := keepBuiltBridge(path, nic.Offload{}, built.Add(time.Hour)); err != nil {
+		if err := keepBuiltBridge(path, nic.Offload{}, built.Add(time.Hour), true); err != nil {
 			t.Fatal(err)
 		}
 		b := &bootRead{}
@@ -94,23 +94,43 @@ func TestRestartGate(t *testing.T) {
 	// Another adapter's record is that adapter's, and replaces it.
 	t.Run("re-run after a failed build", func(t *testing.T) {
 		_, path := setup(t)
-		if err := keepBuiltBridge(path, off, built); err != nil {
+		if err := keepBuiltBridge(path, off, built, false); err != nil {
 			t.Fatal(err)
 		}
 		readBack := off
 		readBack.Value = "0"
-		if err := keepBuiltBridge(path, readBack, built.Add(time.Minute)); err != nil {
+		if err := keepBuiltBridge(path, readBack, built.Add(time.Minute), false); err != nil {
 			t.Fatal(err)
 		}
-		if rec, _, _ := readBridgeRecord(path); rec.Offload != off || !rec.Built.Equal(built) {
-			t.Fatalf("record %+v, want the first read's offload %+v and time kept", rec, off)
+		if rec, _, _ := readBridgeRecord(path); rec.Offload != off || !rec.Built.Equal(built.Add(time.Minute)) {
+			t.Fatalf("record %+v, want the first read's offload %+v kept and the re-run's time", rec, off)
 		}
 		other := nic.Offload{GUID: "{h}", Keyword: off.Keyword, Value: "1"}
-		if err := keepBuiltBridge(path, other, built.Add(time.Hour)); err != nil {
+		if err := keepBuiltBridge(path, other, built.Add(time.Hour), false); err != nil {
 			t.Fatal(err)
 		}
 		if rec, _, _ := readBridgeRecord(path); rec.Offload != other {
 			t.Fatalf("record %+v, want the other adapter's %+v", rec, other)
+		}
+	})
+
+	// A build that failed before there was a bridge, a restart, then the re-run: the restart carried
+	// no bridge, so the one the re-run builds owes its own.
+	t.Run("a restart between a failed build and its re-run", func(t *testing.T) {
+		cfg, path := setup(t)
+		if err := keepBuiltBridge(path, off, built, false); err != nil {
+			t.Fatal(err)
+		}
+		if refused, _ := gate(cfg, &bootRead{cold: true}); refused {
+			t.Fatal("refused after a restart")
+		}
+		again := built.Add(time.Hour)
+		if err := keepBuiltBridge(path, off, again, false); err != nil {
+			t.Fatal(err)
+		}
+		b := &bootRead{}
+		if refused, _ := gate(cfg, b); !refused || !b.since.Equal(again) {
+			t.Fatalf("refused=%v since=%v, want refused until a restart after the re-run", refused, b.since)
 		}
 	})
 
@@ -123,7 +143,7 @@ func TestRestartGate(t *testing.T) {
 		}
 		os.Remove(path) // removeNetwork's
 		again := built.Add(24 * time.Hour)
-		if err := keepBuiltBridge(path, off, again); err != nil {
+		if err := keepBuiltBridge(path, off, again, false); err != nil {
 			t.Fatal(err)
 		}
 		b := &bootRead{}
@@ -146,14 +166,14 @@ func TestRestartGate(t *testing.T) {
 		if refused, _ := gate(cfg, b); refused || b.asked != 0 {
 			t.Fatalf("a record no build wrote: refused=%v asked=%d, want a start with no query", refused, b.asked)
 		}
-		if err := keepBuiltBridge(path, off, built); err != nil {
+		if err := keepBuiltBridge(path, off, built, true); err != nil {
 			t.Fatal(err)
 		}
 		if rec, _, _ := readBridgeRecord(path); !rec.Built.IsZero() {
 			t.Fatalf("record %+v: an existing record keeps its count", rec)
 		}
 		os.Remove(path)
-		if err := keepBuiltBridge(path, off, built); err != nil {
+		if err := keepBuiltBridge(path, off, built, false); err != nil {
 			t.Fatal(err)
 		}
 		b.err = errors.New("reading when Windows started: the interrupt time reads zero")

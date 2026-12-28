@@ -181,10 +181,15 @@ func Install(ctx context.Context, say, logf func(string, ...any)) (err error) {
 // the ones an install that fails removes again: a household that gives up on a failed install would
 // otherwise keep gigabytes of zeros that no Installed apps entry removes. A nil earlyFill is no
 // fill, and every method is a no-op on it.
+//
+// They are removed only while config.env is not written. Once it names them this is a node, whatever
+// step failed after: the install run again is one over a node, which makes no disk, and a restart
+// before it starts the agent, which waits for them.
 type earlyFill struct {
-	done chan struct{}
-	err  error // the fill's result, once done is closed
-	made []string
+	config string // config.env, absent when the fill began
+	done   chan struct{}
+	err    error // the fill's result, once done is closed
+	made   []string
 }
 
 // fillEarly starts the fill on a first install. First means no config.env and no identity in the
@@ -211,7 +216,7 @@ func (r installRoots) fillEarly(logf func(string, ...any)) *earlyFill {
 	if len(made) == 0 {
 		return nil
 	}
-	e := &earlyFill{done: make(chan struct{}), made: made}
+	e := &earlyFill{config: filepath.Join(r.prefix, "config.env"), done: make(chan struct{}), made: made}
 	go func() { e.err = cfg.provisionDisks(context.Background(), logf); close(e.done) }()
 	return e
 }
@@ -228,14 +233,17 @@ func (e *earlyFill) wait() error {
 	return nil
 }
 
-// undo removes the disks this fill made, once it has ended. Each was absent when this install
-// looked, and only this install writes there before the agent exists: the branch that made
-// them is the proof they are its own.
+// undo removes the disks this fill made, once it has ended, unless config.env names them by now.
+// Each was absent when this install looked, and only this install writes there before the agent
+// exists: the branch that made them is the proof they are its own.
 func (e *earlyFill) undo() {
 	if e == nil {
 		return
 	}
 	<-e.done
+	if _, err := os.Lstat(e.config); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
 	for _, p := range e.made {
 		os.Remove(p)
 	}

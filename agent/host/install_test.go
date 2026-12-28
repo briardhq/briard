@@ -153,6 +153,26 @@ func TestFillEarlyOnlyOnAFirstInstall(t *testing.T) {
 		}
 	}
 
+	// An install that fails once config.env is written keeps them: run again, it is an install over
+	// a node, and makes none.
+	r = testRoots(t)
+	if err := os.MkdirAll(r.state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e = r.fillEarly(t.Logf)
+	if err := r.writeConfig(context.Background(), "", t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	e.undo()
+	for _, p := range []string{r.dataDisk(), r.stateDisk()} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("undo took %s from under the config.env that names it: %v", p, err)
+		}
+	}
+	if again := r.fillEarly(t.Logf); again != nil {
+		t.Error("the install run again started a fill")
+	}
+
 	// A fill that fails is the install's failure: a size nobody can read refuses.
 	t.Setenv("BRIARD_DATA_SIZE", "4.5 gigs")
 	r = testRoots(t)
