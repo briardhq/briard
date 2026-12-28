@@ -111,6 +111,13 @@ func TestEndingFollowsTheExitCode(t *testing.T) {
 		}, "The TAP driver did not install (exit 2)."},
 		{"this program's own", 1, []string{"briard: unpacking the install ...", "briard: ERROR: stable's manifest: connection refused"},
 			"Stable's manifest: connection refused."},
+		{"the agent's, install.ps1's Die after it", 1, []string{
+			"briard: ERROR: could not reach get.briard.io. Check this computer's internet connection, then run the installer again",
+			"briard: ERROR: the install did not finish (the agent said why above)",
+			"At C:\\briard-setup-1\\install.ps1:71 char:24",
+		}, "Could not reach get.briard.io. Check this computer's internet connection, then run the installer again."},
+		{"the agent stopped with no words", 1, []string{"briard: ERROR: the install did not finish (the agent said why above)"},
+			"The install did not finish (the agent said why above)."},
 		{"a refusal said, not thrown", 1618, []string{"briard: another Briard install is already running on this computer: let it finish"},
 			"Another Briard install is already running on this computer: let it finish."},
 		{"nothing said", 5, []string{"   "}, "The install stopped (exit code 5)."},

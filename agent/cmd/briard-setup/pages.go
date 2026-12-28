@@ -122,14 +122,26 @@ func ending(code int, tail []string, logPath string) page {
 	}
 }
 
+// saidAbove is how install.ps1 names an error the agent has already said.
+const saidAbove = "(the agent said why above)"
+
 // reason is why the install stopped: its last ERROR line's message -- install.ps1's Die and this
 // program's own -- or else its last line of install.ps1's, which is how a refusal that is not an
-// error (another install running) ends.
+// error (another install running) ends. install.ps1 ends after a failure of the agent's with an
+// ERROR of its own that only points at the agent's (saidAbove), so that one is the reason only when
+// there is no other.
 func reason(tail []string) string {
+	last := ""
 	for i := len(tail) - 1; i >= 0; i-- {
 		if _, msg, ok := strings.Cut(tail[i], "ERROR: "); ok {
-			return period(sentence(msg))
+			if !strings.Contains(msg, saidAbove) {
+				return period(sentence(msg))
+			}
+			last = period(sentence(msg))
 		}
+	}
+	if last != "" {
+		return last
 	}
 	for i := len(tail) - 1; i >= 0; i-- {
 		if l := strings.TrimSpace(tail[i]); strings.HasPrefix(l, "briard: ") {
