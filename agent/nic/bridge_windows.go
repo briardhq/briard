@@ -89,7 +89,8 @@ func BuildBridge(ctx context.Context, member string) (Offload, error) {
 	}
 	for try := 1; ; try++ {
 		waitUp(ctx, m.name)
-		rec, err := buildOnce(ctx, m, t, shell)
+		// Which member goes first matters, and no order holds for every NIC, so a retry takes the other.
+		rec, err := buildOnce(ctx, m, t, shell, try%2 == 0)
 		if err == nil {
 			return rec, nil
 		}
@@ -110,18 +111,24 @@ func BuildBridge(ctx context.Context, member string) (Offload, error) {
 	}
 }
 
-// buildOnce is one build of the bridge over m and t, on a machine that has none.
-func buildOnce(ctx context.Context, m, t adapter, shell bool) (Offload, error) {
-	// Created with both members, the TAP first: the first member bound creates the bridge's own
-	// adapter, and a physical NIC's link reset can tear that down (shellverb_windows.go). By GUID to
-	// netsh, the one adapter id it takes that no name or index change can make ambiguous.
+// buildOnce is one build of the bridge over m and t, on a machine that has none. Network Connections
+// takes the TAP first, always (shellverb_windows.go). netsh takes the NIC first unless tapFirst: with
+// the TAP first, Intel's Wireless-AC 9560 is bound and never comes up under the bridge, which leaves
+// the machine with no network, every time; with the NIC first, a TAP was at times left out of a
+// bridge over Realtek's RTL8922AE. By GUID, the one adapter id netsh takes that no name or index
+// change can make ambiguous.
+func buildOnce(ctx context.Context, m, t adapter, shell, tapFirst bool) (Offload, error) {
+	first, second := m, t
+	if tapFirst {
+		first, second = t, m
+	}
 	var said string // netsh's own words, which name the adapter it left out while it exits 0
 	if shell {
 		if err := shellVerb(ctx, "createbridge", TapName, m.name); err != nil {
 			return Offload{}, fmt.Errorf("Bridge Connections: %w", err)
 		}
 	} else {
-		out, err := exec.CommandContext(ctx, "netsh", "bridge", "create", t.guid, m.guid).CombinedOutput()
+		out, err := exec.CommandContext(ctx, "netsh", "bridge", "create", first.guid, second.guid).CombinedOutput()
 		if err != nil {
 			return Offload{}, fmt.Errorf("netsh bridge create: %s", firstLine(out, err))
 		}
