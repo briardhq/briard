@@ -110,11 +110,12 @@ func (cfg Config) missingDisk() string {
 // awaitDisks holds the start until every disk config.env names is there, answering the door
 // with what is missing, and carries on by itself once it appears.
 //
-// ⚠️ A start never makes a disk. The install makes them, on a first install only (fillEarly), the
-// one time they are expected not to be there. At any other time a missing disk is a drive that is
-// unplugged, a mount point whose filesystem is not mounted (its empty directory still there), a
-// drive letter that moved: a blank disk made in its place would be formatted and written by the
-// guest while the real one may come back, and two histories of one node have no good way back.
+// ⚠️ A start of a node that has ever run never makes a disk. The install makes them, on a first
+// install only (fillEarly), or the first start that finishes it (finishDisks): the one time they
+// are expected not to be there. At any other time a missing disk is a drive that is unplugged, a
+// mount point whose filesystem is not mounted (its empty directory still there), a drive letter
+// that moved: a blank disk made in its place would be formatted and written by the guest while the
+// real one may come back, and two histories of one node have no good way back.
 // So the answer is a wait the household can end -- the drive reconnected -- or end for good with
 // a fresh node (`briard uninstall -delete-data`, then an install).
 func (cfg Config) awaitDisks(ctx context.Context, local <-chan localRequest, logf func(string, ...any)) error {
@@ -154,8 +155,31 @@ func (cfg Config) awaitDisks(ctx context.Context, local <-chan localRequest, log
 	return nil
 }
 
-// provisionDisks makes this node's disks: the install's, on a first install only (fillEarly), and
-// nothing else's.
+// finishDisks makes the disks an install named and did not make, as part of finishing it: an
+// installer from when the first start made them writes their paths and leaves them to it, and the
+// update to stable puts this agent behind that installer's config.env. A disk that is there is
+// never touched (AllocateThick).
+//
+// Only on a node that was never given an identity, which is the install's own test for a node that
+// is new (fillEarly), read positively: the record is not there, and nothing in the environment
+// names the node. The identity is minted before any guest is launched, so without one there is no
+// guest's data for a missing disk to have held. Any other answer, an unreadable record included,
+// leaves the missing disk to awaitDisks.
+func (cfg Config) finishDisks(ctx context.Context, logf func(string, ...any)) error {
+	if cfg.missingDisk() == "" || cfg.stateDir() == "" || cfg.Node != defaultNodeName {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.stateDir(), nodeIDName)); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := cfg.provisionDisks(ctx, logf); err != nil {
+		return fmt.Errorf("making this node's disks: %w", err)
+	}
+	return nil
+}
+
+// provisionDisks makes this node's disks: a first install's (fillEarly, or finishDisks where the
+// installer left them to the first start), and nothing else's.
 //
 // ⚠️ It provisions only what it was told about, and that predicate does real work, not defence:
 // an empty path is how a harness says "this node has no such disk", so a path invented here would
@@ -165,7 +189,7 @@ func (cfg Config) awaitDisks(ctx context.Context, local <-chan localRequest, log
 // Both disks are thick, and their directory is marked no-copy-on-write before either is made
 // (platform.SetNoCOW): on a btrfs host a reservation does not otherwise cover a later overwrite.
 // The guest's OS disk is not here: it is the release's image, attached read-only.
-func (cfg Config) provisionDisks(logf func(string, ...any)) error {
+func (cfg Config) provisionDisks(ctx context.Context, logf func(string, ...any)) error {
 	for _, p := range []string{cfg.DataDisk, cfg.StateDisk} {
 		if p == "" {
 			continue
@@ -179,12 +203,12 @@ func (cfg Config) provisionDisks(logf func(string, ...any)) error {
 		if err != nil {
 			return fmt.Errorf("host: this node's data volume size: %w", err)
 		}
-		if err := allocateLogged("data volume", cfg.DataDisk, size, logf); err != nil {
+		if err := allocateLogged(ctx, "data volume", cfg.DataDisk, size, logf); err != nil {
 			return err
 		}
 	}
 	if cfg.StateDisk != "" {
-		if err := allocateLogged("state disk", cfg.StateDisk, stateDiskInitial, logf); err != nil {
+		if err := allocateLogged(ctx, "state disk", cfg.StateDisk, stateDiskInitial, logf); err != nil {
 			return err
 		}
 	}
@@ -194,14 +218,14 @@ func (cfg Config) provisionDisks(logf func(string, ...any)) error {
 // allocateLogged makes one disk, saying so when it is new: where the host cannot reserve without
 // writing, the zeros take a minute or more on a slow disk, and a start that is silent through them
 // reads as one that hung.
-func allocateLogged(what, path string, size int64, logf func(string, ...any)) error {
+func allocateLogged(ctx context.Context, what, path string, size int64, logf func(string, ...any)) error {
 	_, err := os.Lstat(path)
 	fresh := errors.Is(err, os.ErrNotExist)
 	start := time.Now()
 	if fresh {
 		logf("disks: making this node's %s, %s at %s", what, gb(size), path)
 	}
-	if err := platform.AllocateThick(context.Background(), path, size); err != nil {
+	if err := platform.AllocateThick(ctx, path, size); err != nil {
 		return fmt.Errorf("host: %w", err)
 	}
 	if fresh {

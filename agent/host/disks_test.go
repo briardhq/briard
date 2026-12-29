@@ -22,7 +22,7 @@ import (
 func TestProvisionDisksMakesOnlyWhatItWasToldAbout(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Config{DataDisk: filepath.Join(dir, "data.img"), DataSize: "1G"} // no StateDisk
-	if err := cfg.provisionDisks(func(string, ...any) {}); err != nil {
+	if err := cfg.provisionDisks(context.Background(), func(string, ...any) {}); err != nil {
 		t.Fatalf("provisionDisks: %v", err)
 	}
 	if fi, err := os.Stat(cfg.DataDisk); err != nil || fi.Size() != 1<<30 {
@@ -41,7 +41,7 @@ func TestProvisionDisksMakesOnlyWhatItWasToldAbout(t *testing.T) {
 	}
 	// And told about neither: nothing at all.
 	empty := t.TempDir()
-	if err := (Config{}).provisionDisks(func(string, ...any) {}); err != nil {
+	if err := (Config{}).provisionDisks(context.Background(), func(string, ...any) {}); err != nil {
 		t.Fatalf("provisionDisks with no paths: %v", err)
 	}
 	if ents, _ := os.ReadDir(empty); len(ents) != 0 {
@@ -53,7 +53,7 @@ func TestProvisionDisksMakesOnlyWhatItWasToldAbout(t *testing.T) {
 // refuse rather than silently pick 4G -- a data volume is not a thing to guess the size of.
 func TestProvisionDisksRefusesAnUnreadableSize(t *testing.T) {
 	cfg := Config{DataDisk: filepath.Join(t.TempDir(), "data.img"), DataSize: "4.5 gigs"}
-	err := cfg.provisionDisks(func(string, ...any) {})
+	err := cfg.provisionDisks(context.Background(), func(string, ...any) {})
 	if err == nil {
 		t.Fatal("a malformed DATA_SIZE was accepted")
 	}
@@ -170,7 +170,7 @@ func TestGrowStateDiskGrowsFileThenVMThenGuest(t *testing.T) {
 // when it arrives (growStateDisk) -- never at write time.
 func TestProvisionDisksMakesTheStateDiskThick(t *testing.T) {
 	cfg := Config{StateDisk: filepath.Join(t.TempDir(), "state.img")}
-	if err := cfg.provisionDisks(func(string, ...any) {}); err != nil {
+	if err := cfg.provisionDisks(context.Background(), func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(cfg.StateDisk)
@@ -233,6 +233,62 @@ func TestAwaitDisksWaitsForAMissingDiskAndMakesNothing(t *testing.T) {
 	gone := Config{DataDisk: filepath.Join(dir, "elsewhere", "data.img")}
 	if err := gone.awaitDisks(ctx, nil, t.Logf); !errors.Is(err, context.Canceled) {
 		t.Errorf("a stop while waiting: %v, want the stop", err)
+	}
+}
+
+// The finish makes the disks an installer named and left to the first start, on a node that was
+// never given an identity and on no other: with one, or a name from outside, or a record that cannot
+// be read, a missing disk may have held a node's data, and the start waits for it instead. A disk
+// that is there keeps its bytes.
+func TestFinishDisksOnlyOnANodeThatNeverRan(t *testing.T) {
+	node := func(t *testing.T) Config {
+		dir := t.TempDir()
+		return Config{Node: defaultNodeName, AssignmentCache: filepath.Join(dir, "assignment.json"), DataSize: "1G",
+			DataDisk: filepath.Join(dir, "data.img"), StateDisk: filepath.Join(dir, "state.img")}
+	}
+	for name, mark := range map[string]func(*Config) error{
+		"an identity recorded": func(c *Config) error {
+			return os.WriteFile(filepath.Join(c.stateDir(), nodeIDName), []byte("n1\n"), 0o600)
+		},
+		"an empty record": func(c *Config) error {
+			return os.WriteFile(filepath.Join(c.stateDir(), nodeIDName), nil, 0o600)
+		},
+		"a record that cannot be read as one": func(c *Config) error {
+			return os.Mkdir(filepath.Join(c.stateDir(), nodeIDName), 0o700)
+		},
+		"named from outside": func(c *Config) error { c.Node = "n1"; return nil },
+		"no state directory": func(c *Config) error { c.AssignmentCache = ""; return nil },
+	} {
+		cfg := node(t)
+		if err := mark(&cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.finishDisks(context.Background(), t.Logf); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if cfg.missingDisk() != cfg.DataDisk {
+			t.Errorf("%s: the finish made %s", name, cfg.DataDisk)
+		}
+	}
+
+	cfg := node(t)
+	if err := os.WriteFile(cfg.StateDisk, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.finishDisks(context.Background(), t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(cfg.DataDisk); err != nil || fi.Size() != 1<<30 {
+		t.Errorf("the data disk of a node that never ran: %v, %v; want 1 GiB made", fi, err)
+	}
+	if b, err := os.ReadFile(cfg.StateDisk); err != nil || string(b) != "kept" {
+		t.Errorf("the disk already there reads %q, %v; want it untouched", b, err)
+	}
+
+	cfg = node(t)
+	cfg.DataSize = "4.5 gigs"
+	if err := cfg.finishDisks(context.Background(), t.Logf); err == nil {
+		t.Error("disks that could not be made did not fail the finish")
 	}
 }
 

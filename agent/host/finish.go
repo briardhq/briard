@@ -24,9 +24,10 @@ import (
 //     the image it fetches is a pairing the alpha never supports), and the one run a stranger
 //     watches does not run bugs already fixed. A no-op when this agent is already current; when
 //     it is not, the update replaces this agent, and the next one starts here again.
-//  2. the install's own image lay-down (layDownImage), against the manifest of the agent now
-//     installed: the vm release it names, fetched and verified, and nothing else. The disks are
-//     not here: the install made them, and a start never does (awaitDisks).
+//  2. the disks, where the installer left them to the first start (finishDisks). Before the image,
+//     whose absence is what brings a start here: one cut off part-way through them comes back.
+//  3. the install's own image lay-down (layDownImage), against the manifest of the agent now
+//     installed: the vm release it names, fetched and verified, and nothing else.
 //
 // It runs before anything this node is (its identity, its cloud registration) because none of it
 // is keyed to them, and because the Store's exe is resubmitted only when the floor moves: what a
@@ -56,10 +57,12 @@ const (
 // target's agent: the one failure the run reports before any release code runs.
 const frozenFetchFailed = "could not fetch a bootstrap agent from "
 
-// updateVerdictBound bounds the wait for the update run's verdict, and imageFetchBound the image's
-// download: past either, the step has failed and is retried.
+// updateVerdictBound bounds the wait for the update run's verdict, disksBound the making of the
+// disks (on Windows their zeros are written, minutes on a slow drive) and imageFetchBound the
+// image's download: past any, the step has failed and is retried.
 const (
 	updateVerdictBound = 30 * time.Minute
+	disksBound         = 30 * time.Minute
 	imageFetchBound    = 2 * time.Hour
 )
 
@@ -101,6 +104,9 @@ func (cfg Config) finishInstall(ctx context.Context, local <-chan localRequest, 
 			}
 		}
 		err := cfg.finishStep(ctx, local, updateVerdictBound, "updating briard before its first start", cfg.awaitStableUpdate, logf)
+		if err == nil {
+			err = cfg.finishStep(ctx, local, disksBound, "making its disks", cfg.finishDisks, logf)
+		}
 		if err == nil {
 			err = cfg.finishStep(ctx, local, imageFetchBound, "fetching the VM image", cfg.fetchImage, logf)
 		}

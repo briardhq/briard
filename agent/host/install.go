@@ -14,8 +14,8 @@
 // revisited at every start (the agent's tick), none laid here. Is it a decision about this
 // machine? The identifiers, the console's rotation: the agent's first start makes them, so no
 // installer of any OS writes them. The disks are the one exception, made here on a first install
-// only (fillEarly): a start never makes one, since a disk missing at a start is a drive that went
-// away, never a node that is new.
+// only (fillEarly): a start of a node that has run never makes one, since a disk missing then is a
+// drive that went away, never a node that is new.
 //
 // It installs no app: a node is a node first (ready, replicating, able to fail over), then you
 // choose what runs on it. So the VIP answers with Briard's own page, and the health probe watches
@@ -176,11 +176,11 @@ func Install(ctx context.Context, say, logf func(string, ...any)) (err error) {
 }
 
 // earlyFill is a first install's making of this node's disks (provisionDisks), beside the
-// download, on the disks config.env will name, before the agent exists. The install is the one
-// place a disk is made: a start never makes one (awaitDisks). made is the disks it is making for
-// the first time, the ones an install that fails removes again: a household that gives up on a
-// failed install would otherwise keep gigabytes of zeros that no Installed apps entry removes. A
-// nil earlyFill is no fill, and every method is a no-op on it.
+// download, on the disks config.env will name, before the agent exists. A start makes one only to
+// finish an install that did not (finishDisks). made is the disks it is making for the first time,
+// the ones an install that fails removes again: a household that gives up on a failed install would
+// otherwise keep gigabytes of zeros that no Installed apps entry removes. A nil earlyFill is no
+// fill, and every method is a no-op on it.
 type earlyFill struct {
 	done chan struct{}
 	err  error // the fill's result, once done is closed
@@ -212,7 +212,7 @@ func (r installRoots) fillEarly(logf func(string, ...any)) *earlyFill {
 		return nil
 	}
 	e := &earlyFill{done: make(chan struct{}), made: made}
-	go func() { e.err = cfg.provisionDisks(logf); close(e.done) }()
+	go func() { e.err = cfg.provisionDisks(context.Background(), logf); close(e.done) }()
 	return e
 }
 
