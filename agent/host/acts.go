@@ -65,8 +65,9 @@ func newActLane() *actLane {
 	return &actLane{results: make(chan actResult, 16), sent: map[string]bool{}, moved: make(chan struct{})}
 }
 
-// BusyPrefix begins the refusal of an act asked for while another is in flight: the one answer a
-// caller may read as "not now" rather than "no" (the update run defers its image step on it).
+// BusyPrefix begins the refusal of an act asked for while another is in flight, the first start's
+// finish of the install included (finishBusy): the one answer a caller may read as "not now" rather
+// than "no" (the update run defers its image step on it).
 const BusyPrefix = "busy: "
 
 // offLoopActs are the kinds that run off the loop one at a time; offLoopPulls the kinds that run

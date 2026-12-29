@@ -201,6 +201,9 @@ func TestAwaitDisksWaitsForAMissingDiskAndMakesNothing(t *testing.T) {
 	if o.State != api.OutcomeFailed || !strings.Contains(o.Detail, "state disk at "+cfg.StateDisk) || !strings.Contains(o.Detail, "uninstall -delete-data") {
 		t.Errorf("the door answered %+v, want the missing state disk named and the way out", o)
 	}
+	if strings.HasPrefix(o.Detail, BusyPrefix) {
+		t.Errorf("the refusal %q reads as \"not now\": the update run would pass over a node with no disk", o.Detail)
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("the start went on without its state disk: %v", err)

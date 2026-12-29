@@ -66,6 +66,12 @@ const (
 // finishAlertKey is the alert open while the finish waits.
 const finishAlertKey = "install-finish"
 
+// finishBusy opens every refusal at the door while the finish runs or waits to retry. It is
+// BusyPrefix's "not now": the update run the finish starts ends by asking this door for the guest
+// image, which is the finish's own next step, and a refusal that failed that run would fail the
+// finish before it got there.
+const finishBusy = BusyPrefix + "briard is finishing its install: "
+
 // finishDone resolves it: asserted by the finish that laid the image, and at every start that finds
 // one, as every emitter asserts what it sees -- a finish that failed after the image landed, or an
 // agent stopped between the two, left it open, and no later start runs the finish that would close
@@ -124,7 +130,7 @@ func (cfg Config) finishHoldOff(ctx context.Context, local <-chan localRequest, 
 	wake := make(chan struct{})
 	retry := time.AfterFunc(wait, func() { close(wake) })
 	defer retry.Stop()
-	return cfg.holdDoor(ctx, local, func() string { return "briard is finishing its install: waiting to retry: " + cause.Error() }, wake, logf)
+	return cfg.holdDoor(ctx, local, func() string { return finishBusy + "waiting to retry: " + cause.Error() }, wake, logf)
 }
 
 // retryAfter is the wait a failed finish asks for: finishRetryNet when the channel could not be
@@ -178,7 +184,7 @@ func (cfg Config) finishStep(ctx context.Context, local <-chan localRequest, bou
 	var err error
 	done := make(chan struct{})
 	go func() { err = step(sctx, logf); close(done) }()
-	if werr := cfg.holdDoor(ctx, local, func() string { return "briard is finishing its install: " + why }, done, logf); werr != nil {
+	if werr := cfg.holdDoor(ctx, local, func() string { return finishBusy + why }, done, logf); werr != nil {
 		return werr
 	}
 	return err

@@ -14,6 +14,7 @@ import (
 
 	"briard.io/agent/install"
 	"briard.io/agent/selfupdate"
+	"briard.io/shared/api"
 	"briard.io/shared/notify"
 )
 
@@ -133,5 +134,44 @@ func TestFinishInstallResolvesAtEveryStartWithTheImage(t *testing.T) {
 	f = &fakeNotifier{}
 	if err := (Config{}).finishInstall(context.Background(), nil, f, t.Logf); err != nil || len(f.alerts) != 0 {
 		t.Errorf("no image setting: err %v, alerts %+v; want neither", err, f.alerts)
+	}
+}
+
+// The update run the finish starts ends by asking this door for the guest image, and reads one
+// refusal as "not now": BusyPrefix's. Both of the finish's holds answer with it, the step's and the
+// wait to retry, or the run fails, its failed verdict fails the finish, and the image the finish was
+// about to fetch never is.
+func TestTheFinishRefusesTheUpdateRunsAskAsNotNow(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		says string
+		hold func(context.Context, Config, <-chan localRequest) error
+	}{
+		{"a step", "updating briard", func(ctx context.Context, cfg Config, local <-chan localRequest) error {
+			wait := func(ctx context.Context, _ func(string, ...any)) error { <-ctx.Done(); return ctx.Err() }
+			return cfg.finishStep(ctx, local, time.Minute, "updating briard before its first start", wait, t.Logf)
+		}},
+		{"the wait to retry", "waiting to retry", func(ctx context.Context, cfg Config, local <-chan localRequest) error {
+			return cfg.finishHoldOff(ctx, local, &fakeNotifier{}, time.Minute, errors.New("no route"), t.Logf)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			local := make(chan localRequest)
+			done := make(chan error, 1)
+			go func() { done <- c.hold(ctx, Config{}, local) }()
+			resp := make(chan api.DirectiveOutcome, 1)
+			select {
+			case local <- localRequest{d: api.Directive{Kind: install.DirectiveUpdateVMAuto, Payload: install.TargetStable}, resp: resp}:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the door did not take the request")
+			}
+			if o := <-resp; o.State != api.OutcomeFailed || !strings.HasPrefix(o.Detail, BusyPrefix) || !strings.Contains(o.Detail, c.says) {
+				t.Errorf("answered %+v, want refused as %q and saying %q", o, BusyPrefix, c.says)
+			}
+			cancel()
+			<-done
+		})
 	}
 }
