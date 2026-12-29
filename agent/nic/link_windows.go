@@ -385,6 +385,12 @@ func asMember(dev string) (string, string) {
 	case master(dev) != "":
 		return master(dev), ""
 	case IsBridge(BridgeName):
+		// One a swap failed on is no swap: the bridge keeps the member it has.
+		if a, ok := byName(adapters(), dev); ok {
+			if _, no := refused.Load(a.guid); no {
+				return BridgeName, ""
+			}
+		}
 		return BridgeName, dev
 	}
 	return dev, ""

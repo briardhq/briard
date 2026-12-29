@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -86,6 +87,7 @@ func BuildBridge(ctx context.Context, member string) (Offload, error) {
 		if _, err := powershell(ctx, fmt.Sprintf("Rename-NetAdapter -Name %s -NewName %s -EA Stop", psQuote(t.name), psQuote(TapName))); err != nil {
 			return Offload{}, fmt.Errorf("naming the TAP adapter: %w", err)
 		}
+		t.name = TapName
 	}
 	for try := 1; ; try++ {
 		waitUp(ctx, m.name)
@@ -282,16 +284,23 @@ func putBack(ctx context.Context, name string, rec Offload) error {
 	return nil
 }
 
-// SwapMember moves bridge onto the standalone adapter to: the physical member leaves, the bridge's
-// MAC is re-pinned to to's, and to joins. The TAP stays where it is: its membership is the part
-// bound to the bridge's creation and a restart, and a physical member's is not (measured: a live
-// swap carried the guest, both directions). It returns to's offload record; prev is the leaving
-// member's, whose value is put back once it is standalone again.
+// refused holds the GUIDs of the adapters a swap could not bring up under our bridge. Each try takes
+// the machine off its network for up to a minute, so one that failed is not offered again (asMember)
+// while this process runs; the next start of the agent may try it once more.
+var refused sync.Map
+
+// SwapMember moves bridge onto the standalone adapter to: the physical member leaves, and to joins
+// (join). The TAP keeps its membership: that is the part bound to the bridge's creation and a
+// restart, and a physical member's is not (measured: a live swap carried the guest, both
+// directions). It returns to's offload record; prev is the leaving member's, whose value is put back
+// once it is standalone again.
 //
 // ⚠️ Out before in: both uplinks in the bridge at once on one LAN is a loop, so to is added only
-// once the leaving member is seen gone, and not at all if it is not. ⚠️ The re-pin, because the
-// bridge keeps the household's MAC (BuildBridge): unmoved, the leaving member, standalone again,
-// transmits the MAC the bridge still carries.
+// once the leaving member is seen gone, and not at all if it is not.
+//
+// ⚠️ A swap that fails is undone: to may be the one uplink the machine has, and a NIC bound to a
+// bridge it never came up under is a machine with no network until it restarts. to is standalone
+// again, and the member that left is back, with prev still its record.
 func SwapMember(ctx context.Context, bridge, to string, prev Offload) (Offload, error) {
 	as := adapters()
 	b, ok := byName(as, bridge)
@@ -304,52 +313,147 @@ func SwapMember(ctx context.Context, bridge, to string, prev Offload) (Offload, 
 	if !ok || t.filter || IsBridge(to) || master(to) != "" || t.name == TapName || strings.HasPrefix(t.desc, tapDescription) || !isHardware(t.index) {
 		return Offload{}, fmt.Errorf("%q is not a standalone physical adapter to swap into %s", to, bridge)
 	}
+	// ⚠️ A bridge none of whose members is up is gone, and a restart does not bring it back (measured).
+	if master(TapName) != bridge {
+		return Offload{}, fmt.Errorf("%s is not up under %s, which would not outlive its member; restart Windows first", TapName, bridge)
+	}
 	from, _, _ := Member(bridge)
-	// Where netsh has no add, the arriving member's offload is turned off after it joins, never
-	// just before (shellverb_windows.go).
-	shell := netshLacks("add")
-	var rec Offload
-	var err error
-	if !shell {
-		if rec, err = offloadOff(ctx, t); err != nil {
-			return rec, err
+	rec, err := swapOver(ctx, b, from, t, prev)
+	if err == nil {
+		return rec, nil
+	}
+	refused.Store(t.guid, true)
+	time.Sleep(2 * time.Second) // a removal cut short is still Windows' to finish
+	if f, ok := byName(adapters(), from); ok && master(from) != bridge {
+		back, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if _, berr := join(back, b, f); berr != nil {
+			return Offload{}, fmt.Errorf("%w; and %s could not be put back: %v", err, from, berr)
 		}
 	}
+	return Offload{}, err
+}
+
+// swapOver is SwapMember's one try: from, when there is one, out of b, then t in.
+func swapOver(ctx context.Context, b adapter, from string, t adapter, prev Offload) (Offload, error) {
 	if from != "" {
 		if err := bridgeRemove(ctx, from, b.guid); err != nil {
-			return rec, err
+			return Offload{}, err
 		}
 		if err := waitMaster(ctx, from, ""); err != nil {
-			return rec, fmt.Errorf("%s did not leave %s, so %s was not added: %w", from, bridge, to, err)
+			return Offload{}, fmt.Errorf("%s did not leave %s, so %s was not added: %w", from, b.name, t.name, err)
 		}
 		if f, ok := byName(adapters(), from); ok && prev.GUID == f.guid {
 			// Best-effort: the leaving member works either way; it is the bridge that needs them off.
 			_ = putBack(ctx, from, prev)
 		}
 	}
+	return join(ctx, b, t)
+}
+
+// join adds the standalone adapter a to the bridge b, whose one other member is the TAP, and returns
+// a's offload record. On an error a is standalone again, with its own settings.
+//
+// ⚠️ Beside a TAP that is up, Intel's Wireless-AC 9560 is bound to the bridge and never comes up under
+// it: neither it nor the bridge has a network until Windows restarts. It joins with the TAP switched
+// off meanwhile, which is therefore the second try. Not the first: a TAP switched off can fail to come
+// back under the bridge, where one left alone carries the guest on.
+func join(ctx context.Context, b, a adapter) (Offload, error) {
+	rec, err := joinOnce(ctx, b, a, false)
+	if err != nil && ctx.Err() == nil {
+		log.Printf("bridge: %v; trying again with %s off meanwhile", err, TapName)
+		rec, err = joinOnce(ctx, b, a, true)
+	}
+	return rec, err
+}
+
+// joinOnce is one try at join, with the TAP switched off while a joins or left as it is.
+//
+// The bridge's MAC is re-pinned to a's first, because the bridge keeps the household's MAC
+// (BuildBridge): unmoved, the member that left, standalone again, transmits the MAC the bridge still
+// carries.
+//
+// a's offload is turned off after it has joined, never just before (buildOnce).
+func joinOnce(ctx context.Context, b, a adapter, off bool) (rec Offload, err error) {
 	if _, err := powershell(ctx, fmt.Sprintf("Set-NetAdapterAdvancedProperty -Name %s -RegistryKeyword NetworkAddress -RegistryValue '%s' -EA Stop",
-		psQuote(bridge), t.mac)); err != nil {
-		return rec, fmt.Errorf("re-pinning the bridge's MAC to %s's: %w", to, err)
+		psQuote(b.name), a.mac)); err != nil {
+		return Offload{}, fmt.Errorf("re-pinning the bridge's MAC to %s's: %w", a.name, err)
 	}
-	if shell {
-		if err := shellVerb(ctx, "addtobridge", to); err != nil {
-			return rec, fmt.Errorf("Add to Bridge %s: %w", to, err)
-		}
-	} else if err := netsh(ctx, "bridge", "add", to, "to", b.guid); err != nil {
-		return rec, fmt.Errorf("netsh bridge add %s: %w", to, err)
-	}
-	if err := waitMaster(ctx, to, bridge); err != nil {
-		return rec, fmt.Errorf("%s did not join %s: %w", to, bridge, err)
-	}
-	if shell {
-		if rec, err = offloadOff(ctx, t); err != nil {
-			return rec, err
-		}
-		if err := waitMaster(ctx, to, bridge); err != nil { // the change restarts the member
-			return rec, fmt.Errorf("%s did not rejoin %s after its offload change: %w", to, bridge, err)
+	tapOn := func() {}
+	if off {
+		if tapOn, err = tapOff(ctx); err != nil {
+			return Offload{}, err
 		}
 	}
-	return rec, nil
+	if netshLacks("add") {
+		err = shellVerb(ctx, "addtobridge", a.name)
+	} else {
+		err = netsh(ctx, "bridge", "add", a.name, "to", b.guid)
+	}
+	if err == nil {
+		err = waitMaster(ctx, a.name, b.name)
+	}
+	tapOn()
+	if err == nil {
+		rec, err = offloadOff(ctx, a)
+	}
+	if err == nil {
+		err = waitMaster(ctx, a.name, b.name) // the change restarts the member
+	}
+	if err == nil {
+		return rec, nil
+	}
+	err = fmt.Errorf("%s did not join %s: %w", a.name, b.name, err)
+	out, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if in, berr := bridgeBound(a.guid); in || berr != nil {
+		if oerr := bridgeRemove(out, a.name, b.guid); oerr != nil {
+			err = fmt.Errorf("%w; and it could not be taken out again: %v", err, oerr)
+		}
+	}
+	if perr := putBack(out, a.name, rec); perr != nil {
+		err = fmt.Errorf("%w; and %v", err, perr)
+	}
+	return Offload{}, err
+}
+
+var (
+	cfgmgr32             = windows.NewLazySystemDLL("cfgmgr32.dll")
+	procCMLocateDevNodeW = cfgmgr32.NewProc("CM_Locate_DevNodeW")
+	procCMDisableDevNode = cfgmgr32.NewProc("CM_Disable_DevNode")
+	procCMEnableDevNode  = cfgmgr32.NewProc("CM_Enable_DevNode")
+)
+
+// tapOff switches our TAP off and returns what switches it on again. Through the configuration
+// manager and without CM_DISABLE_PERSIST, so Windows starts with it on whatever happens in between;
+// `Disable-NetAdapter` would leave it off for good.
+//
+// A TAP that does not come back is logged and is no failure of the adapter that joined: the machine
+// is on its network, and a restart brings the TAP up. Taking that adapter out again would cost the
+// bridge.
+func tapOff(ctx context.Context) (on func(), err error) {
+	id, err := powershell(ctx, fmt.Sprintf("(Get-NetAdapter -Name %s -EA Stop).PnPDeviceID", psQuote(TapName)))
+	if err != nil || id == "" {
+		return nil, fmt.Errorf("finding %s's device instance: %v", TapName, err)
+	}
+	p, err := windows.UTF16PtrFromString(id)
+	if err != nil {
+		return nil, err
+	}
+	var node uint32
+	if cr, _, _ := procCMLocateDevNodeW.Call(uintptr(unsafe.Pointer(&node)), uintptr(unsafe.Pointer(p)), 0); cr != 0 {
+		return nil, fmt.Errorf("finding %s's device: CONFIGRET %d", TapName, cr)
+	}
+	const uiNotOK = 0x4 // CM_DISABLE_UI_NOT_OK
+	if cr, _, _ := procCMDisableDevNode.Call(uintptr(node), uiNotOK); cr != 0 {
+		return nil, fmt.Errorf("switching %s off: CONFIGRET %d", TapName, cr)
+	}
+	return func() {
+		cr, _, _ := procCMEnableDevNode.Call(uintptr(node), 0)
+		if err := waitMaster(context.WithoutCancel(ctx), TapName, BridgeName); err != nil {
+			log.Printf("bridge: %s is not back under %s (CONFIGRET %d); the VM is on the network again once Windows restarts", TapName, BridgeName, cr)
+		}
+	}, nil
 }
 
 // bridgeRemove takes dev out of the bridge whose GUID is bridge.

@@ -405,8 +405,8 @@ func (cfg Config) swapMemberRecorded(ctx context.Context, bridge, to string, log
 	have, _, _ := readBridgeRecord(path)
 	rec, err := nic.SwapMember(ctx, bridge, to, have.Offload)
 	if rec != (nic.Offload{}) {
-		// Kept even when the swap failed part-way: the offload may already have been changed. The
-		// restart count is the bridge's, not the member's, and stays as it was.
+		// The restart count is the bridge's, not the member's, and stays as it was. A swap that failed
+		// was undone, and the record there is stays true.
 		have.Offload = rec
 		if merr := writeBridgeRecord(path, have); merr != nil {
 			logf("network: could not keep the record of %s's checksum offload (%v); it was %s", to, merr, rec.Value)

@@ -261,6 +261,92 @@ func TestRebuildsABridgeWithoutTheTap(t *testing.T) {
 	}
 }
 
+// swapTo is the standalone NIC the swap tests move our standing bridge onto. They run after the
+// restart, over a bridge that carries its TAP (TestBridgeAfterRestart).
+func swapTo(t *testing.T) string {
+	to := os.Getenv("BRIARD_TEST_SWAP_TO")
+	if to == "" {
+		t.Skip("BRIARD_TEST_SWAP_TO names no NIC to swap to")
+	}
+	return to
+}
+
+// onlyMember fails unless our bridge holds the NIC in and the TAP, both up in the stack table, and out
+// stands alone.
+func onlyMember(t *testing.T, in, out string) {
+	t.Helper()
+	for dev, want := range map[string]string{in: BridgeName, TapName: BridgeName, out: ""} {
+		if got := master(dev); got != want {
+			t.Errorf("master(%q) = %q, want %q", dev, got, want)
+		}
+	}
+	if o, ok := byName(adapters(), out); !ok {
+		t.Errorf("no adapter %q", out)
+	} else if bound, err := bridgeBound(o.guid); bound || err != nil {
+		t.Errorf("%s is still bound to a bridge: %v, %v", out, bound, err)
+	}
+}
+
+// TestSwapMember moves the bridge onto the other NIC and back, twice: a second round finds the TAP as
+// the first one left it.
+func TestSwapMember(t *testing.T) {
+	member, to := bridgeMember(t), swapTo(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	onlyMember(t, member, to)
+	var rec Offload
+	for range 2 {
+		for _, move := range [][2]string{{member, to}, {to, member}} {
+			var err error
+			start := time.Now()
+			rec, err = SwapMember(ctx, BridgeName, move[1], rec)
+			t.Logf("%s to %s in %s: record %+v, error %v", move[0], move[1], time.Since(start).Round(time.Second), rec, err)
+			onlyMember(t, move[1], move[0])
+			if err != nil {
+				t.FailNow()
+			}
+		}
+	}
+}
+
+// TestFailedSwapIsUndone stops a swap once the member has left, at three moments from there on: the
+// member must be back, the other NIC alone, the TAP on, and the other NIC not offered as a swap again.
+func TestFailedSwapIsUndone(t *testing.T) {
+	member, to := bridgeMember(t), swapTo(t)
+	onlyMember(t, member, to)
+	if dev, in := asMember(to); dev != BridgeName || in != to {
+		t.Fatalf("asMember(%q) = %q, %q before the swap", to, dev, in)
+	}
+	stopped := 0
+	for _, after := range []time.Duration{0, 3 * time.Second, 6 * time.Second} {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+		go func() {
+			for other := member; other != "" && ctx.Err() == nil; time.Sleep(50 * time.Millisecond) {
+				other, _, _ = Member(BridgeName)
+			}
+			time.Sleep(after)
+			cancel()
+		}()
+		rec, err := SwapMember(ctx, BridgeName, to, Offload{})
+		cancel()
+		t.Logf("stopped %s after the member left: record %+v, error %v", after, rec, err)
+		if err == nil { // done before it was stopped: back by hand, and no evidence
+			if _, err := SwapMember(context.Background(), BridgeName, member, rec); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		stopped++
+		onlyMember(t, member, to)
+		if dev, in := asMember(to); dev != BridgeName || in != "" {
+			t.Errorf("asMember(%q) = %q, %q after the failed swap; want the bridge as it stands", to, dev, in)
+		}
+	}
+	if stopped == 0 {
+		t.Fatal("no swap was stopped: this proves nothing")
+	}
+}
+
 // TestSettingOnlyInTheRegistry: a setting the driver keeps in the registry and does not offer as an
 // advanced property is read and written alike. The keyword is this test's own, planted in the
 // adapter's key.

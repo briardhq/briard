@@ -297,10 +297,10 @@ func coldStartHold(override, prefer string, exists func(string) bool, settling f
 	return ""
 }
 
-// netSwap bounds a member swap: the leaving member's exit and the arriving one's join are each
-// waited on for up to 30 s, the re-pin restarts the bridge's driver, and the swap then waits for
-// the bridge to re-lease under the arriving member's MAC.
-const netSwap = 2 * time.Minute
+// netSwap bounds a member swap: the leaving member's exit, the arriving one's join and the TAP's
+// return are each waited on for up to 30 s, the re-pin restarts the bridge's driver, and the swap
+// then waits for the bridge to re-lease under the arriving member's MAC.
+const netSwap = 3 * time.Minute
 
 // swapBeforeLaunch swaps sel.SwapIn into the bridge the cold start chose. Swap first, then boot:
 // a guest that boots after the swap announces its address through the new member when it claims
