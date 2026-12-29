@@ -113,7 +113,15 @@ func selfTest(ctx context.Context, path, dir, keyring string) error {
 // copy of the target's agent the unit fetched. The layout comes from the env the unit passes
 // through (UPDATE_BASE / UPDATE_RUN_DIR), and the smoke test's accelerator and CPU from the node's
 // own config, so the staged qemu is proven the way this node launches its guest.
+//
+// A machine that owes its install's restart is not updated yet: any agent started there refuses to
+// run until the restart, so the candidate would be reverted as one that does not start, and the
+// first start after the restart would wait out a failed release's hour. An answer, like a stopped
+// node's: the agent asks again at that start.
 func runUpdate(ctx context.Context, target string) (string, error) {
+	if host.InstallOwesRestart() {
+		return "deferred: Windows has not restarted since briard was installed", nil
+	}
 	base := os.Getenv("BRIARD_CHANNEL_URL")
 	if base == "" {
 		return "", errors.New("BRIARD_CHANNEL_URL unset (the release channel root URL)")

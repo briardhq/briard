@@ -152,9 +152,10 @@ func (cfg Config) restartGate(ctx context.Context, coldBoot func(time.Time) (boo
 // reads as "installed; restart to finish".
 const ExitRestartRequired = 3010
 
-// InstallOwesRestart is the install's last question: does the bridge it kept still owe the restart
-// the first start refuses without? The gate's own answer, asked of the same record; a read that
-// fails says no, as the gate proceeds on one. Always no on Linux, which keeps no such record.
+// InstallOwesRestart is the install's last question, and an update run's first: does the bridge the
+// install kept still owe the restart the first start refuses without? The gate's own answer, asked
+// of the same record; a read that fails says no, as the gate proceeds on one. Always no on Linux,
+// which keeps no such record.
 func InstallOwesRestart() bool {
 	rec, ok, err := readBridgeRecord(filepath.Join(stateDir, bridgeRecord))
 	if err != nil || !ok {
