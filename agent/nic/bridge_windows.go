@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"strings"
 	"sync"
@@ -92,6 +93,7 @@ func BuildBridge(ctx context.Context, member string) (Offload, error) {
 		if err == nil {
 			return rec, nil
 		}
+		log.Printf("bridge: try %d over %s failed: %v", try, m.name, err)
 		// No bridge stood when this build began and Windows allows one, so one here now is its own.
 		if b, ok := anyBridge(adapters()); ok {
 			if derr := destroyBridge(ctx, b, m.name); derr != nil {
@@ -113,16 +115,21 @@ func buildOnce(ctx context.Context, m, t adapter, shell bool) (Offload, error) {
 	// Created with both members, the TAP first: the first member bound creates the bridge's own
 	// adapter, and a physical NIC's link reset can tear that down (shellverb_windows.go). By GUID to
 	// netsh, the one adapter id it takes that no name or index change can make ambiguous.
+	var said string // netsh's own words, which name the adapter it left out while it exits 0
 	if shell {
 		if err := shellVerb(ctx, "createbridge", TapName, m.name); err != nil {
 			return Offload{}, fmt.Errorf("Bridge Connections: %w", err)
 		}
-	} else if out, err := exec.CommandContext(ctx, "netsh", "bridge", "create", t.guid, m.guid).CombinedOutput(); err != nil {
-		return Offload{}, fmt.Errorf("netsh bridge create: %s", firstLine(out, err))
+	} else {
+		out, err := exec.CommandContext(ctx, "netsh", "bridge", "create", t.guid, m.guid).CombinedOutput()
+		if err != nil {
+			return Offload{}, fmt.Errorf("netsh bridge create: %s", firstLine(out, err))
+		}
+		said = fmt.Sprintf(" (netsh: %s)", strings.Join(strings.Fields(string(out)), " "))
 	}
 	br, err := waitBridge(ctx, m.name)
 	if err != nil {
-		return Offload{}, err
+		return Offload{}, fmt.Errorf("%w%s", err, said)
 	}
 	// The member's offload after it is bound, never just before: the change removes and re-adds its
 	// miniport, and a bridge built meanwhile can miss a member (shellverb_windows.go).
@@ -147,7 +154,7 @@ func buildOnce(ctx context.Context, m, t adapter, shell bool) (Offload, error) {
 	// Both members, read back: `netsh bridge create` answers success for a bridge that took one.
 	for _, a := range []adapter{m, t} {
 		if err := waitBound(ctx, a.guid); err != nil {
-			return rec, fmt.Errorf("Windows left %s out of the bridge: %w", a.name, err)
+			return rec, fmt.Errorf("Windows left %s out of the bridge: %w%s", a.name, err, said)
 		}
 	}
 	return rec, nil

@@ -2,7 +2,9 @@ package nic
 
 import (
 	"context"
+	"log"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,8 +153,18 @@ func TestBuildLeavesNoHalfBridge(t *testing.T) {
 	if _, err := powershell(ctx, "Disable-NetAdapter -Name "+psQuote(tap.name)+" -Confirm:$false -EA Stop"); err != nil {
 		t.Fatal(err)
 	}
+	var logged strings.Builder
+	log.SetOutput(&logged)
 	rec, err := BuildBridge(ctx, member)
-	t.Logf("record %+v, error %v", rec, err)
+	log.SetOutput(os.Stderr)
+	t.Logf("record %+v, error %v\n%s", rec, err, logged.String())
+	tries := 3
+	if netshLacks("create") {
+		tries = 1
+	}
+	if n := strings.Count(logged.String(), "bridge: try "); n != tries {
+		t.Errorf("%d failed tries logged, want %d", n, tries)
+	}
 	if err == nil {
 		t.Fatal("the build answered success: nothing was left out, and this proves nothing")
 	}
