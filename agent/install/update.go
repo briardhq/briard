@@ -725,7 +725,7 @@ func extractTree(ctx context.Context, tarball, dest string) error {
 		os.RemoveAll(tmp)
 		return fmt.Errorf("install: flush qemu tree: %w", err)
 	}
-	if err := os.Rename(tmp, dest); err != nil {
+	if err := place(ctx, tmp, dest); err != nil {
 		os.RemoveAll(tmp)
 		return fmt.Errorf("install: place qemu tree: %w", err)
 	}

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -303,7 +304,7 @@ func (f *Fetcher) FetchVerified(ctx context.Context, target, dest string) error 
 	// copies this staging dir out, deletes it and flushes what it laid down; flushing here too
 	// would write the largest thing we ship to disk twice for a copy nobody keeps. A caller that
 	// keeps what this places must flush it itself (atomicfile.SyncTree).
-	if err := os.Rename(tmp, dest); err != nil {
+	if err := place(ctx, tmp, dest); err != nil {
 		return fmt.Errorf("install: place staging dir: %w", err)
 	}
 	committed = true
@@ -729,9 +730,32 @@ func FetchRelease(ctx context.Context, base, release string, kr *selfupdate.Keyr
 			return err
 		}
 	}
-	if err := os.Rename(tmp, dest); err != nil {
+	if err := place(ctx, tmp, dest); err != nil {
 		return fmt.Errorf("place staging dir: %w", err)
 	}
 	committed = true
 	return nil
+}
+
+// placeTries, half a second apart, is how long place waits: longer than an antivirus reads the
+// largest file we fetch, short enough that a refusal that stays is still told.
+const placeTries = 60
+
+// place renames the finished directory tmp to dest. Windows refuses to rename a directory while any
+// program holds a file under it open, and one just written is what an antivirus or the search index
+// opens, so there a refusal is tried again. Anywhere else it is final.
+func place(ctx context.Context, tmp, dest string) error {
+	err := os.Rename(tmp, dest)
+	for try := 1; try < placeTries && runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission); try++ {
+		if try == 1 {
+			log.Printf("install: a program has a file under %s open; waiting for it", tmp)
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(500 * time.Millisecond):
+		}
+		err = os.Rename(tmp, dest)
+	}
+	return err
 }
