@@ -34,11 +34,13 @@ import (
 const bridgeRecord = "bridge.json"
 
 // bridgeRec is bridge.json. Built is zero on a record no install-time build wrote (a member swap's
-// first record), which owes nothing.
+// first record), which owes nothing. Up is how long Windows had been running at Built, zero when
+// the record does not say.
 type bridgeRec struct {
 	nic.Offload
-	Built     time.Time `json:"built"`
-	Restarted bool      `json:"restarted"`
+	Built     time.Time     `json:"built"`
+	Up        time.Duration `json:"up"`
+	Restarted bool          `json:"restarted"`
 }
 
 // readBridgeRecord reads the record at path; ok is false when there is none.
@@ -64,21 +66,21 @@ func writeBridgeRecord(path string, rec bridgeRec) error {
 	return atomicfile.Write(path, b, 0o600, 0o700)
 }
 
-// keepBuiltBridge is the install's half: the record of a bridge build at built, carrying the
-// offload it changed (zero when it changed none). stood is whether our bridge was there, whole,
-// before the build: then this is a reinstall over the same bridge, and its count is kept.
-// Otherwise the build owes a restart of its own, whatever a record says: one left by a build that
-// failed before there was a bridge may have seen a restart, and that restart carried no bridge. An
-// existing record of the same adapter's offload is kept either way: after a build that failed
-// part-way, the re-run can read back the values the first one turned off, and only the first read
-// saw the user's own.
-func keepBuiltBridge(path string, off nic.Offload, built time.Time, stood bool) error {
+// keepBuiltBridge is the install's half: the record of a bridge build at built, Windows then up
+// for up, carrying the offload it changed (zero when it changed none). stood is whether our bridge
+// was there, whole, before the build: then this is a reinstall over the same bridge, and its count
+// is kept. Otherwise the build owes a restart of its own, whatever a record says: one left by a
+// build that failed before there was a bridge may have seen a restart, and that restart carried no
+// bridge. An existing record of the same adapter's offload is kept either way: after a build that
+// failed part-way, the re-run can read back the values the first one turned off, and only the
+// first read saw the user's own.
+func keepBuiltBridge(path string, off nic.Offload, built time.Time, up time.Duration, stood bool) error {
 	rec, ok, err := readBridgeRecord(path)
 	if err != nil {
 		return err
 	}
 	if !ok || !stood {
-		rec.Built, rec.Restarted = built, false
+		rec.Built, rec.Up, rec.Restarted = built, up, false
 	}
 	if off != (nic.Offload{}) && rec.GUID != off.GUID {
 		rec.Offload = off
@@ -89,11 +91,11 @@ func keepBuiltBridge(path string, off nic.Offload, built time.Time, stood bool) 
 // restartOwed answers the gate from the record: owed when the bridge was built and no cold boot has
 // been seen since; seen when this read found one, which the caller saves. A record already marked,
 // or one no build wrote, asks nothing.
-func restartOwed(rec bridgeRec, coldBoot func(since time.Time) (bool, error)) (owed, seen bool, err error) {
+func restartOwed(rec bridgeRec, coldBoot func(since time.Time, up time.Duration) (bool, error)) (owed, seen bool, err error) {
 	if rec.Built.IsZero() || rec.Restarted {
 		return false, false, nil
 	}
-	ok, err := coldBoot(rec.Built)
+	ok, err := coldBoot(rec.Built, rec.Up)
 	if err != nil {
 		return false, false, err
 	}
@@ -115,7 +117,7 @@ const restartFix = "Windows has not restarted since briard was installed: restar
 //
 // ⚠️ A read that fails proceeds. Refusing on "could not tell" is a node that never starts;
 // proceeding on it is a node that may not reach the LAN and says so (the no-LAN-presence alert).
-func (cfg Config) restartGate(ctx context.Context, coldBoot func(time.Time) (bool, error), n notify.Notifier, logf func(string, ...any)) bool {
+func (cfg Config) restartGate(ctx context.Context, coldBoot func(time.Time, time.Duration) (bool, error), n notify.Notifier, logf func(string, ...any)) bool {
 	if cfg.stateDir() == "" {
 		return false
 	}

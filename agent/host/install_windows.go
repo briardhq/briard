@@ -343,10 +343,11 @@ func (r installRoots) buildBridge(ctx context.Context, say func(string, ...any))
 	}
 	say("building the network bridge over %s (the network drops for a moment)", member)
 	built, stood := time.Now(), nic.BridgeWhole()
+	up, _ := kernelUp() // zero when it does not read: the restart is then told by the clock alone
 	rec, err := nic.BuildBridge(ctx, member)
 	// Kept even when the build failed part-way: the offload may already have been changed, and
 	// the bridge object may already exist.
-	if merr := keepBuiltBridge(filepath.Join(r.state, bridgeRecord), rec, built, stood); merr != nil {
+	if merr := keepBuiltBridge(filepath.Join(r.state, bridgeRecord), rec, built, up, stood); merr != nil {
 		say("WARNING: could not keep the bridge's record (%v); %s's checksum offload was %q", merr, member, rec.Value)
 	}
 	if err != nil {

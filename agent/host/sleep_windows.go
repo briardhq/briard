@@ -96,30 +96,32 @@ func fastStartup(since time.Time) bool {
 	return err == nil && strings.Contains(string(out), "<Data Name='BootType'>1</Data>")
 }
 
-// kernelStart is when the Windows kernel now running started: now less the interrupt time, which
-// counts from the kernel's start and on through every sleep and hibernation.
-func kernelStart() (time.Time, error) {
+// kernelUp is how long the Windows kernel now running has: the interrupt time, which counts from the
+// kernel's start and on through every sleep and hibernation, and which no change of the clock moves.
+func kernelUp() (time.Duration, error) {
 	if err := procQueryInterruptTime.Find(); err != nil {
-		return time.Time{}, err
+		return 0, err
 	}
 	var up uint64
 	procQueryInterruptTime.Call(uintptr(unsafe.Pointer(&up)))
 	if up == 0 {
-		return time.Time{}, errors.New("the interrupt time reads zero")
+		return 0, errors.New("the interrupt time reads zero")
 	}
-	return time.Now().Add(-time.Duration(up) * 100), nil
+	return time.Duration(up) * 100, nil
 }
 
-// coldBootSince reports whether Windows has cold-booted since t: whether the kernel now running
-// started after it. A Restart and a power-on from off start a new kernel. A Fast Startup power-on
+// coldBootSince reports whether Windows has cold-booted since t, when it had been running for up:
+// whether the kernel now running started after it. One that has run for less than up did, whatever
+// the clock says: a clock set back after t puts every start before it. One that has run for longer
+// is placed by the clock. A Restart and a power-on from off start a new kernel. A Fast Startup power-on
 // and a hibernate's resume bring the old one back, its start where it was, and are not boots of
 // the bridge (restart.go), so neither counts. The kernel's start and not the event log's boot
 // events, because an agent that starts with the machine can ask before the log holds the boot it
 // is running in. A failed read is an error, never a no: the gate proceeds on it.
-func coldBootSince(t time.Time) (bool, error) {
-	start, err := kernelStart()
+func coldBootSince(t time.Time, up time.Duration) (bool, error) {
+	now, err := kernelUp()
 	if err != nil {
 		return false, fmt.Errorf("reading when Windows started: %w", err)
 	}
-	return start.After(t), nil
+	return now < up || time.Now().Add(-now).After(t), nil
 }

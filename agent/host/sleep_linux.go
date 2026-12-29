@@ -15,4 +15,6 @@ func lidAction() string { return "" }
 func fastStartup(time.Time) bool { return false }
 
 // coldBootSince is never asked on Linux: no bridge record exists there (restart.go).
-func coldBootSince(time.Time) (bool, error) { return false, errors.New("not counted on Linux") }
+func coldBootSince(time.Time, time.Duration) (bool, error) {
+	return false, errors.New("not counted on Linux")
+}
