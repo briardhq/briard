@@ -139,7 +139,7 @@ func TestBuildLeavesNoHalfBridge(t *testing.T) {
 		t.Skip("this test needs a TAP adapter")
 	}
 	was := map[string]string{}
-	for _, kw := range []string{checksumOffload, rscOffloadIPv4, rscOffloadIPv6} {
+	for _, kw := range []string{checksumOffload, rscOffloadIPv4, rscOffloadIPv6, wdiRSCOffloadIPv4, wdiRSCOffloadIPv6} {
 		v, err := readSetting(ctx, member, kw)
 		if err != nil {
 			t.Fatal(err)

@@ -223,21 +223,21 @@ func waitUp(ctx context.Context, dev string) {
 }
 
 // offloadOff records a's IPv4 checksum offload and receive segment coalescing (checksumOffload,
-// rscOffloadIPv4, rscOffloadIPv6) and turns them off, as a member needs; the record is returned
+// rscOffloadIPv4 and its like) and turns them off, as a member needs; the record is returned
 // even when turning one off fails part-way. An adapter whose driver offers none of them has
 // nothing to record or turn off (measured: Realtek's RTL8922AE package has no checksum keyword):
 // the property list is read whole, so a failed read stays an error and only a list without the
 // keyword reads as absent.
 func offloadOff(ctx context.Context, a adapter) (Offload, error) {
 	rec := Offload{GUID: a.guid, Keyword: checksumOffload}
-	for i, v := range []*string{&rec.Value, &rec.RSC4, &rec.RSC6} {
+	for i, v := range []*string{&rec.Value, &rec.RSC4, &rec.RSC6, &rec.WdiRSC4, &rec.WdiRSC6} {
 		val, err := readSetting(ctx, a.name, rec.settings()[i][0])
 		if err != nil {
 			return Offload{}, err
 		}
 		*v = val
 	}
-	if rec.Value == "" && rec.RSC4 == "" && rec.RSC6 == "" {
+	if rec == (Offload{GUID: a.guid, Keyword: checksumOffload}) {
 		return Offload{}, nil
 	}
 	for _, s := range rec.settings() {
@@ -572,7 +572,7 @@ func DestroyBridge(ctx context.Context, rec Offload) error {
 			return err
 		}
 	}
-	if rec.Value != "" || rec.RSC4 != "" || rec.RSC6 != "" {
+	if rec.GUID != "" {
 		m, ok := byGUID(adapters(), rec.GUID)
 		if !ok {
 			return fmt.Errorf("no adapter %s to give its settings back to (%+v)", rec.GUID, rec)

@@ -358,12 +358,16 @@ type Offload struct {
 	// recorded and turned off beside the checksum offload; "" where the driver offers none.
 	RSC4 string `json:"rsc4,omitempty"`
 	RSC6 string `json:"rsc6,omitempty"`
+	// WdiRSC4 and WdiRSC6 are the same two as a Wi-Fi driver of the WDI model names them.
+	WdiRSC4 string `json:"wdi_rsc4,omitempty"`
+	WdiRSC6 string `json:"wdi_rsc6,omitempty"`
 }
 
 // settings are what the record holds, by registry keyword, in the order they are read, turned
 // off and put back; a "" value is a driver without the setting and is skipped.
-func (o Offload) settings() [3][2]string {
-	return [3][2]string{{o.Keyword, o.Value}, {rscOffloadIPv4, o.RSC4}, {rscOffloadIPv6, o.RSC6}}
+func (o Offload) settings() [5][2]string {
+	return [5][2]string{{o.Keyword, o.Value}, {rscOffloadIPv4, o.RSC4}, {rscOffloadIPv6, o.RSC6},
+		{wdiRSCOffloadIPv4, o.WdiRSC4}, {wdiRSCOffloadIPv6, o.WdiRSC6}}
 }
 
 // The receive segment coalescing settings the bridge needs off on the member too. A member that
@@ -372,7 +376,13 @@ func (o Offload) settings() [3][2]string {
 // crawl at tens of kilobytes a second with RSC on. Windows already reports RSC as not operational
 // on a bridge member, so turning it off costs nothing on any NIC; what it buys is a driver that
 // stops asking its hardware, or its hypervisor, for coalesced frames.
+//
+// A Wi-Fi driver of the WDI model has its own names for the two. Measured on Intel's Wireless-AC 9560:
+// with them on, a member that joined or restarted while bridged downloads at a kilobyte a second
+// until Windows restarts, though Windows reports RSC as not operational there too.
 const (
-	rscOffloadIPv4 = "*RscIPv4"
-	rscOffloadIPv6 = "*RscIPv6"
+	rscOffloadIPv4    = "*RscIPv4"
+	rscOffloadIPv6    = "*RscIPv6"
+	wdiRSCOffloadIPv4 = "*WdiRscIPv4"
+	wdiRSCOffloadIPv6 = "*WdiRscIPv6"
 )
