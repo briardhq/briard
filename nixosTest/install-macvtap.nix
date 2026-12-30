@@ -142,8 +142,10 @@ pkgs.testers.runNixOSTest {
         # household gesture works.
         services.avahi = { enable = true; nssmdns4 = true; };
         # openresolv sends this daemon a HUP as soon as its pid file exists; one that lands before its
-        # handler does ends it, which systemd counts as a clean exit and leaves.
+        # handler does ends it, which systemd counts as a clean exit and leaves. Killed so, it leaves the
+        # file too, which its next start may not remove and will not start over.
         systemd.services.avahi-daemon.serviceConfig.Restart = "always";
+        systemd.services.avahi-daemon.serviceConfig.ExecStartPre = "+${pkgs.coreutils}/bin/rm -f /run/avahi-daemon/pid";
       };
 
     # The off-box client that must reach the VIP through the guest's macvtap.
@@ -165,8 +167,10 @@ pkgs.testers.runNixOSTest {
         # Ubuntu desktop, and the reason the published name is single-label.
         services.avahi = { enable = true; nssmdns4 = true; };
         # openresolv sends this daemon a HUP as soon as its pid file exists; one that lands before its
-        # handler does ends it, which systemd counts as a clean exit and leaves.
+        # handler does ends it, which systemd counts as a clean exit and leaves. Killed so, it leaves the
+        # file too, which its next start may not remove and will not start over.
         systemd.services.avahi-daemon.serviceConfig.Restart = "always";
+        systemd.services.avahi-daemon.serviceConfig.ExecStartPre = "+${pkgs.coreutils}/bin/rm -f /run/avahi-daemon/pid";
       };
 
     # The router, so the service address comes from DHCP (the product default), not from an

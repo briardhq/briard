@@ -123,8 +123,10 @@ pkgs.testers.runNixOSTest {
       # client of this daemon, and nssmdns4 is how curl resolves one.
       services.avahi = { enable = true; nssmdns4 = true; };
       # openresolv sends this daemon a HUP as soon as its pid file exists; one that lands before its
-      # handler does ends it, which systemd counts as a clean exit and leaves.
+      # handler does ends it, which systemd counts as a clean exit and leaves. Killed so, it leaves the
+      # file too, which its next start may not remove and will not start over.
       systemd.services.avahi-daemon.serviceConfig.Restart = "always";
+      systemd.services.avahi-daemon.serviceConfig.ExecStartPre = "+${pkgs.coreutils}/bin/rm -f /run/avahi-daemon/pid";
     };
 
   testScript = ''
