@@ -54,6 +54,11 @@ import (
 // alert-dismiss is the alert list's Dismiss: it marks one record seen. A taken-over guest can
 // clear the tray's count of what needs attention (the dashboard it serves could hide those alerts
 // anyway), but it resolves nothing, deletes no record, and stops no delivery.
+//
+// report-show and report-send are the Report dialog's: one failure record of this host's, read, and
+// sent to us as it stands. A taken-over guest can read what the host logged about a failure, this
+// machine's names taken out of it, and can press Send on it in the household's place; it cannot
+// choose or change the text, and it goes to us and nowhere else.
 func guestMayAsk(d api.Directive) bool {
 	switch d.Kind {
 	case api.DirectiveAppInstall, api.DirectiveAppPrewarm, api.DirectiveAppRestore,
@@ -61,9 +66,10 @@ func guestMayAsk(d api.Directive) bool {
 		api.DirectiveAppCacheEmpty, api.DirectiveAppUninstall, // and its Storage card's Clear, its Uninstall
 		api.DirectiveBackupRestore, api.DirectiveBackupList, // the Backup page's restore
 		api.DirectiveBackupNow, api.DirectiveBackupFolder, // its Back up now, and its Change
-		api.DirectiveCasaClaim,    // a name for this household, asked from its own page
-		api.DirectiveCasaRecheck,  // and its network asked again about it
-		api.DirectiveWish,         // the Apps page's "I want this": a name on this node, counted with us
+		api.DirectiveCasaClaim,                           // a name for this household, asked from its own page
+		api.DirectiveCasaRecheck,                         // and its network asked again about it
+		api.DirectiveWish,                                // the Apps page's "I want this": a name on this node, counted with us
+		api.DirectiveReportShow, api.DirectiveReportSend, // a failure's Report dialog, and its Send
 		api.DirectiveAlertDismiss: // an alert's Dismiss
 		return true
 	case api.DirectiveConfigSet:

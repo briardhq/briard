@@ -271,6 +271,9 @@ type DirectiveOutcome struct {
 	ID     string `json:"id"`
 	State  string `json:"state"` // OutcomeDone / OutcomeRolledBack / OutcomeFailed
 	Detail string `json:"detail,omitempty"`
+	// Report names this machine's own record of the failure, for the asker to offer to send
+	// (DirectiveReportShow). For a local asker only: it is cleared on an outcome the cloud is told.
+	Report string `json:"report,omitempty"`
 }
 
 // Terminal outcome states a node reports for a planned op. They mirror the cloud store's
@@ -574,7 +577,33 @@ const (
 	//                        while its copy runs: the copy is deleted and the disk stays where
 	//                        it is. Past the copy the move finishes in a moment, and the outcome
 	//                        says so. `briard storage move cancel`. Local-only.
+	DirectiveReportShow = "report-show" // Payload = a failure record's id. Read this machine's own
+	//                        record of something that failed here: Outcome.Detail is a JSON
+	//                        ReportView, the whole text that a send would send. Local-only: the
+	//                        dashboard's Report dialog, for the person at the page.
+	DirectiveReportSend = "report-send" // Payload = a JSON ReportSend. Send one failure record to us
+	//                        (Report), because the person pressed Send. Refused when the record is not
+	//                        the text they were shown. Outcome.Detail = the reference. Local-only: a
+	//                        report is the household's to send, so the cloud can neither ask for one
+	//                        nor press for them.
 )
+
+// ReportView is a DirectiveReportShow's answer.
+type ReportView struct {
+	Title string    `json:"title"` // what failed, as its alert says it
+	At    time.Time `json:"at"`
+	Text  string    `json:"text"`
+	Hash  string    `json:"hash"`           // of Text: what a ReportSend names
+	Sent  string    `json:"sent,omitempty"` // the reference it was sent under
+}
+
+// ReportSend is a DirectiveReportSend's payload: the record, the text the person was shown (by its
+// hash), and where they asked to be answered.
+type ReportSend struct {
+	ID      string `json:"id"`
+	Hash    string `json:"hash"`
+	Contact string `json:"contact,omitempty"`
+}
 
 // AlertDismiss is a DirectiveAlertDismiss's payload: the record, by its key and the time it was
 // written -- never the key alone, which would dismiss a newer record the household has not seen.
@@ -706,9 +735,10 @@ const (
 // it, and it is served outside the managed channel: a node that is not managed sends it too.
 const WishPath = "/v1/wish"
 
-// Wish is the one thing a node sends that is neither health nor control: a household pressed "I
-// want this" on an app the catalog lists but cannot install yet, and the node tells us which app,
-// once, so the next app built is the one most asked for. Taking the wish back sends nothing.
+// Wish is one of the two things a node sends that are neither health nor control (Report is the
+// other): a household pressed "I want this" on an app the catalog lists but cannot install yet, and
+// the node tells us which app, once, so the next app built is the one most asked for. Taking the
+// wish back sends nothing.
 //
 // Voter is not the flock's id but a one-way hash of it made for this alone: it lets us count a
 // household once however often it presses, and matches nothing else the id feeds (the
@@ -727,6 +757,36 @@ func (w Wish) Form() url.Values {
 		v.Set("voter", w.Voter)
 	}
 	return v
+}
+
+// FailureReportPath is where a machine sends a failure report (Report). Like WishPath: no token and
+// no node name ride it, and it is served outside the managed channel.
+const FailureReportPath = "/v1/failure"
+
+// The bounds of a report, which the sender keeps and the receiver enforces.
+const (
+	ReportTextMax    = 200_000 // bytes of Text
+	ReportContactMax = 200     // bytes of Contact
+)
+
+// Report is what a person sends us about something that failed here, by pressing Send on a page
+// that shows them the text. It is the one free text that leaves the house, and nothing sends it but
+// that press: no schedule, no setting, nothing the cloud can switch on.
+//
+// It names no home: no node name, no id, no .casa name. This machine's own names are taken out of
+// Text before the person is shown it, so what they read is what we get.
+type Report struct {
+	Kind    string `json:"kind"`              // what failed: "install", or the failure's alert key
+	Step    string `json:"step,omitempty"`    // which one: an app's catalog name, or the installer's step
+	Release string `json:"release,omitempty"` // the briard release it failed on
+	OS      string `json:"os,omitempty"`      // the machine's system (agent/reportcard's OSName)
+	Text    string `json:"text"`              // the record, as shown
+	Contact string `json:"contact,omitempty"` // where the person asked to be answered; "" is nowhere
+}
+
+// ReportReceipt is the answer to a Report: a reference the person can quote when they ask for help.
+type ReportReceipt struct {
+	Reference string `json:"reference"`
 }
 
 // Readyz is a controller instance's deploy-readiness self-report: the /readyz body,

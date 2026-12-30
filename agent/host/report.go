@@ -221,17 +221,28 @@ const (
 // revert that could not finish, exactly the case a bound exists to surface instead of hanging
 // silently. It goes through the alert store like every alert, so on the free tier, with no
 // endpoint to push to, the record is still there for the person who looks after "it stopped
-// working". after is one of the after* phrases, or "" when the caller cannot tell.
+// working". after is one of the after* phrases, or "" when the caller cannot tell. It returns the
+// failure record the store made of it (failure.go), "" for none.
 func escalate(
-	ctx context.Context, n notify.Notifier, logf func(string, ...any), subject, kind, target, after string, cause error) {
-	fireAlert(ctx, n, logf, notify.Alert{
+	ctx context.Context, n notify.Notifier, logf func(string, ...any), subject, kind, target, after string, cause error) string {
+	a := notify.Alert{
 		// An event: whatever the failure left is already in place, there is nothing to resolve.
 		// The instance is the kind of change, so a display can tell "the OS keeps failing" from
 		// one bad run.
-		Key:      "upgrade-rolled-back:" + strings.ReplaceAll(strings.ToLower(kind), " ", "-"),
+		Key:      failedChangeKey + strings.ReplaceAll(strings.ToLower(kind), " ", "-"),
 		Kind:     notify.Event,
 		Severity: notify.Info,
 		Title:    "Briard: " + kind + " failed",
 		Body:     fmt.Sprintf("%s: %s to %s failed%s — %v", subject, kind, target, after, cause),
-	})
+	}
+	fireAlert(ctx, n, logf, a)
+	s, ok := n.(*alertStore)
+	if !ok {
+		return ""
+	}
+	rec, _ := s.latest(a.Key)
+	return rec.Report
 }
+
+// failedChangeKey begins the key of every alert escalate raises.
+const failedChangeKey = "upgrade-rolled-back:"

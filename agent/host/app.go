@@ -329,11 +329,30 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	ctx, cancel := cfg.beat.budget(parent, installBudget)
 	defer func() { cancel() }()
 
+	// broke is failed for what went wrong here, where failed is what was refused: a refusal names its
+	// remedy to whoever asked, and this is told as an install that rolls back is, so that it is in the
+	// history and can be reported. An install that was stopped is neither.
+	kind, target := "app install", "the catalog's version"
+	if _, has := cfg.installedByName(logf)[d.Payload]; has {
+		kind = "app update"
+	}
+	broke := func(detail, after string) api.DirectiveOutcome {
+		o := failed(detail)
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			o.Report = escalate(context.WithoutCancel(ctx), n, logf, d.Payload, kind, target, after, errors.New(detail))
+		}
+		return o
+	}
+
 	m, raw, err := cfg.fetchManifest(ctx, d.Payload)
 	if err != nil {
 		logf("app install %s: %v", d.Payload, err)
-		return failed(err.Error())
+		if errors.Is(err, manifest.ErrInvalid) {
+			return failed(err.Error()) // a name the catalog does not install
+		}
+		return broke(err.Error(), afterUnchanged)
 	}
+	target = m.Shown()
 	if why := cfg.briardTooOldFor(m); why != "" {
 		logf("app install %s: %s", d.Payload, why)
 		return failed(why)
@@ -359,13 +378,13 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	// the allocated one before anything starts (see Render).
 	rendered, err := quadlet.Render(m, "")
 	if err != nil {
-		return failed(err.Error())
+		return broke(err.Error(), afterUnchanged)
 	}
 
 	// Interim guard. Checked before anything is written, so a refusal leaves the node untouched.
 	active, err := g.ReactorActive(ctx)
 	if err != nil {
-		return failed(fmt.Sprintf("could not read promoter state: %v", err))
+		return broke(fmt.Sprintf("could not read promoter state: %v", err), afterUnchanged)
 	}
 	if !active {
 		return failed("the promoter is already paused — another maintenance operation is in progress")
@@ -383,6 +402,9 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	// below is taken under. nil on a fresh install (the shipped zero-app node) or an idempotent
 	// re-install of the same manifest.
 	prior, _, priorRaw, _ := cfg.priorApp(ctx, g, m.Name, raw, logf)
+	if prior != nil {
+		kind = "app update" // the volume's word, over this node's cache of it
+	}
 
 	// Units are node-local (/run), so this node renders its own; the volume holds the manifest as
 	// the identity every node renders from, and converge re-renders from it at promotion, so a
@@ -393,7 +415,7 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 		stale = filesToRemove(prior.Files, rendered.Files)
 	}
 	if err := g.AppRender(ctx, rendered.Files, stale); err != nil {
-		return failed(fmt.Sprintf("render units: %v", err))
+		return broke(fmt.Sprintf("render units: %v", err), "")
 	}
 
 	// Warm the images here, synchronously. Nothing else starts the .image units (no [Install]) and
@@ -420,7 +442,7 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	for _, u := range rendered.ImageUnits {
 		// Ensure-present, not start, as in applyAppPrewarm and bring-up.
 		if err := g.AppWarm(ctx, u, rendered.ImageRefs[u]); err != nil {
-			return failed(fmt.Sprintf("warm image (%s): %v", u, err))
+			return broke(fmt.Sprintf("warm image (%s): %v", u, err), afterUnchanged)
 		}
 	}
 	// The images are in: the record goes now, not at the end, so the dashboard says the app is
@@ -437,7 +459,7 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	// replication.
 	qs, err := g.Status(ctx, cfg.Resource.Name)
 	if err != nil {
-		return failed(fmt.Sprintf("read machine status: %v", err))
+		return broke(fmt.Sprintf("read machine status: %v", err), afterUnchanged)
 	}
 	// A node that holds the disk with its chain down is taking over (or was stopped): the volume
 	// may not be mounted, and the promotion's own converge would stop what an install starts
@@ -487,14 +509,13 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	// so it starts exactly what the stop stopped. The stop interrupts the app, and an interruption
 	// the household is never brought out of is just an outage with a directive attached.
 	var snap string
-	stoppedFail := failed
 	if prior != nil {
 		cfg.quiesce(ctx, g, prior.ContainerUnits, logf)
-		stoppedFail = func(detail string) api.DirectiveOutcome {
+		stoppedFail := func(detail string) api.DirectiveOutcome {
 			if _, err := g.AppConverge(ctx, ""); err != nil {
-				return failed(fmt.Sprintf("%s; AND the app could not be restarted: %v", detail, err))
+				return broke(fmt.Sprintf("%s; AND the app could not be restarted: %v", detail, err), afterNotUndone)
 			}
-			return failed(detail + " (the app was restarted)")
+			return broke(detail+" (the app was restarted)", afterUnchanged)
 		}
 		// The member is pinned to the version it is taken under, v1 by construction: taken before the
 		// switch, it records the manifest still on the volume, the one an undo goes back to. v2's first
@@ -541,10 +562,6 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 	// `.json.next` (undone like any other) or did not (the accepted manifest stands; a converge back
 	// to it). The owner is told, as for every upgrade that rolls back: the outcome reaches only
 	// whoever watches the directive, and an app update is the one a household meets most.
-	kind := "app install"
-	if prior != nil {
-		kind = "app update"
-	}
 	revert := func(cause error) api.DirectiveOutcome {
 		// A step that died with the channel reverts over the one Run re-establishes: the dead
 		// client would fail the revert the same way, leaving the install half undone.
@@ -557,7 +574,7 @@ func (cfg Config) applyOneAppInstall(ctx context.Context, g appInstaller, d api.
 			after = afterNotUndone // the revert itself failed; o.Detail says which step
 		}
 		// Not ctx: a gate that ran out of budget is the commonest cause, and its alert must still leave.
-		escalate(context.WithoutCancel(ctx), n, logf, m.Name, kind, m.Shown(), after, errors.New(o.Detail))
+		o.Report = escalate(context.WithoutCancel(ctx), n, logf, m.Name, kind, target, after, errors.New(o.Detail))
 		return o
 	}
 	if err := g.AppStage(ctx, m.Name, dataDir, quadlet.Subdirs(m), string(raw), snap); err != nil {

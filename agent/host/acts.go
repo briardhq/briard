@@ -120,6 +120,8 @@ var (
 		api.DirectiveCatalogRead: true, // one read of the list: up to catalogReadBudget
 		api.DirectiveDebugArm:    true,
 		api.DirectiveDebugDisarm: true,
+		api.DirectiveReportShow:  true, // waits for a record still being gathered (showWait)
+		api.DirectiveReportSend:  true, // one POST, bounded by its client
 	}
 )
 
@@ -260,6 +262,7 @@ func (cfg *Config) finish(res actResult, pending *[]api.DirectiveOutcome, logf f
 	if res.rq != nil {
 		res.rq.resp <- res.o // answer the CLI first; adopting is bookkeeping it need not wait on
 	} else if res.o.ID != "" {
+		res.o.Report = "" // this machine's own; a report is the household's to send
 		*pending = append(*pending, res.o)
 	}
 	cfg.adoptInstalledApps(res.d, res.o, logf)

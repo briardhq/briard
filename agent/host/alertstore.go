@@ -42,6 +42,9 @@ type alertStore struct {
 	path  string
 	inner notify.Notifier // delivery, after the record; nil on a node with nobody to push to
 	logf  func(string, ...any)
+	// failures records the alerts that say something failed, so that they can be reported; nil
+	// records none.
+	failures *failureRecorder
 
 	mu     sync.Mutex
 	recs   []notify.Record
@@ -81,6 +84,9 @@ func (s *alertStore) Notify(ctx context.Context, a notify.Alert) error {
 		}
 	}
 	rec := notify.Record{Alert: a, At: s.now()}
+	if s.failures != nil && reportable(a) {
+		rec.Report = s.failures.record(a, slices.Clone(s.recs))
+	}
 	s.recs = append(s.recs, rec)
 	s.gen++
 	s.trimLocked()

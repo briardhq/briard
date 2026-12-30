@@ -104,11 +104,12 @@ fi
 # ---- 2. the install itself: the agent's ---------------------------------------------
 # The report card first (a refusal with the fix named, before a byte of the release is fetched),
 # then the verified set laid down under /opt/briard, config.env and the units, saying what it is
-# doing as it goes and why when it stops. The bootstrap goes either way: on a refusal it is the
-# one thing we put down, and "nothing was installed" must be true while it sits there; on success
-# the verified agent has replaced it.
+# doing as it goes and why when it stops. On success the verified agent has replaced the bootstrap,
+# which goes. On a failure it stays: it is what can show the report it has just written of it, and
+# send it if the person says so. The next attempt writes over it.
+report_with() { say "to see a report of this, and to send it to us if you choose: sudo $1 report send"; }
 if ! "$AGENT" install; then
-	[ -z "$BOOT" ] || rm -f "$BOOT"
+	report_with "$AGENT"
 	exit 1
 fi
 [ -z "$BOOT" ] || rm -f "$BOOT"
@@ -120,18 +121,22 @@ fi
 command -v systemctl >/dev/null 2>&1 || die "no systemd (this install path targets systemd hosts)"
 say "registering briard with systemd"
 systemctl daemon-reload
+not_started() { die "briard is installed but briard-agent.service did not start. For a report of this that you can send to us: sudo $PREFIX/agent/briard-agent report create"; }
 if [ "$UNIT_DIR" = /etc/systemd/system ]; then
 	# Persistent install: enable (survive reboot) + start now.
 	say "enabling briard-agent (+ the daily update timer)"
-	systemctl enable --now briard-agent.service
+	systemctl enable --now briard-agent.service || not_started
 	systemctl enable --now briard-update.timer
 else
 	# Units in a non-persistent dir (e.g. /run) can't be enabled; just start them.
 	say "starting briard-agent (+ the daily update timer)"
-	systemctl start briard-agent.service briard-update.timer
+	systemctl start briard-agent.service briard-update.timer || not_started
 fi
 
 # ---- 4. the hand-over ----------------------------------------------------------------
 # The installed agent waits for its own node to answer and prints the one-time link to the
 # household's dashboard -- the last thing the installer prints -- or says how to get one.
-exec "$PREFIX/agent/briard-agent" install -wait
+if ! "$PREFIX/agent/briard-agent" install -wait; then
+	report_with "$PREFIX/agent/briard-agent"
+	exit 1
+fi

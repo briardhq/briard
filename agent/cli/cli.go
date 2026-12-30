@@ -14,8 +14,8 @@
 //
 // Most verbs here are injectors: they submit an api.Directive to the running agent over its admin
 // socket and print the terminal outcome, and the agent does the work through the same path the
-// cloud's directives take. The exceptions are deliberate, not gaps: `alerts`, `logs`, `version`,
-// the machine's half of `doctor`, bare `update`, `start`, and `stop` with the agent not answering
+// cloud's directives take. The exceptions are deliberate, not gaps: `alerts`, `logs`, `report`,
+// `version`, the machine's half of `doctor`, bare `update`, `start`, and `stop` with the agent not answering
 // act on or read the node directly, touching no socket, because the situation they exist for is
 // the agent being down — an injector would answer "cannot reach the agent" precisely when the
 // operator most needs an answer. See logs.go.
@@ -96,6 +96,18 @@ var commands = []command{
 			"It exits 1 when something failed. The machine's own checks work with the agent down;\n" +
 			"the agent's are waited on for 30 seconds.",
 		run: runDoctor, probe: []string{"-h"},
+	},
+	{
+		name: "report", args: "[show [<id>] | send [<id>] | create]", group: groupEveryday,
+		synopsis: "read the report of something that failed, and send it to us if you choose",
+		detail: "When an install or an update fails, or the VM your apps run in stops answering, this\n" +
+			"machine writes a report of it: what failed, and what it logged. Your account's name, this\n" +
+			"machine's and your home's are taken out. The last ten are kept, for 14 days, here.\n" +
+			"None is ever sent by itself.\n\n" +
+			"With no arguments: the reports there are. show prints one, the newest unless you name one.\n" +
+			"send prints it and asks before it is sent. create makes one of the machine as it is now,\n" +
+			"for when it does not work and nothing says it failed. Works with the agent down.",
+		run: runReport, probe: []string{"-h"},
 	},
 	{
 		name: "app", args: "install|uninstall|history|undo", group: groupEveryday,

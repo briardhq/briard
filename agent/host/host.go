@@ -577,6 +577,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 		push = notify.Ntfy(cfg.NotifyURL)
 	}
 	n := newAlertStore(AlertStorePath, push, logf)
+	n.failures = newFailureRecorder(cfg, logf)
 	// The restart the install owes (restart.go), before anything: a node whose bridge has not been
 	// through a boot cannot carry the guest, and the start ends cleanly, saying so.
 	if cfg.restartGate(ctx, coldBootSince, n, logf) {
@@ -1997,6 +1998,8 @@ var localOnlyKinds = map[string]bool{
 	api.DirectiveStatus:        true, // ...and asks how it is, as doctor does
 	api.DirectiveDrive:         true, // ...and asks where its files are as a drive, and what opens them
 	api.DirectiveAlertDismiss:  true, // ...and says it has seen an alert
+	api.DirectiveReportShow:    true, // ...and reads what its machine recorded of a failure
+	api.DirectiveReportSend:    true, // ...and sends it, which is nobody else's to press
 	// ...and resizes its own data volume, on its own disk, and ends that
 	api.DirectiveStorageResize:       true,
 	api.DirectiveStorageResizeCancel: true,
@@ -2028,6 +2031,12 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, o origin, r gue
 	}
 	if d.Kind == api.DirectiveAlertDismiss {
 		return applyAlertDismiss(d, n)
+	}
+	if d.Kind == api.DirectiveReportShow {
+		return applyReportShow(ctx, d, FailuresDir)
+	}
+	if d.Kind == api.DirectiveReportSend {
+		return cfg.applyReportSend(ctx, d, FailuresDir, logf)
 	}
 	if d.Kind == api.DirectiveDoctor {
 		return cfg.applyDoctor(ctx, d, r, cs)

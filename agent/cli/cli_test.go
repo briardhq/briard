@@ -287,6 +287,7 @@ func TestEveryCommandIsDocumented(t *testing.T) {
 		"alerts":    groupEveryday,
 		"logs":      groupEveryday,
 		"doctor":    groupEveryday,
+		"report":    groupEveryday,
 		"app":       groupEveryday,
 		"handover":  groupUnlisted, // needs a second machine: the flock, not yet a product
 		"open":      groupEveryday,

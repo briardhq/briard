@@ -61,10 +61,14 @@ type Alert struct {
 // Dismissed is the household's "I have seen this": the record leaves Attention, stays in the
 // history, and a condition stays open. It belongs to the record, not the key, so the key's next
 // record -- the event again, the condition reopened or changed -- asks again.
+//
+// Report names the node's failure record of it, for an alert that says something briard was doing
+// failed: what the household can read and choose to send us. "" for every other alert.
 type Record struct {
 	Alert
 	At        time.Time `json:"at"`
 	Dismissed bool      `json:"dismissed,omitempty"`
+	Report    string    `json:"report,omitempty"`
 }
 
 // OpenNow is what is wrong right now: the latest record of every key whose latest record is an

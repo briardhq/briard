@@ -5,11 +5,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -192,10 +195,24 @@ func runInstall(args []string) int {
 		fmt.Fprint(os.Stderr, "briard install: takes no arguments\n")
 		return 2
 	}
-	say := func(format string, a ...any) { fmt.Printf("briard: "+format+"\n", a...) }
-	fail := func(err error) int { fmt.Fprintf(os.Stderr, "briard: ERROR: %v\n", err); return 1 }
+	// What it prints is kept too, for the report of an install that stops.
+	var printed keptOutput
+	stdout := io.MultiWriter(os.Stdout, &printed)
+	log.SetOutput(io.MultiWriter(os.Stderr, &printed))
+	say := func(format string, a ...any) { fmt.Fprintf(stdout, "briard: "+format+"\n", a...) }
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	fail := func(err error) int {
+		fmt.Fprintf(os.Stderr, "briard: ERROR: %v\n", err)
+		// Recorded for `briard report`, which install.sh names. On Windows Briard Setup runs this,
+		// keeps its output and shows the report itself; an install somebody stopped did not fail.
+		if runtime.GOOS != "windows" && elevated() && ctx.Err() == nil {
+			if rerr := host.RecordInstallFailure(err, printed.String(), *wait); rerr != nil {
+				fmt.Fprintf(os.Stderr, "briard: could not record this failure: %v\n", rerr)
+			}
+		}
+		return 1
+	}
 	if *wait {
 		if err := host.InstallWait(ctx, say); err != nil {
 			return fail(err)
@@ -214,7 +231,7 @@ func runInstall(args []string) int {
 	say("checking host readiness ...")
 	os.Setenv("VIP_ADDR", os.Getenv("BRIARD_VIP_ADDR"))
 	cardCtx, cancel := context.WithTimeout(ctx, cardTimeout)
-	ok := reportcard.Run(cardCtx, os.Stdout)
+	ok := reportcard.Run(cardCtx, stdout)
 	cancel()
 	if !ok {
 		return fail(errors.New("host is not ready (see the fix above); nothing was installed"))
@@ -227,6 +244,25 @@ func runInstall(args []string) int {
 		return host.ExitRestartRequired
 	}
 	return 0
+}
+
+// keptOutput keeps what the installer printed; the say, the log and the card write from more than one
+// goroutine.
+type keptOutput struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (k *keptOutput) Write(p []byte) (int, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.b.Write(p)
+}
+
+func (k *keptOutput) String() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.b.String()
 }
 
 // runUninstall is `briard uninstall`. The flags are parsed here and the work is the host
