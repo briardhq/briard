@@ -85,7 +85,9 @@ let
   # script); the catalog served is the real list, signed with the same key, with no version file
   # beside it: the page offers what the list says is installable, and the install that follows
   # fails closed on the manifest it cannot get.
-  channelEnv = "BRIARD_CHANNEL_URL=http://127.0.0.1:8099 BRIARD_UPDATE_KEYRING=/root/keyring.pem BRIARD_CATALOG_URL=http://127.0.0.1:8099/catalog/latest.json";
+  #
+  # BRIARD_CASA_URL is where a failure report goes: the stub that keeps what arrives.
+  channelEnv = "BRIARD_CHANNEL_URL=http://127.0.0.1:8099 BRIARD_UPDATE_KEYRING=/root/keyring.pem BRIARD_CATALOG_URL=http://127.0.0.1:8099/catalog/latest.json BRIARD_CASA_URL=http://127.0.0.1:8098";
   catalogIndex = "${catalog}/catalog/main.json";
   installScript = ../scripts/install.sh;
 in
@@ -323,6 +325,13 @@ pkgs.testers.runNixOSTest {
     host.succeed(
         f"systemd-run --unit=briard-channel --collect {stub} serve 127.0.0.1:8099 /srv"
     )
+    # The failure reports that arrive, each a file. A report is sent by a press and by nothing else,
+    # so the count is asserted beside every failure below, before its press and after.
+    host.succeed(f"mkdir -p /root/reports && systemd-run --unit=briard-reports --collect {stub} reports 127.0.0.1:8098 /root/reports")
+    import html, re
+    def arrived():
+        return [json.loads(host.succeed(f"cat /root/reports/{i + 1}.json"))
+                for i in range(int(host.succeed("ls /root/reports | wc -l")))]
     host.wait_until_succeeds("curl -sf http://127.0.0.1:8099/briard/stable/linux-amd64/manifest.json -o /dev/null", timeout=30)
     # Assert the shape before relying on it -- manifests signed, artifacts compressed and under the
     # versioned directories only -- so a channel of loose plaintext files, or one with a second
@@ -379,6 +388,18 @@ pkgs.testers.runNixOSTest {
     host.fail("ip link show briard-probe0")  # the probe cleans up after itself
     host.succeed("ip link del briard-vpn0")
 
+    # A failed install says how to see its report and send it, by the bootstrap agent it left: that
+    # line, typed. A no sends nothing; a yes sends the text it printed.
+    m = re.search(r"to send it to us if you choose: sudo (\S+) report send", out)
+    assert m, f"the failed install named no report: {out}"
+    said_no = host.fail(f"echo n | CASA_URL=http://127.0.0.1:8098 {m.group(1)} report send")
+    assert "macvtap could not be created" in said_no, said_no
+    assert arrived() == [], "a report went out with no yes"
+    host.succeed(f"echo y | CASA_URL=http://127.0.0.1:8098 {m.group(1)} report send")
+    [sent] = arrived()
+    assert sent["kind"] == "install" and sent["text"].strip() in said_no, f"what arrived is not what was shown: {sent}\n{said_no}"
+    print("a failed install's report was shown, held at a no, and sent by a yes")
+
     # --- the install on the macvtap substrate: one command -> green ---
     # ⚠️ No BRIARD_NIC: the device is selected from the main table default route, so this install
     # exercises the shipped path rather than being told the answer (the negative cases above keep
@@ -396,7 +417,6 @@ pkgs.testers.runNixOSTest {
     # client, so the reverse proxy is reached by address under the link name, as a browser with
     # mDNS would). It is the only address printed: an "it will answer at" line would name a node
     # still booting.
-    import re
     m = re.search(r"http://(briard\.local)/\?code=([0-9a-f]{64})", install_out)
     assert m, f"the installer printed no one-time link; its closing lines: {install_out.strip().splitlines()[-6:]}"
     install_link_host, install_code = m.group(1), m.group(2)
@@ -602,6 +622,34 @@ pkgs.testers.runNixOSTest {
     assert "no admin port" not in page_after, "the dashboard found no port -- qemu did not expose it to the guest"
     print("the admin port carried the button's directive to the host and the host's refusal back")
 
+    # The failure's report, from the card that shows it: the text is there to read, nothing has gone
+    # by itself, and the press sends that text and no other. A press over a text that is not the one
+    # recorded is refused.
+    def report_pressed(page, name, at, contact=""):
+        before = len(arrived())
+        m = re.search(r'href="/report/([0-9a-f]+)"', page)
+        assert m, f"the failure offers no Report: {page}"
+        ask = f"curl -sS -H 'Host: {name}' -H 'Cookie: {session}' http://{at}/report/{m.group(1)}"
+        shown = client.succeed(ask)
+        text = html.unescape(re.search(r'<pre class="log" id="report-text">(.*?)</pre>', shown, re.S).group(1))
+        digest = re.search(r'name="hash" value="([^"]+)"', shown).group(1)
+        assert len(arrived()) == before, "a report went out before the press"
+        client.succeed(f"{ask} -o /dev/null --data-urlencode hash=0{digest[1:]}x")
+        assert len(arrived()) == before, "a press over another text sent the recorded one"
+        client.succeed(f"{ask} -o /dev/null --data-urlencode hash={digest} --data-urlencode contact={contact}")
+        got = arrived()
+        assert len(got) == before + 1, f"{len(got) - before} report(s) arrived for one press"
+        assert got[-1]["text"] == text, f"what arrived is not what was shown:\n{got[-1]['text']}\n----\n{text}"
+        assert got[-1].get("contact", "") == contact, got[-1]
+        assert f"REF{before + 1}" in client.succeed(ask), "the page does not name the reference"
+        return got[-1]
+    sent = report_pressed(page_after, install_link_host, vip, "ana@example.org")
+    assert sent["kind"] == "upgrade-rolled-back:app-install" and sent["step"] == "home-assistant", sent
+    print(sent["text"])  # read by whoever reads this log: nothing here may name the home
+    named = host.succeed("cat /var/lib/briard/flock-name").strip()
+    assert named not in sent["text"], f"the home's name is in the report:\n{sent['text']}"
+    print("a failed app install's report arrived as it was shown, by the press alone")
+
     # --- The name, and the three identifiers behind it ---
     # One string for the API identity, the guest hostname, DRBD's `on <name>` and the mDNS label
     # would make every install on earth answer to the same name; the asserts below keep them apart.
@@ -652,7 +700,7 @@ pkgs.testers.runNixOSTest {
         "QEMU", "QEMU_DATADIR", "NET_WRAP_BIN",                     # staged here
         "GUEST_IMAGE", "DATA_DISK", "STATE_DISK",                   # image laid here; disks the install makes
     }
-    copied = {"CHANNEL_URL", "UPDATE_KEYRING", "CATALOG_URL"}  # exactly what channelEnv carried
+    copied = {"CHANNEL_URL", "UPDATE_KEYRING", "CATALOG_URL", "CASA_URL"}  # exactly what channelEnv carried
     assert set(keys) == computed | copied, (
         f"config.env is {keys}: unexpected {sorted(set(keys) - computed - copied)}, "
         f"missing {sorted((computed | copied) - set(keys))}"
@@ -1338,6 +1386,10 @@ pkgs.testers.runNixOSTest {
         timeout=60,
     )
     print("the open alert crossed the guest channel and is on the home page")
+    # And its report, from its row.
+    sent = report_pressed(client.succeed("cat /tmp/home.html"), m.group(1), moved)
+    assert sent["kind"] == "updates" and "could not fetch a bootstrap agent" in sent["text"], sent
+    print("a failed update's report arrived as it was shown, by the press alone")
 
     # Put the channel back and clear the unit, so the steps below meet the node they expect.
     host.succeed("mv /root/hidden-agent /srv/briard/stable/linux-amd64/briard-agent")

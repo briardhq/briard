@@ -1,8 +1,15 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"briard.io/agent/reportcard"
+	"briard.io/shared/api"
 )
 
 func TestSaidIsTheLineAsASentence(t *testing.T) {
@@ -141,5 +148,57 @@ func TestEndingFollowsTheExitCode(t *testing.T) {
 	}
 	if p := ending(1, long, log); strings.Count(p.details, "\n") != detailLines-1 {
 		t.Errorf("details keep %d lines; want %d", strings.Count(p.details, "\n")+1, detailLines)
+	}
+}
+
+// The failure page: why first, then the question and the link to the text; a press's outcome is
+// said on it. Nothing from the install's own words is read as a link.
+func TestFailurePage(t *testing.T) {
+	p := failure("The <a href=\"x\">driver</a> did not install.", "", "details")
+	if !p.failed || !p.report || !p.links || p.details != "details" || p.instruction != "The install did not finish" {
+		t.Errorf("failure = %+v", p)
+	}
+	if strings.Count(p.content, "<a ") != 1 || !strings.Contains(p.content, `<a href="report">`) || !strings.HasPrefix(p.content, "The (a href=") {
+		t.Errorf("content = %q; want the report's link alone", p.content)
+	}
+	if p := failure("Why.", notSent(errors.New("no such host")), ""); !p.report || !strings.Contains(p.content, "It was not sent: no such host. You can copy it") {
+		t.Errorf("a send that failed: %+v", p)
+	}
+	if p := sent("Why.", "K7QX"); p.report || p.failed || !strings.Contains(p.content, "K7QX") || !strings.Contains(p.content, `<a href="help">`) {
+		t.Errorf("sent = %+v", p)
+	}
+}
+
+func TestReportOfAFailedInstall(t *testing.T) {
+	var red reportcard.Redactor
+	red.Name("ELENI-PC", "pc")
+	out := "briard: release v6.26122911.ca7a8c1 and its install.ps1 verified\r\n"
+	for i := range 40 {
+		out += fmt.Sprintf("briard: line %d on eleni-pc\r\n", i)
+	}
+	r := newReport("The driver did not install.", "Adding Briard's network adapter ...", out+"briard: ERROR: the driver did not install\r\n", red)
+	if r.Kind != "install" || r.Step != "Adding Briard's network adapter" || r.Release != "v6.26122911.ca7a8c1" || r.OS == "" || r.Contact != "" {
+		t.Errorf("report = %+v", r)
+	}
+	if strings.Contains(strings.ToLower(r.Text), "eleni") || !strings.Contains(r.Text, "line 0 on [pc]") || !strings.Contains(r.Text, "The driver did not install.") {
+		t.Errorf("text = %s", r.Text)
+	}
+	g := glance(r.Text)
+	if !strings.Contains(g, "v6.26122911.ca7a8c1") || !strings.HasSuffix(g, "ERROR: the driver did not install") || strings.Contains(g, "line 3 ") {
+		t.Errorf("glance = %s", g)
+	}
+
+	// What is sent is the file at the press: the person's own changes, and never nothing.
+	path := filepath.Join(t.TempDir(), "r.txt")
+	if _, err := readReport(path); err == nil {
+		t.Error("a report whose file is gone would be sent")
+	}
+	for _, c := range []struct{ file, want string }{{"\ufeffmy words", "my words"}, {" \r\n", ""}, {strings.Repeat("x", api.ReportTextMax+1), ""}} {
+		if err := os.WriteFile(path, []byte(c.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readReport(path); got != c.want || (err == nil) != (c.want != "") {
+			t.Errorf("readReport = %q, %v; want %q", got, err, c.want)
+		}
 	}
 }

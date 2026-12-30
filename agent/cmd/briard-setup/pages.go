@@ -19,6 +19,8 @@ type page struct {
 	details     string // behind "Show details"; none when empty
 	failed      bool   // the error icon rather than Briard's own
 	restart     bool   // Restart now / Later, rather than Close
+	report      bool   // Send and Copy beside Close: a failure with its report
+	links       bool   // content holds links (<a href>)
 	running     bool   // the moving bar, and the one button disabled
 }
 
@@ -92,7 +94,8 @@ const logStamp = "2006/01/02 15:04:05"
 
 // ending is the page the install ends on, from its exit code and the last lines it wrote: 3010
 // is installed with the restart owed, 0 installed and starting, anything else a failure, said in
-// the install's own last words.
+// the install's own last words. This is the page of a failure with no report to send; failure is
+// the one with.
 func ending(code int, tail []string, logPath string) page {
 	switch code {
 	case 3010:
@@ -106,21 +109,62 @@ func ending(code int, tail []string, logPath string) page {
 	case 0:
 		return page{instruction: "Briard is installed", content: "Briard is starting. Open Briard from the Start menu."}
 	}
-	why := reason(tail)
-	if why == "" {
-		why = fmt.Sprintf("The install stopped (exit code %d).", code)
-	}
 	if len(tail) > detailLines {
 		tail = tail[len(tail)-detailLines:]
 	}
 	return page{
-		instruction: "The install did not finish",
-		content: why + "\n\nEverything the install did is in " + logPath + ". To ask for help, open " +
+		instruction: notFinished,
+		content: stopped(code, tail) + "\n\nEverything the install did is in " + logPath + ". To ask for help, open " +
 			helpLink + " and include that file.",
 		details: strings.Join(tail, "\n"),
 		failed:  true,
 	}
 }
+
+const notFinished = "The install did not finish"
+
+// stopped is why the install failed, in a sentence.
+func stopped(code int, tail []string) string {
+	if why := reason(tail); why != "" {
+		return why
+	}
+	return fmt.Sprintf("The install stopped (exit code %d).", code)
+}
+
+// The links a page may hold, by what they open (window_windows.go).
+const (
+	linkReport = "report" // the report's file
+	linkHelp   = "help"   // helpLink
+)
+
+// failure is the page of a failed install: why, and its report to send, copy or leave. note is what
+// became of a press, "" before one: a send that did not arrive, a copy made.
+func failure(why, note, details string) page {
+	content := plain(why) + "\n\nSend a report of this to Briard's developers, so that they can fix it? It holds what the install " +
+		"logged, without your name or this computer's. <a href=\"" + linkReport + "\">Read the report</a>"
+	if note != "" {
+		content += "\n\n" + note
+	}
+	return page{instruction: notFinished, content: content, details: details, failed: true, report: true, links: true}
+}
+
+// notSent is the note of a send that did not arrive.
+func notSent(err error) string {
+	return "It was not sent: " + period(plain(err.Error())) + " You can copy it, and ask in the <a href=\"" + linkHelp + "\">discussions</a>."
+}
+
+// sent is the page after the report arrived.
+func sent(why, reference string) page {
+	return page{
+		instruction: "The report was sent",
+		content: "Its reference is " + plain(reference) + ". Name it if you ask about this in the <a href=\"" + linkHelp +
+			"\">discussions</a>.\n\nThe install did not finish: " + plain(why),
+		links: true,
+	}
+}
+
+// plain keeps a text that came from elsewhere from being read as a link on a page that has some.
+func plain(s string) string { return strings.NewReplacer("<", "(", ">", ")").Replace(s) }
 
 // saidAbove is how install.ps1 names an error the agent has already said.
 const saidAbove = "(the agent said why above)"

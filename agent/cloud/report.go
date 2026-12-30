@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -29,6 +31,9 @@ func SendReport(ctx context.Context, base string, r api.Report) (string, error) 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if ue := (*url.Error)(nil); errors.As(err, &ue) {
+		return "", fmt.Errorf("could not reach %s (%w)", req.URL.Hostname(), ue.Err) // a person reads this
+	}
 	if err != nil {
 		return "", err
 	}

@@ -67,4 +67,8 @@ func TestSendReportFailsWithoutAReference(t *testing.T) {
 		}
 		srv.Close()
 	}
+	if ref, err := SendReport(context.Background(), "http://127.0.0.1:1", api.Report{Text: "x"}); err == nil ||
+		!strings.HasPrefix(err.Error(), "could not reach 127.0.0.1 (") || ref != "" {
+		t.Errorf("nothing there: SendReport = %q, %v", ref, err)
+	}
 }

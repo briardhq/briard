@@ -20,6 +20,8 @@
 //	keygen <privOut> <pubPemOut>          write an Ed25519 seed + the PKIX-PEM release keyring
 //	sign   <privPath> <artifactPath>      print base64(Ed25519 sign(artifact)) — the release signer
 //	serve  <addr> <dir>                   http.FileServer(dir) at addr — the release host
+//	reports <addr> <dir>                  keep every POST's body as dir/<n>.json, n from 1, and
+//	                                      answer the reference REF<n> — who a failure report goes to
 package main
 
 import (
@@ -29,9 +31,11 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -51,6 +55,8 @@ func main() {
 		sign(args[1:])
 	case "serve":
 		serve(args[1:])
+	case "reports":
+		reports(args[1:])
 	default: // ready / slowstop / crash / hang — the candidate
 		trial(args)
 	}
@@ -132,6 +138,27 @@ func serve(a []string) {
 		fatal("serve <addr> <dir>")
 	}
 	must(http.ListenAndServe(a[0], http.FileServer(http.Dir(a[1]))))
+}
+
+// reports stands in for the cloud a failure report is sent to: what arrived, as it arrived.
+func reports(a []string) {
+	if len(a) != 2 {
+		fatal("reports <addr> <dir>")
+	}
+	var mu sync.Mutex
+	n := 0
+	must(http.ListenAndServe(a[0], http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.Method != http.MethodPost {
+			http.Error(w, "POST a report", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		must(os.WriteFile(fmt.Sprintf("%s/%d.json", a[1], n), body, 0o644))
+		fmt.Fprintf(w, `{"reference":"REF%d"}`, n)
+	})))
 }
 
 // block sleeps forever — the healthy agent stays up; systemd's Restart= never fires in

@@ -18,7 +18,8 @@ import (
 func TestOnlyThePressSendsAReport(t *testing.T) {
 	want := map[string][]string{
 		"FailureReportPath": {"agent/cloud/report.go SendReport", "shared/api/api.go"},
-		"SendReport":        {"agent/cloud/report.go SendReport", "agent/host/failure.go SendFailure"},
+		"SendReport": {"agent/cloud/report.go SendReport", "agent/cmd/briard-setup/window_windows.go send",
+			"agent/host/failure.go SendFailure"},
 		"SendFailure": {"agent/cli/report.go runReport", "agent/host/failure.go SendFailure",
 			"agent/host/failure.go applyReportSend"},
 		"applyReportSend": {"agent/host/failure.go applyReportSend", "agent/host/host.go dispatch"},
