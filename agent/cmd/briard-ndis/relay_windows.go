@@ -1,0 +1,430 @@
+package main
+
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"maps"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sys/windows"
+
+	"briard.io/agent/nic"
+)
+
+// relay is the running program: the driver, the guest's two cards, and what the agent asked for.
+type relay struct {
+	prefix string // Briard's directory
+
+	dev  atomic.Pointer[driver]
+	said string // the last thing look said, so that it says a thing once
+
+	mu    sync.Mutex // the shape, and what the driver was told of it
+	shape *shape
+	rules int  // how many lines the driver was last given
+	taken int  // how often another program had taken the driver, since count last said
+	deaf  bool // the card does not say what its packet filter is: it was set once
+
+	spec  nic.NdisSpec
+	links [linkCount]link
+	n     counts
+}
+
+// link is one of the guest's cards: qemu's connection to it, each frame with its size before it in
+// 4 bytes, and what waits to be written there.
+type link struct {
+	sock string
+	conn atomic.Pointer[conn]
+}
+
+type conn struct {
+	net.Conn
+	out chan []byte
+}
+
+// counts is what was moved since the start.
+type counts struct {
+	handed, toGuest, dropped, toWire, toPC, failed, badSize atomic.Int64
+}
+
+const (
+	lookEvery  = 2 * time.Second // the card, the driver, the agent's file and Windows' crash dumps
+	countEvery = time.Hour
+)
+
+func newRelay(prefix string) *relay {
+	r := &relay{prefix: prefix}
+	r.links[systemLink].sock = filepath.Join(prefix, nic.NdisSystemNIC)
+	r.links[serviceLink].sock = filepath.Join(prefix, nic.NdisServiceNIC)
+	return r
+}
+
+// run serves until it fails, or until there is a reason to let go of the driver, which only the end
+// of the process does (driver): the service manager then starts it again, to wait.
+func (r *relay) run() error {
+	crashes := &crashLog{path: filepath.Join(r.prefix, nic.NdisCrashFile), dir: dumpDir(), version: driverVersion}
+	for i := range r.links {
+		l := &r.links[i]
+		if err := os.MkdirAll(filepath.Dir(l.sock), 0o755); err != nil {
+			return err
+		}
+		os.Remove(l.sock)
+		ln, err := net.Listen("unix", l.sock)
+		if err != nil {
+			return err
+		}
+		go r.accept(i, ln)
+	}
+	tick := time.NewTicker(lookEvery)
+	defer tick.Stop()
+	counted, unread := time.Now(), ""
+	for ; ; <-tick.C {
+		// Before the driver is touched: this start may be the one after a crash. And at every look,
+		// because Windows writes a crash's dump some seconds after this program has started.
+		if err := crashes.look(time.Now()); err != nil {
+			if s := err.Error(); s != unread { // not say's: another condition may last beside it
+				unread = s
+				log.Printf("reading Windows' crash dumps: %s", s)
+			}
+		}
+		if time.Since(counted) >= countEvery {
+			counted = time.Now()
+			r.count()
+		}
+		wanted := r.readSpec()
+		if wanted && crashes.StoodDown(r.spec.Retry) {
+			r.say("Windows has crashed " + driverFile + " too often; leaving it alone until somebody asks for it again")
+			wanted = false
+		}
+		if !wanted {
+			if r.dev.Load() != nil {
+				return errors.New("ending, to let go of the driver")
+			}
+			continue
+		}
+		if err := r.look(); err != nil {
+			return err
+		}
+	}
+}
+
+// say logs a condition that lasts, once.
+func (r *relay) say(s string) {
+	if s != r.said {
+		r.said = s
+		log.Print(s)
+	}
+}
+
+func (r *relay) count() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	log.Printf("handed %d: to guest %d (dropped %d), to wire %d, to PC %d, failed %d, of a wrong size %d; taken back from another program %d times",
+		r.n.handed.Load(), r.n.toGuest.Load(), r.n.dropped.Load(), r.n.toWire.Load(), r.n.toPC.Load(),
+		r.n.failed.Load(), r.n.badSize.Load(), r.taken)
+	r.taken = 0
+}
+
+// readSpec takes up what the agent's file asks for, and says whether that is anything. A file that
+// does not read or does not make sense changes nothing: the guest keeps the network it has.
+func (r *relay) readSpec() bool {
+	var spec nic.NdisSpec
+	b, err := os.ReadFile(filepath.Join(r.prefix, nic.NdisSpecFile))
+	if err == nil {
+		err = json.Unmarshal(b, &spec)
+	} else if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		r.say("what the agent asks for: " + err.Error())
+		return r.spec.Card != ""
+	}
+	if spec.Card == "" {
+		r.spec = spec
+		return false
+	}
+	sh, err := newShape(spec)
+	if err != nil {
+		r.say("what the agent asks for: " + err.Error())
+		return r.spec.Card != ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.shape == nil || !sameSpec(r.spec, spec) {
+		log.Printf("asked to serve over %s, shared MAC %v; the guest is %s %v and %s %v", spec.Card, spec.SharedMAC,
+			spec.SystemLink.MAC, spec.SystemLink.Addrs, spec.ServiceLink.MAC, spec.ServiceLink.Addrs)
+		if r.shape != nil {
+			sh.pc, sh.own, sh.learned, sh.clock = r.shape.pc, r.shape.own, r.shape.learned, r.shape.clock
+		}
+		r.shape = sh
+		r.deaf = false // the packet filter may be another
+		r.instruct()
+	}
+	r.spec = spec
+	return true
+}
+
+func sameSpec(a, b nic.NdisSpec) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+// ownAddrs is what this PC holds on any of its cards.
+func ownAddrs() map[netip.Addr]bool {
+	own := map[netip.Addr]bool{}
+	as, _ := net.InterfaceAddrs()
+	for _, a := range as {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			own[p.Addr()] = true
+		}
+	}
+	return own
+}
+
+// look holds the program on its card: a card that went and came back, or that was reset, is a new
+// one to the driver, and has forgotten what to pass up.
+func (r *relay) look() error {
+	d := r.dev.Load()
+	if d == nil {
+		var err error
+		if d, err = openDriver(); err != nil {
+			r.say("WinpkFilter's driver: " + err.Error())
+			return nil
+		}
+		r.dev.Store(d)
+		go r.fromCard(d)
+	}
+	id, m, err := d.card(r.spec.Card)
+	if err != nil {
+		return err // the driver is not the one this handle is on
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if own := ownAddrs(); !maps.Equal(own, r.shape.own) {
+		r.shape.own = own
+		r.instruct()
+	}
+	if id == 0 {
+		d.id.Store(0)
+		r.say("the card " + r.spec.Card + " is not there")
+		return nil
+	}
+	if m != r.shape.pc {
+		log.Printf("the card's MAC is %s", net.HardwareAddr(m[:]))
+		r.shape.pc = m
+		r.instruct()
+	}
+	fresh := id != d.id.Load()
+	taken := !fresh && !d.ours(r.rules)
+	if fresh || taken {
+		if err := d.attach(id); err != nil {
+			r.say("listening on the card: " + err.Error())
+			return nil
+		}
+		r.said = ""
+		if fresh {
+			log.Printf("listening on the card (%#x)", id)
+		} else if r.taken++; r.taken == 1 { // two programs at it would go on all day
+			log.Print("another program took the driver; taking it back, now and whenever it does")
+		}
+		r.instruct()
+		r.deaf = false
+	}
+	if r.deaf {
+		return nil
+	}
+	want := uint32(filterOwn)
+	if r.shape.shared {
+		want = filterShared
+	}
+	if was, err := d.hear(want); err != nil {
+		log.Printf("%v; it was set to %#x, and is not looked at again", err, want)
+		r.deaf = true
+	} else if was&want != want {
+		log.Printf("packet filter was %#x, now %#x", was, was|want)
+	}
+	return nil
+}
+
+// instruct gives the driver the rules for the guest as it is known now. The caller holds mu.
+func (r *relay) instruct() {
+	d := r.dev.Load()
+	if d == nil || d.id.Load() == 0 {
+		return
+	}
+	rs := r.shape.rules()
+	if err := d.table(rs); err != nil {
+		log.Print(err)
+		return
+	}
+	r.rules = len(rs)
+}
+
+// fromCard carries what the card received, and what this PC sent, to the guest.
+func (r *relay) fromCard(d *driver) {
+	in := newFrames()
+	for {
+		windows.WaitForSingleObject(d.event, 100)
+		for {
+			n := d.read(in)
+			if n == 0 {
+				break
+			}
+			r.n.handed.Add(int64(n))
+			var out [linkCount][]byte
+			var k [linkCount]int64
+			r.mu.Lock()
+			for i := range n {
+				b := in.slot(i)
+				size := int(le.Uint32(b[20:]))
+				if size < 14 || size > maxFrame {
+					r.n.badSize.Add(1)
+					continue
+				}
+				f := b[headSize:][:size]
+				to := r.shape.toGuest(f, le.Uint32(b[16:])&flagSent != 0)
+				for l := range out {
+					if to&(1<<l) != 0 {
+						out[l] = append(binary.BigEndian.AppendUint32(out[l], uint32(size)), f...)
+						k[l]++
+					}
+				}
+			}
+			r.mu.Unlock()
+			for l := range out {
+				r.give(l, out[l], k[l])
+			}
+		}
+	}
+}
+
+// give queues k frames for one of the guest's cards. A guest that is not reading loses them, as a
+// card with a full queue drops.
+func (r *relay) give(link int, b []byte, k int64) {
+	if k == 0 {
+		return
+	}
+	if c := r.links[link].conn.Load(); c != nil {
+		select {
+		case c.out <- b:
+			r.n.toGuest.Add(k)
+			return
+		default:
+		}
+	}
+	r.n.dropped.Add(k)
+}
+
+// accept gives a card of the guest's to each new connection of qemu's; the one before it ends.
+func (r *relay) accept(link int, ln net.Listener) {
+	for {
+		nc, err := ln.Accept()
+		if err != nil {
+			log.Fatalf("%s: %v", ln.Addr(), err) // the service manager starts it again
+		}
+		c := &conn{nc, make(chan []byte, 64)}
+		if was := r.links[link].conn.Swap(c); was != nil {
+			was.Close()
+		}
+		log.Printf("qemu connected to %s", filepath.Base(ln.Addr().String()))
+		done := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case b := <-c.out:
+					if _, err := c.Write(b); err != nil {
+						c.Close()
+						return
+					}
+				case <-done:
+					return
+				}
+			}
+		}()
+		go func() {
+			err := r.fromGuest(link, c)
+			close(done)
+			r.links[link].conn.CompareAndSwap(c, nil)
+			c.Close()
+			log.Printf("qemu gone from %s: %v", filepath.Base(ln.Addr().String()), err)
+		}()
+	}
+}
+
+// fromGuest carries what one of the guest's cards sends out of the PC's card, up to this PC and to
+// the guest's other card, all that is waiting in one call.
+func (r *relay) fromGuest(link int, c io.Reader) error {
+	in := bufio.NewReaderSize(c, batch*(4+maxFrame))
+	wire, host := newFrames(), newFrames()
+	f := make([]byte, maxFrame)
+	for {
+		w, h := 0, 0
+		// In the for line, so that a frame that is skipped cannot leave the ones before it waiting.
+		for more := true; more; more = w < batch && h < batch && in.Buffered() >= 4 {
+			head, err := in.Peek(4)
+			if err != nil {
+				return err
+			}
+			size := int(binary.BigEndian.Uint32(head))
+			in.Discard(4)
+			if size < 14 || size > maxFrame {
+				if size > 1<<20 {
+					return errors.New("the stream is not frames")
+				}
+				r.n.badSize.Add(1)
+				in.Discard(size)
+				continue
+			}
+			if _, err := io.ReadFull(in, f[:size]); err != nil {
+				return err
+			}
+			r.mu.Lock()
+			if r.shape == nil {
+				r.mu.Unlock()
+				continue // the agent has not said who the guest is
+			}
+			links, toWire, toPC := r.shape.fromGuest(link, f[:size])
+			if toWire {
+				if r.shape.learn(link, f[:size]) && r.shape.shared {
+					r.instruct()
+				}
+				r.shape.dress(wire.put(w, f[:size], sendToCard))
+				w++
+			}
+			r.mu.Unlock()
+			if toPC {
+				host.put(h, f[:size], sendToPC)
+				h++
+			}
+			for l := range linkCount {
+				if links&(1<<l) != 0 {
+					r.give(l, append(binary.BigEndian.AppendUint32(nil, uint32(size)), f[:size]...), 1)
+				}
+			}
+		}
+		r.send(sendToCard, wire, w, &r.n.toWire)
+		r.send(sendToPC, host, h, &r.n.toPC)
+	}
+}
+
+func (r *relay) send(code uint32, q *frames, n int, count *atomic.Int64) {
+	if n == 0 {
+		return
+	}
+	if d := r.dev.Load(); d == nil || d.id.Load() == 0 || d.send(code, q, n) != nil {
+		r.n.failed.Add(int64(n))
+		return
+	}
+	count.Add(int64(n))
+}

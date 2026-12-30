@@ -105,6 +105,14 @@ The adjective and animal lists a flock's name is drawn from, in
 (Apache-2.0): snapshotted from it and curated, then copied into this repository rather than
 imported, so they compile into the agent with no dependency on that module.
 
+## WinpkFilter's library — MIT
+
+`briard-ndis.exe` speaks to WinpkFilter's Windows driver by the control codes and the memory layouts of
+its library, [`github.com/wiresock/ndisapi`](https://github.com/wiresock/ndisapi) (MIT, Copyright (c)
+2018 Vadim Smirnov), written out in
+[`agent/cmd/briard-ndis/driver_windows.go`](agent/cmd/briard-ndis/driver_windows.go). No file of the
+library is compiled in.
+
 ## The dashboard's stylesheet, script and icons — MIT, 0BSD, ISC
 
 The household dashboard's one stylesheet, `dashboard/static/app.css`, and its one script are built and fetched ahead of time by

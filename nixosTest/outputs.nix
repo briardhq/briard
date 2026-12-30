@@ -712,6 +712,9 @@ in
     agent-windows = pkgs.callPackage ../agent/package.nix { version = agentVersion; goos = "windows"; winres = "agent/cmd/briard-agent/briard-agent.rc"; };
     # The notification-area icon beside it, a GUI program: no console window opens at logon.
     tray-windows = pkgs.callPackage ../agent/package.nix { subPackage = "agent/cmd/briard-tray"; version = agentVersion; goos = "windows"; gui = true; winres = "agent/cmd/briard-tray/briard-tray.rc"; };
+    # The guest's network on Windows over WinpkFilter's driver, a Windows service beside the agent. In no
+    # release yet: nothing installs it.
+    ndis-windows = pkgs.callPackage ../agent/package.nix { subPackage = "agent/cmd/briard-ndis"; version = agentVersion; goos = "windows"; winres = "agent/cmd/briard-ndis/briard-ndis.rc"; };
     # The Store's installer stub, a GUI program too: `publish-release.sh setup` appends a published
     # windows arm to it.
     setup-windows = pkgs.callPackage ../agent/package.nix { subPackage = "agent/cmd/briard-setup"; version = agentVersion; goos = "windows"; gui = true; winres = "agent/cmd/briard-setup/briard-setup.rc"; };

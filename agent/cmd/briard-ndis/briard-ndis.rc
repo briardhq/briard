@@ -1,0 +1,5 @@
+// briard-ndis's resources: what every Windows program of Briard's carries (../briard.rc). No
+// manifest: it shows nothing and asks for nothing, and the service manager starts it.
+#define DESCRIPTION "Briard network"
+#define FILENAME "briard-ndis.exe"
+#include "../briard.rc"
