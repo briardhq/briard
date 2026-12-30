@@ -763,6 +763,9 @@ func (w Wish) Form() url.Values {
 // no node name ride it, and it is served outside the managed channel.
 const FailureReportPath = "/v1/failure"
 
+// ReportKeptFor is how long a machine keeps a failure record for somebody to send.
+const ReportKeptFor = 14 * 24 * time.Hour
+
 // The bounds of a report, which the sender keeps and the receiver enforces.
 const (
 	ReportTextMax    = 200_000 // bytes of Text

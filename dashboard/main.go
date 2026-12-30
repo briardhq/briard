@@ -348,6 +348,12 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.dismissAlert(w, r)
+	case strings.HasPrefix(r.URL.Path, reportPath) && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		if _, ok := a.session(r); !ok {
+			a.refuse(w, r)
+			return
+		}
+		a.report(w, r, strings.TrimPrefix(r.URL.Path, reportPath))
 	case r.URL.Path == "/install" && r.Method == http.MethodPost:
 		if _, ok := a.session(r); !ok {
 			a.refuse(w, r)

@@ -25,7 +25,7 @@ var components = map[string]bool{
 // has no name for.
 var parts = map[string]bool{
 	"topbar": true, "page": true, "page-head": true, "tiles": true, "wide": true, "group-title": true,
-	"note": true, "ok": true, "when": true, "key": true, "code": true, "app-icon": true,
+	"note": true, "ok": true, "when": true, "key": true, "code": true, "app-icon": true, "log": true,
 	"history": true, "moment": true, "day": true, "time": true, "node": true, "what": true, "bad": true, "undo": true, "more": true, "phone": true, "qr": true, "scan": true, "settings": true, "steps": true,
 }
 

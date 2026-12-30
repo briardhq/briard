@@ -123,7 +123,7 @@ func TestRecordsAreKeptForTwoWeeksAndTenDeep(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	put("old", FailureKeptFor+time.Hour)
+	put("old", api.ReportKeptFor+time.Hour)
 	for i := range 12 {
 		put(fmt.Sprintf("r%02d", i), time.Duration(20-i)*time.Hour)
 	}

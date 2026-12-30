@@ -173,6 +173,7 @@ type install struct {
 	Done    bool
 	Failed  bool
 	Detail  string
+	Report  string // the host's record of the failure, "" for a refusal (report.go)
 	// Set is the act this install is part of, in the host's order (requestInstallSet); nil for
 	// one app alone.
 	Set []string
@@ -188,6 +189,7 @@ type installView struct {
 	Failed  bool
 	Waiting bool
 	Detail  string
+	Report  string
 	Since   string
 	// Progress is the pull so far; nil when no download is on: the host clears its record once
 	// the images are in, and an image already here is never downloaded.
@@ -243,7 +245,7 @@ func (a *app) requestInstall(w http.ResponseWriter, r *http.Request, name string
 		case err != nil:
 			st.Failed, st.Detail = true, err.Error()
 		case o.State != api.OutcomeDone:
-			st.Failed, st.Detail = true, o.Detail
+			st.Failed, st.Detail, st.Report = true, o.Detail, o.Report
 		}
 		log.Printf("dashboard: install %s (update=%v): outcome=%+v err=%v", name, update, o, err)
 	}()
@@ -317,7 +319,7 @@ func (a *app) requestInstallSet(w http.ResponseWriter, r *http.Request, picked [
 			case !tried:
 				delete(a.installs, n)
 			case n == failed:
-				st.Done, st.Failed, st.Detail = true, true, why
+				st.Done, st.Failed, st.Detail, st.Report = true, true, why, o.Report
 				tried = false
 			default:
 				st.Done = true
@@ -343,7 +345,7 @@ func (a *app) installState(name string, routed, offered bool) *installView {
 		return nil
 	}
 	v := &installView{Running: !st.Done, Update: st.Update, Updated: st.Done && !st.Failed && st.Update,
-		Failed: st.Failed, Detail: st.Detail, Since: st.Started.In(zone()).Format("15:04")}
+		Failed: st.Failed, Detail: st.Detail, Report: st.Report, Since: st.Started.In(zone()).Format("15:04")}
 	if v.Running && st.Set != nil {
 		// The host installs a set in its order, so the table says where it is: a member it lists
 		// is installed (its own card shows it); of the rest the first is on its way and the others

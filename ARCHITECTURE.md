@@ -272,7 +272,7 @@ you set an `ntfy` topic (`NOTIFY_URL` in `config.env`) — your phone. Nothing i
 the floor. Nothing on the critical path to serving your smart home requires reaching us.
 
 What you install here goes further: it **reports nothing on its own**. No account, no
-telemetry, nothing periodic. A free install contacts us in exactly three ways, all of them code
+telemetry, nothing periodic. A free install contacts us in exactly four ways, all of them code
 you can read in this tree:
 
 - It downloads signed files from the same static channel the installer used: the daily update
@@ -286,6 +286,12 @@ you can read in this tree:
   once however often you press. We store the app, the code and the time, never your address,
   and forget the code after 30 days. Taking the wish back sends nothing, and the button says
   what it sends before you press it.
+- When something fails and you press **Send** on its report (or answer yes to
+  `briard report send`), your machine sends us the text that page shows you (`shared/api`
+  `Report`): what failed, and what Briard logged. The names of your account, your computer and
+  your home are taken out before you are shown it, and what your apps log is never in it. A
+  report waits on your machine until you send it, and is deleted there after 14 days; nothing
+  sends one by itself, and `internal/arch` has a test that says so.
 
 Nothing else leaves. You can verify that claim rather than trust it — the whole agent is here.
 
@@ -294,7 +300,8 @@ request logs give a per-day, per-file count of successful fetches. Nothing else 
 nothing in that log identifies you. The count is deliberately **not de-duplicated** — telling a
 returning visitor from a new one would mean tracking someone — so it over-counts, and we would
 rather say that than imply a precision we did not earn. Briard itself never reports a download:
-once installed, it calls home only for a `briard.casa` name you chose or a wish you pressed.
+once installed, it calls home only for a `briard.casa` name you chose, a wish you pressed or a
+report you sent.
 
 A managed tier — where we operate the machines and are on the hook for them — is the one
 case where minimal health signals leave the house. What may ever be sent is a **closed

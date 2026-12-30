@@ -67,6 +67,14 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 @keyframes sliding { from { background-position: 0 0; } to { background-position: 100% 0; } }
 /* In a row the bar is under the line that says what the app does. */
 .item progress { @apply mt-2; }
+/* THE LOG: a report's text, as it was written, in a window of its own height. */
+.log { @apply font-mono text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto mt-2 p-3 rounded-md bg-muted; }
+details:has(> .log) > summary { @apply text-sm cursor-default w-fit; }
+details:has(> .log) > summary > svg { @apply inline size-4 -mt-0.5; transition: rotate .15s; }
+details:has(> .log)[open] > summary > svg { rotate: 90deg; }
+.dialog section > * + details, .dialog section > details + *, .dialog section > .note { @apply mt-3; }
+/* A link that is a button is greyed while its answer is on the way, as a pressed button is. */
+a.btn[class~="htmx-request"] { opacity: .5; pointer-events: none; }
 /* THE KEY: one click selects the whole of it -- the page is plain http, where the clipboard
    API is not offered. The join code is the same shape, larger. */
 .key { @apply font-mono text-base tracking-wide select-all break-all text-foreground; }

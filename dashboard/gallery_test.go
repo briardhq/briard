@@ -719,6 +719,32 @@ var galleryStates = []galleryState{
 			})
 			return activity(t, r, c, port)
 		}},
+	{"activity-report", "The activity page with failures the machine recorded: Report on the alert, beside its Dismiss, and on both rows.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			everyday(t, r)
+			install := galleryAlert(-24*time.Hour, "upgrade-rolled-back:app-install", notify.Event, notify.Info, "Briard: app install failed", "mealie: app install to 3.1.0 failed; nothing changed — warm image (briard-mealie-app.image): connection reset by peer")
+			updates := galleryAlert(-40*time.Minute, "updates", notify.Open, notify.Warning, "Briard has stopped updating", "The last three updates of Briard did not finish.")
+			install.Report, updates.Report = "a1b2c3", "d4e5f6"
+			r.hostPushes(t, []notify.Record{install, updates})
+			return activity(t, r, c, port)
+		}},
+	{"report", "Report without a script, as a page (with one, a dialog over the page): what it holds in a line, the text in a closed fold, the address for an answer, Copy and Send.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			r.app.port = testReport()
+			return "/report/a1b2c3", c
+		}},
+	{"report-not-sent", "A send that did not arrive: why, and the Copy that is left.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			p := testReport()
+			p.fail = "the report was not sent: dial tcp: lookup api.briard.io: no such host"
+			r.app.port = p
+			return "/report/a1b2c3?hash=h1&contact=ana%40example.org", c
+		}},
+	{"report-sent", "A report that was sent: its reference.",
+		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
+			r.app.port = testReport()
+			return "/report/a1b2c3?hash=h1", c
+		}},
 	{"activity-empty", "The activity page on a host that pushed nothing.",
 		func(t *testing.T, r *rig, c *http.Cookie, port *fakePort) (string, *http.Cookie) {
 			return activity(t, r, c, port)
@@ -864,9 +890,9 @@ func TestGallery(t *testing.T) {
 			path, cookie := s.render(t, r, c, port)
 			method := "GET"
 			var body io.Reader
-			if p, form, ok := strings.Cut(path, "?"); ok && (p == "/undo" || p == "/uninstall" || strings.HasPrefix(p, "/phone/")) {
-				// A confirm page and On your phone answer a POST; the form is carried in the
-				// query here only to keep the table's shape.
+			if p, form, ok := strings.Cut(path, "?"); ok && (p == "/undo" || p == "/uninstall" || strings.HasPrefix(p, "/phone/") || strings.HasPrefix(p, reportPath)) {
+				// A confirm page, On your phone and a report's Send answer a POST; the form is
+				// carried in the query here only to keep the table's shape.
 				method, body, path = "POST", strings.NewReader(form), p
 			}
 			req, _ := http.NewRequest(method, r.srv.URL+path, body)

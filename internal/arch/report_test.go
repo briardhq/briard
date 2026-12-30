@@ -23,7 +23,8 @@ func TestOnlyThePressSendsAReport(t *testing.T) {
 			"agent/host/failure.go applyReportSend"},
 		"applyReportSend": {"agent/host/failure.go applyReportSend", "agent/host/host.go dispatch"},
 		"DirectiveReportSend": {"agent/host/acts.go", "agent/host/adminport.go guestMayAsk", "agent/host/host.go",
-			"agent/host/host.go dispatch", "shared/api/api.go"},
+			"agent/host/host.go dispatch", "dashboard/report.go sendReport", "shared/api/api.go"},
+		"sendReport": {"dashboard/report.go report", "dashboard/report.go sendReport"},
 	}
 	root := moduleRoot(t)
 	got := map[string][]string{}

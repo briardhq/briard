@@ -35,12 +35,9 @@ import (
 // FailuresDir is where they are kept, node-local beside the alert store.
 var FailuresDir = filepath.Join(stateDir, "reports")
 
-// failuresKept and FailureKeptFor bound them: a failure older than two weeks is not one anybody is
-// still asking about.
-const (
-	failuresKept   = 10
-	FailureKeptFor = 14 * 24 * time.Hour
-)
+// failuresKept bounds them beside api.ReportKeptFor: a failure older than two weeks is not one
+// anybody is still asking about.
+const failuresKept = 10
 
 // Failure is one record. ID names it on this machine and is never sent.
 type Failure struct {
@@ -89,7 +86,7 @@ func ReadFailures(dir string) ([]Failure, error) {
 			continue
 		}
 		var f Failure
-		if json.Unmarshal(b, &f) == nil && f.ID+".json" == e.Name() && time.Since(f.At) < FailureKeptFor {
+		if json.Unmarshal(b, &f) == nil && f.ID+".json" == e.Name() && time.Since(f.At) < api.ReportKeptFor {
 			out = append(out, f)
 		}
 	}

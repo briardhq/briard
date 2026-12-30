@@ -1,0 +1,19 @@
+{{/* REPORT (report.go): what this machine recorded of a failure, in a dialog over the page, or as a
+     page of its own without a script. The button is a link, so that it may stand in a card that is
+     itself a form. The text is in a closed fold: there for whoever wants to read it, and in nobody
+     else's way. */}}
+{{define "report-button"}}<a class="btn" data-variant="ghost" data-size="sm" href="/report/{{.}}" hx-get="/report/{{.}}" hx-target="body" hx-swap="beforeend" hx-sync="this:drop">Report</a>{{end}}
+
+{{define "report-body"}}{{if not .Text}}<p>{{.Error}}</p>{{else}}
+  {{if .Sent}}<p class="ok">Sent. Its reference is <span class="key">{{.Sent}}</span></p><p class="note">Name it if you ask about this in the <a href="https://github.com/briardhq/briard/discussions" target="_blank" rel="noopener noreferrer">discussions</a>.</p>
+  {{else}}{{with .Error}}<p class="bad">{{.}}</p>{{end}}<p>{{.Title}}, {{.When}}. Send this to Briard's developers, so that they can fix it?</p>
+  <p class="note">It holds what Briard logged on this machine, without your name, your home's or this computer's. It holds nothing your apps keep.</p>{{end}}
+  <details><summary>The report {{template "icon-more"}}</summary><pre class="log" id="report-text">{{.Text}}</pre></details>
+  {{if not .Sent}}<form method="post" action="/report/{{.ID}}" hx-post="/report/{{.ID}}" hx-target="closest dialog" hx-swap="outerHTML" hx-disabled-elt="#report-send" class="field" id="report-form"><input type="hidden" name="hash" value="{{.Hash}}"><label class="label" for="report-contact">Your email, if you want an answer</label><input class="input" id="report-contact" name="contact" type="email" maxlength="200" value="{{.Contact}}"></form>{{end}}{{end}}{{end}}
+{{define "report-buttons"}}{{if .Text}}<button type="button" class="btn" data-variant="outline" data-copy="report-text">Copy</button>{{if not .Sent}}<button type="submit" class="btn" form="report-form" id="report-send">Send</button>{{end}}{{end}}{{end}}
+
+{{define "report-dialog"}}<dialog class="dialog" aria-labelledby="report-title"><div><header><h2 id="report-title">Report</h2></header><section>{{template "report-body" .}}</section><footer><form method="dialog"><button type="submit" class="btn" data-variant="outline" autofocus>Close</button></form>{{template "report-buttons" .}}</footer></div></dialog>{{end}}
+{{define "report-page"}}{{template "head" (shell "activity" false)}}
+<header class="page-head"><h1>Report</h1></header>
+<div class="tiles"><div class="card wide"><section>{{template "report-body" .}}</section><footer><a class="btn" data-variant="outline" href="/activity">Close</a>{{template "report-buttons" .}}</footer></div></div>
+{{template "foot" (shell "activity" false)}}{{end}}

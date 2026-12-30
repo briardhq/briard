@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"briard.io/agent/host"
+	"briard.io/shared/api"
 )
 
 // `briard report`: the failure records this machine keeps (agent/host/failure.go), read, and sent to
@@ -114,5 +115,5 @@ func listReports(stdout io.Writer, fails []host.Failure) {
 		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", f.ID, f.At.Local().Format("2006-01-02 15:04"), title, sent)
 	}
 	fmt.Fprintf(stdout, "\n`briard report show <id>` prints one, and `briard report send <id>` asks before it sends it.\nKept %d days; none is sent by itself.\n",
-		int(host.FailureKeptFor/(24*time.Hour)))
+		int(api.ReportKeptFor/(24*time.Hour)))
 }

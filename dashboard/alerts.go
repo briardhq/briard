@@ -53,6 +53,7 @@ type alertRow struct {
 	Event    bool // happened, rather than holds: no "since"
 	Title    string
 	Body     string
+	Report   string // its failure record on the host, "" for none (report.go)
 }
 
 // readAlerts is the host's copy, or nil when it never pushed one or it cannot be read.
@@ -80,8 +81,12 @@ func (a *app) alertsState() *alertsView {
 		return nil
 	}
 	row := func(r notify.Record) alertRow {
-		return alertRow{Key: r.Key, At: r.At.Format(time.RFC3339Nano), When: r.At.In(zone()).Format("2 Jan 15:04"),
+		v := alertRow{Key: r.Key, At: r.At.Format(time.RFC3339Nano), When: r.At.In(zone()).Format("2 Jan 15:04"),
 			Severity: string(r.Severity), Resolved: r.Kind == notify.Resolved, Event: r.Kind == notify.Event, Title: r.Title, Body: r.Body}
+		if a.now().Sub(r.At) < api.ReportKeptFor {
+			v.Report = r.Report
+		}
+		return v
 	}
 	v := &alertsView{}
 	for _, r := range notify.Attention(recs) {
