@@ -122,6 +122,9 @@ pkgs.testers.runNixOSTest {
       # A machine that speaks mDNS, for the containers' `.local` names (11): avahi-resolve is a
       # client of this daemon, and nssmdns4 is how curl resolves one.
       services.avahi = { enable = true; nssmdns4 = true; };
+      # openresolv sends this daemon a HUP as soon as its pid file exists; one that lands before its
+      # handler does ends it, which systemd counts as a clean exit and leaves.
+      systemd.services.avahi-daemon.serviceConfig.Restart = "always";
     };
 
   testScript = ''

@@ -139,6 +139,9 @@ pkgs.testers.runNixOSTest {
         # reaches the guest over the private link and is answered there; a curl by name proves the
         # household gesture works.
         services.avahi = { enable = true; nssmdns4 = true; };
+        # openresolv sends this daemon a HUP as soon as its pid file exists; one that lands before its
+        # handler does ends it, which systemd counts as a clean exit and leaves.
+        systemd.services.avahi-daemon.serviceConfig.Restart = "always";
       };
 
     # The off-box client that must reach the VIP through the guest's macvtap.
@@ -159,6 +162,9 @@ pkgs.testers.runNixOSTest {
         # nowhere. nssmdns4 puts `mdns4_minimal` into nsswitch: the resolver measured on the real
         # Ubuntu desktop, and the reason the published name is single-label.
         services.avahi = { enable = true; nssmdns4 = true; };
+        # openresolv sends this daemon a HUP as soon as its pid file exists; one that lands before its
+        # handler does ends it, which systemd counts as a clean exit and leaves.
+        systemd.services.avahi-daemon.serviceConfig.Restart = "always";
       };
 
     # The router, so the service address comes from DHCP (the product default), not from an

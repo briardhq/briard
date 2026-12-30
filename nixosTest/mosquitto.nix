@@ -54,6 +54,9 @@ let
       # the dependency visible, as the install-macvtap client does, rather than inherited from
       # whatever the product ships.
       services.avahi = { enable = true; nssmdns4 = true; };
+      # openresolv sends this daemon a HUP as soon as its pid file exists; one that lands before its
+      # handler does ends it, which systemd counts as a clean exit and leaves.
+      systemd.services.avahi-daemon.serviceConfig.Restart = "always";
     };
 in
 pkgs.testers.runNixOSTest {
