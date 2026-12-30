@@ -126,7 +126,11 @@ func (cfg Config) finishHoldOff(ctx context.Context, local <-chan localRequest, 
 	wait = wait.Round(time.Second)
 	logf("install: could not finish the install (%v); retrying in %s", cause, wait)
 	body := "Briard's first start downloads the rest of the install from get.briard.io and could not reach it: " + cause.Error() +
-		". It tries again in " + wait.String() + "; check this computer's internet connection."
+		". It tries again in " + wait.String()
+	if !strings.Contains(cause.Error(), install.PauseScanning) { // which says what to do itself
+		body += "; check this computer's internet connection"
+	}
+	body += "."
 	if retryAfter(cause) == finishRetryRefused {
 		body = "Briard's first start downloaded the current release, and it could not be installed or started on this computer: " +
 			cause.Error() + ". It tries again in " + wait.String() + ", in case a fixed release has been published."

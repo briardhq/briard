@@ -31,6 +31,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -135,6 +136,55 @@ var ErrWrongChain = errors.New("install: manifest is for a different chain or pl
 // the signed manifest — a tampered or truncated blob, refused without being committed.
 var ErrArtifactMismatch = errors.New("install: artifact does not match the signed manifest")
 
+// Channel is where briard publishes: the default of every program that fetches a release.
+const Channel = "https://get.briard.io"
+
+// channelIssuers are the authorities Channel's certificates come from, by the organisation their
+// intermediates name: those Cloudflare issues from
+// (developers.cloudflare.com/ssl/reference/certificate-authorities). A certificate of any other was
+// made between this computer and the server. A list gone stale misnames the cause of a download
+// that did fail, and nothing more.
+var channelIssuers = []string{"Google Trust Services", "Let's Encrypt", "SSL Corporation", "Sectigo Limited"}
+
+// PauseScanning is what a person can do about an inspectedError, and is in its text.
+const PauseScanning = "pause its web scanning"
+
+// inspectedError is an Unreachable failure on a connection that something in between had opened:
+// security software that reads web traffic ends the encryption itself and makes the request again
+// as its own, and can cut every try at a large file. saw is what gave it away.
+type inspectedError struct {
+	err error
+	saw string
+}
+
+func (e *inspectedError) Error() string {
+	return e.err.Error() + " (" + e.saw + ": " + PauseScanning + ")"
+}
+func (e *inspectedError) Unwrap() error { return e.err }
+
+// inspected says what shows that resp, an answer from Channel, came through something that opens
+// the connection, or "". Either sign is enough: a certificate from an authority Channel has none
+// from, or HTTP/1.1, which the server never settles on with a client that offers HTTP/2, as ours
+// do. Another channel's certificate is its owner's business.
+func inspected(resp *http.Response) string {
+	u, err := url.Parse(Channel)
+	if err != nil || resp.Request.URL.Host != u.Host || resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+		return ""
+	}
+	issuer := resp.TLS.PeerCertificates[0].Issuer
+	name := issuer.CommonName
+	if len(issuer.Organization) > 0 {
+		name = issuer.Organization[0]
+	}
+	switch {
+	case !slices.Contains(channelIssuers, name):
+		return fmt.Sprintf("the connection was secured by a certificate from %q, as security software that inspects web traffic does", name)
+	case resp.ProtoMajor < 2:
+		return "something inspects this computer's web traffic, as security software does"
+	}
+	return ""
+}
+
 // UnreachablePrefix opens the update's verdict line when the run failed for want of the channel
 // rather than for anything the channel said: the agent that finishes an install retries that
 // one in minutes and every other failure in an hour.
@@ -151,12 +201,16 @@ func Unreachable(err error) bool {
 	return errors.As(err, &ue) || errors.As(err, &oe) || errors.As(err, &ce) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-// NotReached is an Unreachable failure as a person can act on it: the channel's host, what to
+// NotReached is err, an Unreachable failure, as a person can act on it: the channel's host, what to
 // check, and which program (again) to run once it is fixed. The caller logs the transport's words.
-func NotReached(base, again string) error {
+func NotReached(err error, base, again string) error {
 	host := base
 	if u, err := url.Parse(base); err == nil && u.Host != "" {
 		host = u.Host
+	}
+	var ie *inspectedError
+	if errors.As(err, &ie) {
+		return fmt.Errorf("could not finish the download from %s: %s. Please %s, then run %s again", host, ie.saw, PauseScanning, again)
 	}
 	return fmt.Errorf("could not reach %s. Check this computer's internet connection, then run %s again", host, again)
 }
@@ -238,6 +292,8 @@ type Fetcher struct {
 	Client   *http.Client
 	Logf     func(string, ...any)
 	Patience time.Duration
+
+	saw string // inspected, of the last answer
 }
 
 // FetchVerified downloads <root>/<chain>/<target>/<platform>/manifest.json, verifies it
@@ -605,6 +661,9 @@ func (f *Fetcher) retry(ctx context.Context, what string, try func() (got bool, 
 			down = time.Now()
 		}
 		if time.Since(down)+pause >= f.Patience {
+			if f.saw != "" {
+				err = &inspectedError{err, f.saw}
+			}
 			return err
 		}
 		if f.Logf != nil {
@@ -635,7 +694,11 @@ func (f *Fetcher) do(ctx context.Context, rel string, from int64) (*http.Respons
 	if from > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
 	}
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err == nil {
+		f.saw = inspected(resp)
+	}
+	return resp, err
 }
 
 // joinURL appends the relative path rel to base, preserving base's scheme/host and any path

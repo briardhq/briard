@@ -175,3 +175,21 @@ func TestTheFinishRefusesTheUpdateRunsAskAsNotNow(t *testing.T) {
 		})
 	}
 }
+
+// The alert that the finish waits says to check the internet connection, but for a cause that says
+// what to do itself: a connection that something inspects works.
+func TestTheFinishsAlertGivesOneAdvice(t *testing.T) {
+	const check = "check this computer's internet connection"
+	for cause, want := range map[string]bool{
+		"no route": true,
+		"the connection was lost (something inspects this computer's web traffic: " + install.PauseScanning + ")": false,
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		n := &fakeNotifier{}
+		Config{}.finishHoldOff(ctx, nil, n, finishRetryNet, errors.New(install.UnreachablePrefix+cause), t.Logf)
+		if len(n.alerts) != 1 || !strings.Contains(n.alerts[0].Body, cause) || strings.Contains(n.alerts[0].Body, check) != want {
+			t.Errorf("%q alerted %+v, want %q in it: %v", cause, n.alerts, check, want)
+		}
+	}
+}

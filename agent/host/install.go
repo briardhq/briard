@@ -98,7 +98,7 @@ func Install(ctx context.Context, say, logf func(string, ...any)) (err error) {
 		// a tested pair by construction), `latest` (the most recent publish -- how a release is
 		// proven before promotion), `dev` (the last cut from HEAD, ungated, for a test node), or an
 		// exact host id. One selector, both chains.
-		channel := env("BRIARD_CHANNEL_URL", "https://get.briard.io")
+		channel := env("BRIARD_CHANNEL_URL", install.Channel)
 		release := env("BRIARD_RELEASE", install.TargetStable)
 		// The release public key: the installer writes it before this runs (it travels inside
 		// the installer script, the one thing fetched before anything is on disk to trust).
@@ -126,7 +126,7 @@ func Install(ctx context.Context, say, logf func(string, ...any)) (err error) {
 		if err := install.FetchRelease(ctx, channel, release, kr, staging, r.installedImage(), logf); err != nil {
 			if install.Unreachable(err) && ctx.Err() == nil {
 				logf("%v", err)
-				return install.NotReached(channel, "the installer")
+				return install.NotReached(err, channel, "the installer")
 			}
 			return fmt.Errorf("artifact verification failed (%w); nothing installed", err)
 		}

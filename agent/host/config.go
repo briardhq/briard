@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"briard.io/agent/drbd"
+	"briard.io/agent/install"
 	"briard.io/shared/chain"
 	"briard.io/shared/model"
 	"briard.io/shared/nodestorage"
@@ -281,7 +282,7 @@ func ConfigFromEnv() Config {
 		// declared, not env: BACKUP_DIR="" is the household turning the backup off.
 		BackupDir:         declared("BACKUP_DIR", defaultBackupDir),
 		MeshCache:         env("MESH_CACHE", filepath.Join(stateDir, "mesh.json")),
-		ChannelURL:        env("CHANNEL_URL", "https://get.briard.io"),
+		ChannelURL:        env("CHANNEL_URL", install.Channel),
 		GuestReleaseCache: env("GUEST_RELEASE_CACHE", filepath.Join(stateDir, "guest-release.json")),
 		ReactorSnippet:    os.Getenv("REACTOR_SNIPPET"),
 		// UPDATE_KEYRING points at a PEM file of trusted Ed25519 release public keys. It gates

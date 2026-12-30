@@ -6,12 +6,16 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -942,4 +946,100 @@ func TestACancelledFetchDoesNotWait(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("still waiting after the cancel")
 	}
+}
+
+// A download that gives up says what inspected its connection, when something did: by the
+// certificate's authority, or by HTTP/1.1 under an authority the channel does use.
+func TestUnreachableSaysWhatInspects(t *testing.T) {
+	agent := bytes.Repeat([]byte("0123456789abcdef"), 4096)
+	c := newChannel(t, []Entry{{Name: "briard-agent", SHA256: sha(agent), Size: int64(len(agent)), Mode: 0o755}},
+		map[string][]byte{"briard-agent": agent})
+	const plain = "could not reach get.briard.io. Check this computer's internet connection, then run the installer again"
+	for _, tc := range []struct {
+		name, host, issuer string
+		http2, whole       bool
+		want               string // NotReached's, or "" for a fetch that works
+	}{
+		{"an unknown authority", "get.briard.io", "Avast Software", true, false,
+			`could not finish the download from get.briard.io: the connection was secured by a certificate from "Avast Software", as security software that inspects web traffic does. Please pause its web scanning, then run the installer again`},
+		{"HTTP/1.1 under a known one", "get.briard.io", "Google Trust Services", false, false,
+			"could not finish the download from get.briard.io: something inspects this computer's web traffic, as security software does. Please pause its web scanning, then run the installer again"},
+		{"nothing in between", "get.briard.io", "Google Trust Services", true, false, plain},
+		{"another channel", "mirror.example", "Avast Software", false, false, strings.Replace(plain, "get.briard.io", "mirror.example", 1)},
+		{"an unknown authority, and the download works", "get.briard.io", "Avast Software", false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &Fetcher{BaseURL: "https://" + tc.host, Chain: ChainBriard, Platform: PlatformHost, Keyring: c.kr,
+				Client: c.secured(tc.host, tc.issuer, tc.http2, tc.whole), Patience: 200 * time.Millisecond}
+			var logged strings.Builder
+			f.Logf = func(format string, a ...any) { fmt.Fprintf(&logged, format+"\n", a...) }
+			err := f.FetchVerified(context.Background(), TargetLatest, stagedFresh(t))
+			if tc.want == "" {
+				if err != nil || strings.Contains(logged.String(), PauseScanning) {
+					t.Fatalf("err %v, logged %q", err, logged.String())
+				}
+				return
+			}
+			if !Unreachable(err) {
+				t.Fatalf("err = %v, want an Unreachable one", err)
+			}
+			if got := NotReached(err, f.BaseURL, "the installer").Error(); got != tc.want {
+				t.Errorf("a person is told\n%s\nwant\n%s", got, tc.want)
+			}
+			if hinted := !strings.HasPrefix(tc.want, "could not reach"); strings.Contains(err.Error(), PauseScanning) != hinted {
+				t.Errorf("the log's words are %q", err)
+			}
+		})
+	}
+}
+
+// secured serves the channel over TLS as host, under an authority named issuer, and returns a client
+// that reaches it there. Unless whole, every body of the agent is cut half way.
+func (c *channel) secured(host, issuer string, http2, whole bool) *http.Client {
+	c.t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	mint := func(tmpl, parent *x509.Certificate) *x509.Certificate {
+		tmpl.NotBefore, tmpl.NotAfter = time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, priv)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		return cert
+	}
+	root := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{Organization: []string{issuer}, CommonName: "CA"},
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	root = mint(root, root)
+	leaf := mint(&x509.Certificate{SerialNumber: big.NewInt(2), DNSNames: []string{host}}, root)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, ok := c.bodies[strings.TrimPrefix(r.URL.Path, "/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if whole || filepath.Base(r.URL.Path) != "briard-agent" {
+			w.Write(b)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+		w.Write(b[:len(b)/2])
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	srv.EnableHTTP2 = http2
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.Raw}, PrivateKey: priv}}}
+	srv.StartTLS()
+	c.t.Cleanup(srv.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		}}}
 }

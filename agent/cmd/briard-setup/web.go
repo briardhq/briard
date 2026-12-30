@@ -14,7 +14,7 @@ import (
 )
 
 // channel is the release channel the web installer installs from: the one-liner's default.
-const channel = "https://get.briard.io"
+const channel = install.Channel
 
 // The two payloads, told apart by what they carry. The Store's exe carries the release's arm, and
 // its install.ps1 installs from it. The download page's carries only keyring.pem, the release
@@ -87,5 +87,5 @@ func unreached(base string, err error, say func(string, ...any)) error {
 		return err
 	}
 	say("briard: %v", err)
-	return install.NotReached(base, "Briard Setup")
+	return install.NotReached(err, base, "Briard Setup")
 }
