@@ -114,7 +114,12 @@ func TestEndingFollowsTheExitCode(t *testing.T) {
 		{"the agent's, install.ps1's Die after it", 1, []string{
 			"briard: ERROR: could not reach get.briard.io. Check this computer's internet connection, then run the installer again",
 			"briard: ERROR: the install did not finish (the agent said why above)",
-			"At C:\\briard-setup-1\\install.ps1:71 char:24",
+			// The rest is PowerShell's, as the rig's log has it.
+			"At C:\\briard-setup-1\\install.ps1:73 char:28",
+			"+ function Die($m) { Unlock; throw \"briard: ERROR: $m\" }",
+			"+                            ~~~~~~~~~~~~~~~~~~~~~~~~~",
+			"    + CategoryInfo          : OperationStopped: (briard: ERROR: ...said why above):String) [], RuntimeException",
+			"    + FullyQualifiedErrorId : briard: ERROR: the install did not finish (the agent said why above)",
 		}, "Could not reach get.briard.io. Check this computer's internet connection, then run the installer again."},
 		{"the agent stopped with no words", 1, []string{"briard: ERROR: the install did not finish (the agent said why above)"},
 			"The install did not finish (the agent said why above)."},

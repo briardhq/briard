@@ -129,11 +129,12 @@ const saidAbove = "(the agent said why above)"
 // program's own -- or else its last line of install.ps1's, which is how a refusal that is not an
 // error (another install running) ends. install.ps1 ends after a failure of the agent's with an
 // ERROR of its own that only points at the agent's (saidAbove), so that one is the reason only when
-// there is no other.
+// there is no other. An ERROR counts at the start of its line alone: PowerShell repeats a thrown
+// message, cut short, inside the lines it adds after it.
 func reason(tail []string) string {
 	last := ""
 	for i := len(tail) - 1; i >= 0; i-- {
-		if _, msg, ok := strings.Cut(tail[i], "ERROR: "); ok {
+		if msg, ok := strings.CutPrefix(strings.TrimSpace(tail[i]), "briard: ERROR: "); ok {
 			if !strings.Contains(msg, saidAbove) {
 				return period(sentence(msg))
 			}
