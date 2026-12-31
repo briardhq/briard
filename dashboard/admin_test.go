@@ -132,7 +132,7 @@ func TestSetUpHomeAssistantRelaysOneInstallToTheHost(t *testing.T) {
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		body = r.page(c)
-		if strings.Contains(body, "Open Home Assistant") || time.Now().After(deadline) {
+		if strings.Contains(body, "Open Home Assistant") && !strings.Contains(body, "Installing") || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
