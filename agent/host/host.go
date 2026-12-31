@@ -1551,6 +1551,8 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 					// already holds the new one. Hand back the way an OS upgrade does and let Run
 					// adopt it, rather than growing a second way to swap the channel.
 					return guestfirmware.ErrChannelDown
+				} else {
+					*rp = reparenter{} // it goes on from the other card, which was never gone
 				}
 			}
 			// ...and on Windows, the guest's link follows the household NIC's carrier, so the bridge
