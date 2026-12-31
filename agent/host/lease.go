@@ -121,7 +121,7 @@ func (cfg Config) newVIPLeaser() *vipLeaser {
 		mac:   mac,
 		named: func() bool { return vip != nil && *vip != "" },
 		ask: func(s nic.Spec) dhcpAsker {
-			dev := s.Parent // the Windows bridge: a socket bound to its address
+			dev := s.Parent // on Windows: a socket bound to its address
 			if s.Ipvtap {
 				dev = s.ServiceTap // the guest's service child, in nic.HoldNS
 			}
@@ -148,7 +148,7 @@ func (cfg Config) newVIPLeaser() *vipLeaser {
 }
 
 // quietVIP silences the guest's VIP (on) or gives it back (off): QMP set_link on the NIC the VIP
-// lives on (the service NIC of an ipvtap station, the one NIC behind a Windows bridge). It is the
+// lives on (the service NIC of an ipvtap station or under briard-ndis, the one NIC behind a Windows bridge). It is the
 // probe's "drop" (renew): with the link down nothing answers for the address, so the router's
 // conflict check finds it free. ⚠️ Never up while the uplink is down, the link mirror's rule
 // (linkmirror.go): giving it back on a bridge sets the link to its member's carrier, which is what
@@ -156,7 +156,7 @@ func (cfg Config) newVIPLeaser() *vipLeaser {
 func (cfg Config) quietVIP(ctx context.Context, on bool) error {
 	g := platform.Adopt(cfg.guestSpec())
 	set := g.SetSystemLink
-	if cfg.net != nil && cfg.net.Ipvtap {
+	if cfg.net != nil && (cfg.net.Ipvtap || cfg.net.Ndis) {
 		set = g.SetServiceLink
 	}
 	if on {
@@ -177,7 +177,7 @@ func linkBack(parent string, uplink func(string) (string, bool), up func(string)
 }
 
 // singleAnchor reports whether the host leases the flock's address on s.
-func singleAnchor(s nic.Spec) bool { return s.Ipvtap || s.Bridge && hostLeasesBridge }
+func singleAnchor(s nic.Spec) bool { return s.Ipvtap || s.Ndis || s.Bridge && hostLeasesBridge }
 
 // active reports whether the host holds the flock's lease now: on a single-anchor substrate, and
 // not when the household named an address.
@@ -188,6 +188,27 @@ func (l *vipLeaser) active() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return singleAnchor(l.spec)
+}
+
+// held is the address the host leases for the flock, as a CIDR; "" when it leases none.
+func (l *vipLeaser) held() string {
+	if !l.active() {
+		return ""
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.rec.Addr
+}
+
+// moveTo goes on with the lease from another device, under a guest that keeps running (ndis.go).
+func (l *vipLeaser) moveTo(s nic.Spec) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.spec = s
+	l.mu.Unlock()
+	l.askNow()
 }
 
 // acquire is a bring-up's question: the address to push on substrate s, or "" when the host leases
@@ -425,7 +446,7 @@ func (l *vipLeaser) askNow() {
 // watch reads the link the lease rides, once a tick. The host's own LAN address on it changing
 // asks now, on every substrate: it is the level that catches a roam shorter than a tick, and the
 // host's own lease landing on a new network -- the reading moved needs. The carrier coming back
-// asks too, where nothing else reports it (a Linux ipvtap station; on a bridge the link mirror
+// asks too, where nothing else reports it (an ipvtap station, briard-ndis; on a bridge the link mirror
 // does, mirrorLink). Link-local and the node's own system-subnet address are no LAN address, so
 // a lease pending or the agent's own convergence never asks. The first reading only records.
 func (l *vipLeaser) watch() {
@@ -435,7 +456,7 @@ func (l *vipLeaser) watch() {
 	l.mu.Lock()
 	s := l.spec
 	l.mu.Unlock()
-	up := !s.Ipvtap || l.carrier(s.Parent)
+	up := !(s.Ipvtap || s.Ndis) || l.carrier(s.Parent)
 	var lan []string
 	for _, a := range l.hostAddrs(s.Parent) {
 		if p, err := netip.ParseAddr(a); err == nil && !p.IsLinkLocalUnicast() && a != l.node {

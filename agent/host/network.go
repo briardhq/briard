@@ -46,7 +46,13 @@ const netCheckTicks = 3
 // out under a running guest is no cold start. A device not in this namespace is asked of
 // nic.HoldNS, where an ipvtap node's children live, as present as a macvtap's: an agent restarting
 // under its Wi-Fi guest must keep the parent they stand on rather than re-select (awaitNetwork).
+//
+// Under briard-ndis there are no such devices: the guest's network cards are qemu's connections, so what
+// must not lose its parent is a guest that is running.
 func (cfg Config) linksPresent(ctx context.Context) bool {
+	if nic.Ndis() {
+		return platform.Running(ctx, cfg.guestSpec())
+	}
 	for _, d := range []string{cfg.SystemTap, cfg.ServiceTap, cfg.WitnessTap} {
 		if d == "" || nic.Built(d) {
 			continue
@@ -62,16 +68,26 @@ func (cfg Config) linksPresent(ctx context.Context) bool {
 // configured: whether the parent is a bridge or a wireless station is decided by the machine, not
 // a mode the operator typed. A wireless station is macvtap's spec with ipvtap children
 // (nic/ipvtap.go).
-func (cfg Config) netSpec(dev string, bridge, wireless bool) nic.Spec {
+func (cfg Config) netSpec(sel nic.Selection) nic.Spec {
 	// ⚠️ Narrowed first, and here rather than at the caller so the two cannot disagree: the spec
 	// must describe the node the substrate makes, and on a bridge there is no service tap and no
 	// private link, so the config as written would name devices the guest cannot use.
-	cfg = cfg.applySubstrate(bridge)
+	cfg = cfg.applySubstrate(sel)
+	dev := sel.Dev
 	s := nic.Spec{
-		Parent: dev, Bridge: bridge, Ipvtap: wireless && !bridge,
+		Parent: dev, Bridge: sel.Bridge, Ndis: sel.Ndis, Ipvtap: sel.Wireless && !sel.Bridge && !sel.Ndis,
 		SystemTap: cfg.SystemTap, ServiceTap: cfg.ServiceTap, PrivTap: cfg.WitnessTap,
 	}
-	if bridge {
+	if sel.Ndis {
+		// Both ends of the way between this host and its guest, each a /32 this host holds: the guest
+		// comes to the first through slirp, and what is sent to the second is qemu's to carry in.
+		s.Addrs = []nic.Addr{{CIDR: cfg.SystemHostCIDR}}
+		if g := cfg.guestNodeIP(); g != "" {
+			s.Addrs = append(s.Addrs, nic.Addr{CIDR: g + "/32"})
+		}
+		return s
+	}
+	if sel.Bridge {
 		// One port on the bridge, and the host's own system-subnet address on the bridge itself:
 		// a /32 plus one on-link route to its guest's node IP. The host reaches the one machine on
 		// that subnet it has business with and claims nothing else of the range: a /24 would add
@@ -99,13 +115,20 @@ func (cfg Config) netSpec(dev string, bridge, wireless bool) nic.Spec {
 
 // applySubstrate narrows the config to what the derived substrate has: the default device names
 // are the macvtap shape (three taps, the one every Linux node ships in), and this is the one
-// transformation that makes a bridge parent's config true. ⚠️ It is the one place in the agent
-// that overrides config; everywhere else the environment wins, and here too for the values it does
+// transformation that makes a config true of a bridge parent, or of a guest briard-ndis serves. ⚠️ It
+// is the one place in the agent that overrides config; everywhere else the environment wins, and here too for the values it does
 // not touch. But a bridge-parented node has no second tap and no private link, and honouring a
 // configured name for a device that cannot exist would render a NIC the guest cannot use: the
 // substrate is a fact about the machine, not a preference.
-func (cfg Config) applySubstrate(bridge bool) Config {
-	if !bridge {
+func (cfg Config) applySubstrate(sel nic.Selection) Config {
+	if sel.Ndis {
+		// Two network cards as under macvtap, and no private link: slirp is the way between host and guest.
+		cfg.SystemTap, cfg.ServiceTap = ndisPath(nic.NdisSystemNIC), ndisPath(nic.NdisServiceNIC)
+		cfg.WitnessTap, cfg.WitnessCIDR, cfg.VIPParent = "", "", ""
+		cfg.NetMode = platform.NetNdis
+		return cfg
+	}
+	if !sel.Bridge {
 		if cfg.NetMode == "" {
 			cfg.NetMode = platform.NetMacvtap
 		}
@@ -164,10 +187,13 @@ func (cfg Config) awaitNetwork(ctx context.Context, local <-chan localRequest, d
 		if sel.Dev == "" {
 			_, sel.Dev = nic.Held(ctx, cfg.SystemTap) // an ipvtap child, in nic.HoldNS
 		}
+		if sel.Dev == "" && nic.Ndis() {
+			sel.Dev = cfg.recordedNetwork().Parent // the guest hangs off nothing that could be asked
+		}
 		if sel.Dev == "" {
 			sel = nic.Select(cfg.NICOverride, cfg.recordedNetwork().Parent)
 		} else {
-			sel.Bridge, sel.Wireless = nic.IsBridge(sel.Dev), nic.Wireless(sel.Dev)
+			sel = nic.On(sel.Dev)
 			// Asked through the selector, because on Windows NIC names the bridge's member.
 			if o := cfg.NICOverride; o != "" && o != sel.Dev {
 				if s := nic.Select(o, sel.Dev); s.Dev != sel.Dev || s.SwapIn != "" {
@@ -186,8 +212,8 @@ func (cfg Config) awaitNetwork(ctx context.Context, local <-chan localRequest, d
 		if err == nil {
 			cfg = numbered
 			if sel.Dev != "" {
-				spec := cfg.netSpec(sel.Dev, sel.Bridge, sel.Wireless)
-				cfg = cfg.applySubstrate(sel.Bridge)
+				spec := cfg.netSpec(sel)
+				cfg = cfg.applySubstrate(sel)
 				cfg.net = &spec
 				logf("network: the guest's L2 is already up on %s (%s)", sel.Dev, substrateName(spec))
 			} else {
@@ -228,7 +254,7 @@ func (cfg Config) awaitNetwork(ctx context.Context, local <-chan localRequest, d
 			// The draw is bounded by its own budget rather than by this tick (subnets.go), so it
 			// is given ctx and not step.
 			if numbered, err = cfg.numberThisNode(ctx, sel.Dev, logf); err == nil {
-				spec = numbered.netSpec(sel.Dev, sel.Bridge, sel.Wireless)
+				spec = numbered.netSpec(sel)
 				err = nic.Converge(step, spec)
 			}
 		}
@@ -237,7 +263,7 @@ func (cfg Config) awaitNetwork(ctx context.Context, local <-chan localRequest, d
 			if said != "" {
 				logf("network: %s is usable again", sel.Dev)
 			}
-			cfg = numbered.applySubstrate(spec.Bridge)
+			cfg = numbered.applySubstrate(sel)
 			cfg.net = &spec
 			logf("network: the guest's L2 hangs off %s (%s)", spec.Parent, substrateName(spec))
 			return cfg, nil
@@ -423,6 +449,7 @@ func (cfg Config) waitTick(ctx context.Context, local <-chan localRequest, why s
 // re-running the selector every check would macvtap-probe the parent forever, and re-parenting is
 // a different act with its own trigger and its own cost (it restarts the guest), in reparent.go.
 func (cfg Config) convergeNetwork(ctx context.Context, logf func(string, ...any)) {
+	cfg.tellNdis(logf)
 	if cfg.net == nil || cfg.net.Parent == "" || nic.Converged(*cfg.net) {
 		return
 	}
@@ -437,6 +464,8 @@ func (cfg Config) convergeNetwork(ctx context.Context, logf func(string, ...any)
 
 func substrateName(s nic.Spec) string {
 	switch {
+	case s.Ndis:
+		return nic.NdisName + ", beside this machine's own use of the card"
 	case s.Bridge:
 		return bridgeWhose + " -- one port, the guest makes its own service identity"
 	case s.Ipvtap:

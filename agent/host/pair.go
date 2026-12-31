@@ -96,7 +96,7 @@ func (cfg Config) reconcileMesh(ctx context.Context, g guestMesher, w witnessSta
 			Dev: spec.SystemDev, CIDR: spec.SystemCIDR, VIPDev: cfg.VIPDev, VIPAddr: cfg.vipAddr(),
 			// privDev(), not WitnessDev: under the bridge substrate there is no third NIC and naming
 			// one fails the call (see the helper). Same reason as bring-up's call site.
-			PrivDev: cfg.privDev(), PrivHostIP: cfg.hostNodeIP(),
+			PrivDev: cfg.privDev(), PrivVia: cfg.privVia(), PrivHostIP: cfg.hostNodeIP(),
 			// And the service identity, the same as bring-up's call: this call re-renders the
 			// guest's network, and the guest re-asserts the MAC on an eth2 that already exists.
 			// serviceMAC derives from this node's own FlockID -- a MeshSpec carries no flock id.

@@ -351,7 +351,14 @@ func interfaceMetric(index uint32) uint32 {
 // argues against any virtual/non-virtual filter (Select), since there a bond or a VLAN is a fine
 // parent and the probe validates; here nothing is built on the answer but a bridge membership,
 // and the question is the one the bridge asks.
-func DefaultRoute(string) string {
+//
+// Without briard's bridge, under briard-ndis, a candidate is whatever that can serve over (servable), and
+// prefer wins a tie.
+func DefaultRoute(prefer string) string {
+	ndis := Ndis()
+	if !ndis {
+		prefer = BridgeName
+	}
 	var t *windows.MibIpForwardTable2
 	if err := windows.GetIpForwardTable2(windows.AF_INET, &t); err != nil {
 		return ""
@@ -367,12 +374,12 @@ func DefaultRoute(string) string {
 		carrier := a.up
 		if a.name == BridgeName {
 			_, _, carrier = Member(BridgeName)
-		} else if !isHardware(a.index) {
+		} else if !isHardware(a.index) && !(ndis && servable(a)) {
 			continue
 		}
 		cs = append(cs, defaultCandidate{dev: a.name, metric: uint64(r.Metric + interfaceMetric(r.InterfaceIndex)), carrier: carrier})
 	}
-	return rankDefaults(cs, BridgeName)
+	return rankDefaults(cs, prefer)
 }
 
 // asMember answers a device as the bridge the guest stands on. A standalone adapter is a
@@ -433,6 +440,7 @@ func Settling() string {
 		}
 	}
 	windows.FreeMibTable(unsafe.Pointer(t))
+	ndis := Ndis()
 	for _, a := range adapters() {
 		if a.name == "" || a.filter || routed[a.index] {
 			continue
@@ -443,7 +451,7 @@ func Settling() string {
 			}
 			continue
 		}
-		if a.up && a.ipBound && isHardware(a.index) {
+		if a.up && a.ipBound && (isHardware(a.index) || ndis && servable(a)) {
 			return a.name
 		}
 	}
@@ -553,8 +561,10 @@ func addAddr(ctx context.Context, a Addr) error {
 	if err != nil {
 		return err
 	}
-	if err := netsh(ctx, "interface", "ipv4", "set", "interface", "interface="+a.Dev, "dhcpstaticipcoexistence=enabled"); err != nil {
-		return fmt.Errorf("dhcpstaticipcoexistence on %s: %w", a.Dev, err)
+	if a.Dev != loopback() { // which has no DHCP to keep
+		if err := netsh(ctx, "interface", "ipv4", "set", "interface", "interface="+a.Dev, "dhcpstaticipcoexistence=enabled"); err != nil {
+			return fmt.Errorf("dhcpstaticipcoexistence on %s: %w", a.Dev, err)
+		}
 	}
 	return netsh(ctx, "interface", "ipv4", "add", "address", "name="+a.Dev, "address="+p.Addr().String(),
 		"mask="+maskOf(p.Bits()), "store=active", "skipassource=true")

@@ -44,6 +44,9 @@ const (
 	// longer buys nothing -- five minutes is "long enough that nothing transient is still in
 	// flight", not a hedge about where we are.
 	reparentSameWire = 5 * time.Minute
+	// reparentNdis is the same tier under briard-ndis, where a move restarts nothing and moving back
+	// costs as little: only long enough for a link that blinks to be back.
+	reparentNdis = 10 * time.Second
 	// reparentSameSubnet: the addressing matches but the gateway MAC does not. Genuinely
 	// ambiguous in both directions -- a replaced router renumbering this house looks exactly like
 	// 192.168.1.0/24 at a different one -- so the wait is long enough that a human who moved the
@@ -270,7 +273,7 @@ func (r *reparenter) consider(ctx context.Context, cfg Config, now time.Time, lo
 	// leaves the device there, up and carrying nothing. None of them alone moves anything: the
 	// move needs a successor in hand (below), so a cold boot with the cable out, or a one-NIC
 	// desktop with its cable pulled, only waits.
-	if up != "" && nic.Carrier(up) { // a device that is not there has no carrier, on either OS
+	if up != "" && nic.Carrier(up) && !(cfg.net.Ndis && nic.Swallowed(up)) { // a device that is not there has no carrier, on either OS
 		if !r.goneSince.IsZero() {
 			logf("network: %s is back; nothing to re-parent", up)
 			r.goneSince, r.said = time.Time{}, ""
@@ -282,6 +285,8 @@ func (r *reparenter) consider(ctx context.Context, cfg Config, now time.Time, lo
 		switch {
 		case up == "":
 			logf("network: %s holds no NIC but ours; the guest is running with a dead NIC", parent)
+		case cfg.net.Ndis && nic.Swallowed(up):
+			logf("network: %s is not this machine's way to the network any more: something else has taken it, a bridge or a virtual switch", up)
 		case nic.Exists(up):
 			logf("network: %s has lost its link; the guest is running with a dead NIC", up)
 		default:
@@ -326,6 +331,9 @@ func (r *reparenter) consider(ctx context.Context, cfg Config, now time.Time, lo
 	}
 	rel := nic.Compare(was, seen)
 	wait, ok := reparentWait(rel, cfg.ReparentTier)
+	if cfg.net.Ndis && rel == nic.SameWire {
+		wait = min(wait, reparentNdis)
+	}
 	if !ok {
 		// The machine has moved, or we cannot tell. Never automatic: a paired node that rebuilds
 		// itself on a LAN its peer is not on is a split flock. ⚠️ The message carries both
@@ -389,11 +397,18 @@ func (cfg Config) reparent(ctx context.Context, mgr upgrader, n notify.Notifier,
 	} else if err := cfg.rebuildOn(mv, dev); err != nil {
 		return err
 	}
+	if cfg.net.Ndis {
+		// Nothing the guest holds is of the old device, so there is nothing to restart.
+		cfg.followNdis(mv, logf)
+		cfg.recordNetwork(ctx, logf)
+		alertReparent(ctx, n, logf, from, dev, rel, false)
+		return nil
+	}
 	if mgr == nil {
 		// No guest binding: the rebuild above is the whole move. Run always passes one, so a
 		// shipped node takes the restart below.
 		cfg.recordNetwork(ctx, logf)
-		alertReparent(ctx, n, logf, from, dev, rel)
+		alertReparent(ctx, n, logf, from, dev, rel, true)
 		return nil
 	}
 	if err := mgr.RescueGuest(mv); err != nil {
@@ -403,7 +418,7 @@ func (cfg Config) reparent(ctx context.Context, mgr upgrader, n notify.Notifier,
 	// itself against, and recording a LAN we had not actually served on would teach the next
 	// decision something we never verified.
 	cfg.recordNetwork(ctx, logf)
-	alertReparent(ctx, n, logf, from, dev, rel)
+	alertReparent(ctx, n, logf, from, dev, rel, true)
 	return nil
 }
 
@@ -416,7 +431,7 @@ func (cfg Config) reparent(ctx context.Context, mgr upgrader, n notify.Notifier,
 // that follows launches the guest the new substrate needs. The tiers decide when; this is only
 // the what.
 func (cfg Config) rebuildOn(ctx context.Context, dev string) error {
-	spec := cfg.netSpec(dev, nic.IsBridge(dev), nic.Wireless(dev))
+	spec := cfg.netSpec(nic.On(dev))
 	rb, cancel := context.WithTimeout(ctx, netTick)
 	defer cancel()
 	if err := nic.Rebuild(rb, spec); err != nil {
@@ -498,15 +513,20 @@ func (cfg Config) checkMovedLAN(ctx context.Context, n notify.Notifier, logf fun
 // never a quiet self-heal: the household's apps just moved network segments, which
 // changes which wire it is on, possibly which addresses it holds, and certainly what a support
 // conversation needs to know. A node that healed itself silently is a node whose next problem
-// starts with nobody knowing this happened.
-func alertReparent(ctx context.Context, n notify.Notifier, logf func(string, ...any), from, to string, rel nic.Relation) {
+// starts with nobody knowing this happened. Where nothing was restarted (briard-ndis) it is history and no
+// warning: a laptop put on its dock does this every morning.
+func alertReparent(ctx context.Context, n notify.Notifier, logf func(string, ...any), from, to string, rel nic.Relation, restarted bool) {
+	severity, note := notify.Warning, "The VM was restarted to make the change. "
+	if !restarted {
+		severity, note = notify.Info, "The VM kept running. "
+	}
 	fireAlert(ctx, n, logf, notify.Alert{
 		Key:      "reparent",
 		Kind:     notify.Event,
-		Severity: notify.Warning,
+		Severity: severity,
 		Title:    "Briard: this machine moved to a different network device",
 		Body: fmt.Sprintf("the VM's network hung off %s, which disappeared or lost its link; it now hangs off %s (%s). "+
-			"The VM was restarted to make the change. If you did not expect this, check the cabling "+
+			note+"If you did not expect this, check the cabling "+
 			"and which network this machine is on.", from, to, rel),
 	})
 }

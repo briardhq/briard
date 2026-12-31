@@ -58,6 +58,9 @@ type Selection struct {
 	// its own, which is also why a wireless node is yellow, not green.
 	Bridge   bool
 	Wireless bool
+	// Ndis is a Windows machine whose guest is served by briard-ndis over Dev (ndis.go), whatever Dev
+	// is: never true together with Bridge.
+	Ndis bool
 	// SwapIn is the adapter to swap into the bridge Dev names before the guest stands on it: the
 	// standalone adapter that outranks the bridge's own member, or the one BRIARD_NIC names. ""
 	// when the bridge's member is the answer, and always on Linux, whose bridges are the user's.
@@ -124,8 +127,20 @@ func Select(override, prefer string) Selection {
 	// A device the guest moves to by joining it to a standing bridge (Windows) is answered as that
 	// bridge, with the device as SwapIn.
 	s.Dev, s.SwapIn = asMember(s.Dev)
-	s.Wireless, s.Bridge = Wireless(s.Dev), IsBridge(s.Dev)
+	s.fork()
 	return s
+}
+
+// On is the selection of a device already decided on: the one a running guest stands on.
+func On(dev string) Selection {
+	s := Selection{Dev: dev}
+	s.fork()
+	return s
+}
+
+func (s *Selection) fork() {
+	s.Wireless, s.Ndis = Wireless(s.Dev), Ndis()
+	s.Bridge = !s.Ndis && IsBridge(s.Dev)
 }
 
 // Up reports whether dev exists and is up: IFF_UP on Linux, OperStatus on Windows.

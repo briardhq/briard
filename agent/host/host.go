@@ -29,6 +29,7 @@ import (
 	"briard.io/agent/drbd"
 	"briard.io/agent/guest"
 	"briard.io/agent/guestagent"
+	"briard.io/agent/guestagent/deadman"
 	"briard.io/agent/guestfirmware"
 	"briard.io/agent/install"
 	"briard.io/agent/nic"
@@ -1017,7 +1018,7 @@ func parentMAC(dev string) string {
 }
 
 func (cfg Config) baseGuestSpec() platform.QEMUSpec {
-	return platform.QEMUSpec{
+	s := platform.QEMUSpec{
 		Binary:        cfg.QEMUBinary,
 		DataDir:       cfg.QEMUDataDir,
 		Accel:         cfg.Accel,
@@ -1047,6 +1048,12 @@ func (cfg Config) baseGuestSpec() platform.QEMUSpec {
 		// qemu's own output: the journal under systemd (""), a file under a manager that keeps none.
 		UnitLog: guestUnitLog,
 	}
+	// The guest has no card this host reaches it on, so qemu lets it in at the guest's node IP: to the
+	// reboot gate, the one port of the guest's this host opens (gateprobe.go).
+	if cfg.NetMode == platform.NetNdis {
+		s.ForwardAddr, s.ForwardPort = cfg.guestNodeIP(), deadman.GatePort
+	}
+	return s
 }
 
 // logAcceleration records, once per bring-up, which accelerator this guest actually got, asking
@@ -1265,6 +1272,8 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 		vipAddr = cfg.lease.acquire(bringup, *cfg.net, !adopted, logf)
 		hostLeases = cfg.lease.active()
 	}
+	// Before the guest takes them: briard-ndis lets nothing through to an address it was not told of.
+	cfg.tellNdis(logf)
 	// Configure the guest's NICs when a system NIC is given -- which is every installed node,
 	// lone ones included: eth1 carries this node's node IP, the one address anything uses to
 	// reach it, and DRBD binds there -- or a VIP device or address is (then ConfigureNet records
@@ -1272,7 +1281,7 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 	if err == nil && (cfg.SystemDev != "" || cfg.VIPDev != "" || vipAddr != "") {
 		err = client.ConfigureNet(bringup, guestagent.NetConfig{
 			Dev: cfg.SystemDev, CIDR: cfg.SystemCIDR, VIPDev: cfg.VIPDev, VIPAddr: vipAddr, VIPLease: hostLeases,
-			PrivDev: cfg.privDev(), PrivCIDR: cfg.WitnessCIDR, PrivHostIP: cfg.hostNodeIP(),
+			PrivDev: cfg.privDev(), PrivVia: cfg.privVia(), PrivCIDR: cfg.WitnessCIDR, PrivHostIP: cfg.hostNodeIP(),
 			PodSubnet:   cfg.PodSubnet,
 			PrivHostMAC: cfg.privHostMAC(bringup, logf),
 			// The same MAC the macvtap substrate pins host-side at launch, derived the same way
@@ -1534,7 +1543,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 			if dev, rel := rp.consider(ctx, cfg, time.Now(), logf); dev != "" {
 				if err := cfg.reparent(ctx, up, n, dev, rel, logf); err != nil {
 					logf("network: %v", err)
-				} else {
+				} else if !cfg.net.Ndis {
 					// The guest was restarted under us, so this channel is dead and the Manager
 					// already holds the new one. Hand back the way an OS upgrade does and let Run
 					// adopt it, rather than growing a second way to swap the channel.
@@ -2700,11 +2709,24 @@ func (cfg Config) serviceMAC() string { return deriveMAC(orNode(cfg.FlockID, cfg
 // the node never converges, on the substrate that has no other way to work. The tap is the
 // honest question: the host end is the thing whose existence decides whether there is a link,
 // and the agent already refuses to route over an absent one (setNodeRoute, vipRouter).
+//
+// Under briard-ndis there is no such NIC either, and the way to this host is the guest's slirp one.
 func (cfg Config) privDev() string {
+	if cfg.NetMode == platform.NetNdis {
+		return platform.SlirpDev
+	}
 	if cfg.WitnessTap == "" {
 		return ""
 	}
 	return cfg.WitnessDev
+}
+
+// privVia is the next hop to this host on privDev, or "" where the link is direct.
+func (cfg Config) privVia() string {
+	if cfg.NetMode == platform.NetNdis {
+		return platform.SlirpGateway
+	}
+	return ""
 }
 
 // deriveUUID is the guest's DMI product UUID, a pure function of the node name. systemd

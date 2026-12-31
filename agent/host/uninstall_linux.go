@@ -105,7 +105,7 @@ func (cfg Config) removeFiles(deleteData bool, _ func(string, ...any)) error {
 func (cfg Config) uninstallSpec() nic.Spec {
 	s := nic.Spec{SystemTap: cfg.SystemTap, ServiceTap: cfg.ServiceTap, PrivTap: cfg.WitnessTap}
 	if sel := nic.Select(cfg.NICOverride, ""); sel.Usable() && sel.Bridge {
-		ns := cfg.applyDraw(cfg.recordedSubnets()).netSpec(sel.Dev, true, false)
+		ns := cfg.applyDraw(cfg.recordedSubnets()).netSpec(nic.Selection{Dev: sel.Dev, Bridge: true})
 		s.Addrs, s.Routes = ns.Addrs, ns.Routes
 	}
 	return s

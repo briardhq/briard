@@ -26,7 +26,7 @@ func TestSlirpAddressingMatchesGuestImage(t *testing.T) {
 	wantPrefix := strings.TrimSuffix(slirpNet, ".0/24") + "."
 	for _, c := range []struct{ what, nixVal, want string }{
 		{"eth0 address", nixAttr(t, nix, `address\s*=\s*"(10\.0\.2\.[0-9]+)"\s*;\s*prefixLength`), wantPrefix},
-		{"default gateway", nixAttr(t, nix, `defaultGateway\s*=\s*\{[^}]*address\s*=\s*"([^"]*)"`), slirpGateway},
+		{"default gateway", nixAttr(t, nix, `defaultGateway\s*=\s*\{[^}]*address\s*=\s*"([^"]*)"`), SlirpGateway},
 		{"nameserver", nixAttr(t, nix, `nameservers\s*=\s*\[\s*"([^"]*)"`), slirpDNS},
 	} {
 		switch c.what {

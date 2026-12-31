@@ -188,8 +188,10 @@ func TestTetherConfigKeepsTheHouseholdsKeys(t *testing.T) {
 // bridge, where the LAN arrives too, only the system subnet is let in.
 func TestTetherKeys(t *testing.T) {
 	base := Config{WitnessTap: "briard-priv0", SystemCIDR: "10.83.7.1/24", SystemHostCIDR: "10.83.7.129/32"}
-	bridge := base.applySubstrate(true)
+	bridge := base.applySubstrate(nic.Selection{Bridge: true})
 	bridge.net = &nic.Spec{Parent: "br0", Bridge: true}
+	ndis := base.applySubstrate(nic.Selection{Ndis: true})
+	ndis.net = &nic.Spec{Parent: "Wi-Fi", Ndis: true}
 	unnumbered := base
 	unnumbered.SystemHostCIDR = ""
 	noLink := base
@@ -201,6 +203,7 @@ func TestTetherKeys(t *testing.T) {
 	}{
 		{"a private link", base, map[string]any{"interface": "briard-priv0", "allow": nil, "advertise_address": "10.83.7.129"}},
 		{"a bridge", bridge, map[string]any{"interface": "br0", "allow": []string{"10.83.7.0/24"}, "advertise_address": "10.83.7.129"}},
+		{"briard-ndis", ndis, map[string]any{"interface": nil, "allow": nil, "listen": "10.83.7.129:6638", "advertise_address": "10.83.7.129"}},
 		{"no address yet", unnumbered, nil},
 		{"no network of ours", noLink, nil},
 	} {

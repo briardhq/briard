@@ -67,3 +67,16 @@ func (c NdisCrashes) StoodDown(retry time.Time) bool {
 	}
 	return n >= NdisCrashLimit
 }
+
+// Ndis reports whether this machine's guest is served by briard-ndis: Windows, with briard-ndis
+// installed and no bridge of briard's.
+func Ndis() bool { return ndisHost() }
+
+// NdisCard is what briard-ndis has to be told of dev: its GUID, and whether the guest shares this
+// PC's MAC there (NdisSpec.SharedMAC). ok is false when this machine has no such device.
+func NdisCard(dev string) (guid string, shared, ok bool) { return ndisCard(dev) }
+
+// Swallowed reports whether dev is there and up, but no longer the one this PC is on the network
+// with: somebody made it a member of a bridge or gave it to a virtual switch, which holds the
+// address in its place. Asked under briard-ndis only.
+func Swallowed(dev string) bool { return swallowed(dev) }

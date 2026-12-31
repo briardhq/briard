@@ -25,7 +25,7 @@ func macvtapCfg() Config {
 // The macvtap substrate: two children on the parent, a private link addressed at the host end,
 // and this node's system-subnet /32 on that link rather than on the parent.
 func TestNetSpecMacvtap(t *testing.T) {
-	s := macvtapCfg().netSpec("eth1", false, false)
+	s := macvtapCfg().netSpec(nic.Selection{Dev: "eth1"})
 	if s.Parent != "eth1" || s.Bridge {
 		t.Fatalf("spec = %+v", s)
 	}
@@ -47,7 +47,7 @@ func TestNetSpecMacvtap(t *testing.T) {
 // top, and the host's address is on the bridge: a /32 and one on-link route to its own guest,
 // never the /24 that would claim the whole system subnet on the host's primary device.
 func TestNetSpecAndSubstrateOnABridge(t *testing.T) {
-	s := macvtapCfg().netSpec("br0", true, false)
+	s := macvtapCfg().netSpec(nic.Selection{Dev: "br0", Bridge: true})
 	if !s.Bridge || s.SystemTap != "briard-drbd0" {
 		t.Fatalf("spec = %+v", s)
 	}
@@ -66,7 +66,7 @@ func TestNetSpecAndSubstrateOnABridge(t *testing.T) {
 		t.Errorf("routes = %+v, want %+v", s.Routes, wantR)
 	}
 
-	cfg := macvtapCfg().applySubstrate(true)
+	cfg := macvtapCfg().applySubstrate(nic.Selection{Bridge: true})
 	if cfg.ServiceTap != "" || cfg.WitnessTap != "" || cfg.WitnessCIDR != "" {
 		t.Errorf("the fork did not narrow: %+v", cfg)
 	}
@@ -83,7 +83,7 @@ func TestNetSpecAndSubstrateOnABridge(t *testing.T) {
 // shipped node and qemu opening taps by name, which would silently give the guest a NIC with no
 // wire behind it.
 func TestApplySubstrateMacvtapDefaultsTheMode(t *testing.T) {
-	cfg := macvtapCfg().applySubstrate(false)
+	cfg := macvtapCfg().applySubstrate(nic.Selection{})
 	if cfg.NetMode != platform.NetMacvtap {
 		t.Errorf("NetMode = %q, want macvtap", cfg.NetMode)
 	}
@@ -96,7 +96,7 @@ func TestApplySubstrateMacvtapDefaultsTheMode(t *testing.T) {
 	// Unset means derive, and on a non-bridge parent that is macvtap, as pinned above.
 	pinned := macvtapCfg()
 	pinned.NetMode = platform.NetMacvtap
-	if got := pinned.applySubstrate(false).NetMode; got != platform.NetMacvtap {
+	if got := pinned.applySubstrate(nic.Selection{}).NetMode; got != platform.NetMacvtap {
 		t.Errorf("NetMode = %q, want the configured value kept", got)
 	}
 }

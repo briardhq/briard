@@ -54,6 +54,7 @@ type doctorFacts struct {
 	Parent   string // the device the guest's L2 hangs off; "" when this agent built no network
 	Bridge   bool   // Parent is a bridge (the substrate fork)
 	Ipvtap   bool   // Parent is a wireless station (the fork's third answer)
+	Ndis     bool   // briard-ndis serves the guest over Parent (the fourth)
 	Wireless bool   // the uplink is a radio: Parent itself, or the member of briard's Windows bridge
 	ParentUp bool
 	// Refused/RefusedFix are the copier's refusal of the address the router handed the guest
@@ -109,7 +110,7 @@ func (cfg Config) applyDoctor(ctx context.Context, d api.Directive, r guestReade
 		Now:       time.Now(),
 	}
 	if cfg.net != nil {
-		f.Parent, f.Bridge, f.Ipvtap = cfg.net.Parent, cfg.net.Bridge, cfg.net.Ipvtap
+		f.Parent, f.Bridge, f.Ipvtap, f.Ndis = cfg.net.Parent, cfg.net.Bridge, cfg.net.Ipvtap, cfg.net.Ndis
 		f.ParentUp = f.Parent != "" && nic.Up(f.Parent)
 		up, _ := nic.Uplink(f.Parent)
 		f.Wireless = up != "" && nic.Wireless(up)
@@ -177,6 +178,8 @@ func judgeDoctor(f doctorFacts) []reportcard.Check {
 			kind = "bridge"
 		case f.Ipvtap:
 			kind = "ipvtap"
+		case f.Ndis:
+			kind = "ndis"
 		}
 		switch {
 		case !f.ParentUp:

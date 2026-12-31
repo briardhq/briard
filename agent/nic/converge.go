@@ -62,6 +62,10 @@ type Spec struct {
 	// (ipvtap.go). The children are ipvtap rather than macvtap and live in HoldNS; the rest of
 	// the spec is macvtap's. Never true together with Bridge: a managed station is no bridge.
 	Ipvtap bool
+	// Ndis is a Windows machine whose guest briard-ndis serves over Parent (ndis.go). Nothing is built
+	// on Parent: SystemTap and ServiceTap are briard-ndis' sockets, and Addrs, this host's own node IP and
+	// its guest's, go on Windows' loopback, where no cable takes them away. Never true together with Bridge.
+	Ndis bool
 	// SystemTap is the guest's eth1 -- its node IP, and where DRBD binds. Built on every
 	// substrate: a macvtap child of Parent, an ipvtap child of it in HoldNS, or a plain tap
 	// enslaved to it.
@@ -132,6 +136,9 @@ func (s Spec) built(ctx context.Context) bool {
 func Converge(ctx context.Context, s Spec) error {
 	if s.Parent == "" || s.SystemTap == "" {
 		return fmt.Errorf("nic: incomplete spec (%+v)", s)
+	}
+	if s.Ndis {
+		return convergeNdis(ctx, s)
 	}
 	if err := substrateBuildable(s); err != nil {
 		return err
@@ -227,9 +234,9 @@ func Converge(ctx context.Context, s Spec) error {
 // The children are deleted from both namespaces, whatever s says: a move between Wi-Fi and wire
 // changes the substrate, and the old children are wherever the old substrate put them.
 func Rebuild(ctx context.Context, s Spec) error {
-	if s.Bridge {
+	if s.Bridge || s.Ndis {
 		// Nothing to rebuild: the port is a plain tap on a bridge the user owns, and a bridge
-		// that went away is theirs to restore.
+		// that went away is theirs to restore. Under briard-ndis there is no device.
 		return Converge(ctx, s)
 	}
 	held := holdLinks(ctx)
@@ -299,6 +306,9 @@ func Remove(ctx context.Context, s Spec) error {
 // on the overwhelmingly common path -- and so the agent can say that the network is not what it
 // should be without having tried to fix it yet.
 func Converged(s Spec) bool {
+	if s.Ndis {
+		return convergedNdis(s)
+	}
 	if s.Parent == "" || !Exists(s.Parent) {
 		return false
 	}

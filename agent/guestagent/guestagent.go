@@ -2373,8 +2373,8 @@ const (
 // on the system subnet.
 const BackupStorePort = "7791"
 
-// tetherPort is where the host's tether serves a radio stick to Home Assistant, on that same address.
-const tetherPort = "6638"
+// TetherPort is where the host's tether serves a radio stick to Home Assistant, on that same address.
+const TetherPort = "6638"
 
 // hostRules is the guest's table for the host's address on the system subnet: the two ports the host
 // serves to this guest are open and nothing else there is. The address is the host's own, so any
@@ -2391,7 +2391,7 @@ const tetherPort = "6638"
 // The table is replaced in one transaction, so a second call leaves no moment without it.
 func hostRules(host string) string {
 	to := "ip daddr " + host + " "
-	rules := to + "tcp flags & (syn | ack) == syn tcp dport != { " + BackupStorePort + ", " + tetherPort + " } reject with tcp reset\n" +
+	rules := to + "tcp flags & (syn | ack) == syn tcp dport != { " + BackupStorePort + ", " + TetherPort + " } reject with tcp reset\n" +
 		to + "udp sport != 5353 ct state new reject\n" +
 		to + "meta l4proto != { tcp, udp } ct state new reject\n"
 	table := "table ip briard-host"

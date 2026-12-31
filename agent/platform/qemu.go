@@ -149,8 +149,9 @@ func fdPassed(mode string) bool { return mode == NetMacvtap || mode == NetIpvtap
 // nameservers): change one, change both.
 const (
 	slirpNet     = "10.0.2.0/24"
-	slirpGateway = "10.0.2.2"
+	SlirpGateway = "10.0.2.2"
 	slirpDNS     = "10.0.2.3"
+	SlirpDev     = "eth0" // the guest's name for the card on it
 )
 
 // Fixed fds the macvtap launch wrapper opens and qemu inherits (fds 0-2 are the
@@ -319,7 +320,7 @@ func qemuArgs(s QEMUSpec) []string {
 	// WitnessTap must set SystemTap too.
 	if s.ServiceTap != "" || s.SystemTap != "" || s.WitnessTap != "" {
 		// SLIRP's addressing is pinned rather than defaulted: see slirpNet.
-		user := "user,id=net0,net=" + slirpNet + ",host=" + slirpGateway + ",dns=" + slirpDNS
+		user := "user,id=net0,net=" + slirpNet + ",host=" + SlirpGateway + ",dns=" + slirpDNS
 		if s.ForwardAddr != "" {
 			user += fmt.Sprintf(",hostfwd=tcp:%s:%d-:%d", s.ForwardAddr, s.ForwardPort, s.ForwardPort)
 		}

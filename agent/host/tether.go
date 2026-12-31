@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"briard.io/agent/guestagent"
 	"briard.io/agent/platform"
 	"briard.io/shared/atomicfile"
 )
@@ -86,7 +88,18 @@ func (cfg Config) startTether(ctx context.Context, logf func(string, ...any)) {
 //
 // Where the VM is behind a link of its own, serving on that link alone is the whole restriction. On
 // a bridge the LAN arrives by the same interface, so the system subnet is also all that is let in.
+//
+// Under briard-ndis the VM comes to this host's own node IP and to nothing else, so listening there alone
+// is the restriction. No interface is named: the address is on Windows' loopback, and the advert is for
+// the household's cards, where the VM hears it.
 func (cfg Config) tetherKeys() map[string]any {
+	if cfg.net != nil && cfg.net.Ndis {
+		if cfg.hostNodeIP() == "" {
+			return nil
+		}
+		return map[string]any{"interface": nil, "allow": nil, "advertise_address": cfg.hostNodeIP(),
+			"listen": net.JoinHostPort(cfg.hostNodeIP(), guestagent.TetherPort)}
+	}
 	keys := map[string]any{"interface": cfg.WitnessTap, "allow": nil, "advertise_address": cfg.hostNodeIP()}
 	if cfg.net != nil && cfg.net.Bridge {
 		subnet, err := netip.ParsePrefix(cfg.SystemCIDR)
