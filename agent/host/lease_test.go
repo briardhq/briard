@@ -292,20 +292,43 @@ func TestLeaseRefusalEndsWithALease(t *testing.T) {
 func TestLeaseTick(t *testing.T) {
 	r := newLeaseRig(t)
 	n := &fakeNotifier{}
+	store := newAlertStore(filepath.Join(t.TempDir(), "alerts.json"), n, r.logf)
 	rb := &fakeRebooter{}
 	r.wire.offer = lease("192.168.7.50/24")
 	r.acquire(true)
-	r.l.tick(context.Background(), nil, rb, n, r.logf)
-	r.l.tick(context.Background(), nil, rb, n, r.logf)
+	r.l.tick(context.Background(), nil, rb, store, r.logf)
+	r.l.tick(context.Background(), nil, rb, store, r.logf)
 	if len(n.alerts) != 1 || n.alerts[0].Kind != notify.Open || n.alerts[0].Key != "address" {
 		t.Fatalf("alerts after the refusal: %+v", n.alerts)
 	}
 	r.wire.offer, r.wire.ack = lease("192.168.7.120/24"), lease("192.168.7.120/24")
 	r.l.renew(context.Background(), r.logf)
-	r.l.tick(context.Background(), nil, rb, n, r.logf)
-	r.l.tick(context.Background(), nil, rb, n, r.logf)
+	r.l.tick(context.Background(), nil, rb, store, r.logf)
+	r.l.tick(context.Background(), nil, rb, store, r.logf)
 	if len(n.alerts) != 2 || n.alerts[1].Kind != notify.Resolved || rb.reboots != 1 {
 		t.Errorf("after the lease: alerts %+v, reboots %d", n.alerts, rb.reboots)
+	}
+}
+
+// An agent that starts over an open refusal closes it once it has an address, and not before.
+func TestARefusalAnEarlierRunToldOfIsClosed(t *testing.T) {
+	inner := &fakeNotifier{}
+	store := newAlertStore(filepath.Join(t.TempDir(), "alerts.json"), inner, t.Logf)
+	before := newLeaseRig(t)
+	before.wire.offerErr = nic.ErrNoAnswer
+	before.acquire(true)
+	before.l.tick(context.Background(), nil, nil, store, t.Logf)
+
+	r := newLeaseRig(t)
+	r.l.tick(context.Background(), nil, nil, store, t.Logf)
+	if len(inner.alerts) != 1 || inner.alerts[0].Kind != notify.Open {
+		t.Fatalf("with no address yet: %+v", inner.alerts)
+	}
+	r.holding("192.168.7.120/24")
+	r.l.tick(context.Background(), nil, nil, store, t.Logf)
+	r.l.tick(context.Background(), nil, nil, store, t.Logf)
+	if len(inner.alerts) != 2 || inner.alerts[1].Kind != notify.Resolved {
+		t.Errorf("with an address: %+v", inner.alerts)
 	}
 }
 

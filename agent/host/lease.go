@@ -105,7 +105,6 @@ type vipLeaser struct {
 	retry    time.Time // the next attempt after a silence or a refusal; zero = the record's T1
 	why      string    // the refusal's cause, "" = not refused
 	relaunch bool      // the guest must be relaunched: a lost lease, or a first one after a refusal
-	alerted  bool      // the refusal's alert is open
 	probed   time.Time // the last probe that met silence; the next waits leaseProbeEvery
 }
 
@@ -604,8 +603,9 @@ func (l *vipLeaser) askRelaunch() {
 	l.mu.Unlock()
 }
 
-// tick is the loop's half: the alert's edges, and the relaunch a new address needs, started as an
-// internal act. A relaunch the act lane refuses (busy) is asked for again on the next tick.
+// tick is the loop's half: the alert, whose edges the store finds, so that one opened by an earlier run
+// of the agent closes too; and the relaunch a new address needs, started as an internal act. A
+// relaunch the act lane refuses (busy) is asked for again on the next tick.
 func (l *vipLeaser) tick(ctx context.Context, acts *actLane, up any, n notify.Notifier, logf func(string, ...any)) {
 	if l == nil {
 		return
@@ -613,10 +613,9 @@ func (l *vipLeaser) tick(ctx context.Context, acts *actLane, up any, n notify.No
 	l.watch()
 	refused, active := l.refused(), l.active()
 	l.mu.Lock()
-	open, relaunch := l.alerted, l.relaunch && active
-	l.alerted = refused
+	relaunch := l.relaunch && active
 	l.mu.Unlock()
-	if refused && !open {
+	if refused {
 		detail, fix := l.refusal()
 		fireAlert(ctx, n, logf, notify.Alert{
 			Key:      "address",
@@ -625,7 +624,7 @@ func (l *vipLeaser) tick(ctx context.Context, acts *actLane, up any, n notify.No
 			Title:    "Briard: this machine cannot take an address on your network",
 			Body:     detail + ". Nothing in your home can reach Briard until you " + fix + ".",
 		})
-	} else if !refused && open {
+	} else if !active || l.held() != "" {
 		fireAlert(ctx, n, logf, notify.Alert{
 			Key:   "address",
 			Kind:  notify.Resolved,
