@@ -4,7 +4,7 @@
 {{define "refused"}}{{template "head" (shell "" false)}}
 {{if .App}}<header class="page-head"><h1>Sign in to {{.App}}</h1><p>Scan the code under “On your phone” on the dashboard, then sign in again.</p></header>{{else}}<header class="page-head"><h1>Briard</h1><p>This browser is not yet trusted by this home.</p></header>{{end}}
 <div class="card"><section><form method="post" action="/join">{{with .To}}<input type="hidden" name="to" value="{{.}}">{{end}}<button type="submit" class="btn">Ask a trusted device to let me in</button></form>
-{{if not .App}}<p class="note">Or, on the machine that runs Briard, run <code>sudo briard open</code> and open the address it prints.</p>{{end}}</section></div>
+{{if not .App}}<p class="note">Or, on the machine that runs Briard, run <code>briard open</code> (with sudo on Linux) and open the address it prints.</p>{{end}}</section></div>
 {{template "foot" (shell "" false)}}{{end}}
 
 {{define "join"}}{{template "head" (shell "" (not .Expired))}}

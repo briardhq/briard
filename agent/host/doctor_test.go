@@ -261,7 +261,7 @@ func TestDoctorNamesAnOfferedUpdate(t *testing.T) {
 	f := servingLone()
 	f.Updates = []AppUpdate{{Name: "home-assistant", Title: "Home Assistant", Version: "2026.10.1"}}
 	c := checkNamed(t, judgeDoctor(f), "update")
-	if c.Status != reportcard.Pass || c.Detail != "Home Assistant 2026.10.1 is available" || !strings.Contains(c.Fix, "sudo briard app install home-assistant") {
+	if c.Status != reportcard.Pass || c.Detail != "Home Assistant 2026.10.1 is available" || !strings.Contains(c.Fix, "`briard app install home-assistant`") {
 		t.Errorf("update check = %+v", c)
 	}
 }

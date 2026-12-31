@@ -26,7 +26,7 @@
       {{else if .Op.Failed}}<div class="alert" data-variant="destructive"><section>Could not undo that: {{.Op.Detail}}</section></div>{{end}}
     {{end}}
     {{if .Error}}<p>Could not read this app's history: {{.Error}}</p>
-      <p class="note">Or, on the machine that runs Briard: <code>sudo briard app history {{.App}}</code></p>
+      <p class="note">Or, on the machine that runs Briard: <code>briard app history {{.App}}</code> (with sudo on Linux)</p>
     {{else if not .Rows}}<p class="note">Nothing yet. Updates, the changes Briard notices, and quiet stretches appear here.</p>
     {{else}}
     {{with .Banner}}<div class="alert" data-variant="attention">{{template "icon-alert"}}<h2>{{$.Title}} is not working</h2><section><p>Undoing takes it back to {{.Back}}, its last healthy state, and loses everything since.</p>

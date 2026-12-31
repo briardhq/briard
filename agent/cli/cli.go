@@ -1120,7 +1120,7 @@ func runAppHistory(ctx context.Context, args []string, stdout, stderr io.Writer)
 		// The page's banner, as a line next to the prompt.
 		fmt.Fprintf(stdout, "\n%s is not working; its last healthy state is %s\n", fs.Arg(0), p.Member)
 	}
-	fmt.Fprintf(stdout, "\nundo a row, and everything after it, with: sudo briard app undo <point>\n")
+	fmt.Fprintf(stdout, "\nundo a row, and everything after it, with: briard app undo <point>\n")
 	return 0
 }
 

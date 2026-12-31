@@ -357,7 +357,7 @@ func judgeDoctor(f doctorFacts) []reportcard.Check {
 	// nothing takes it unasked and the CLI is the only place a person without the page hears of it.
 	for _, u := range f.Updates {
 		add("update", reportcard.Pass, fmt.Sprintf("%s %s is available", u.Title, u.Version),
-			fmt.Sprintf("`sudo briard app install %s` updates it, and puts it back by itself if it does not come up", u.Name))
+			fmt.Sprintf("`briard app install %s` updates it, and puts it back by itself if it does not come up", u.Name))
 	}
 
 	if f.CertAsked {
