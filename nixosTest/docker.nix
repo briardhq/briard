@@ -466,7 +466,7 @@ pkgs.testers.runNixOSTest {
     with subtest("10. A night of the backup brings the projects back running, on an empty store"):
         # The night: the site up on the registry's build of today, and a volume's file that is
         # not root's and only its owner's, as a database's is.
-        URL = "http://127.0.0.1:7791/"
+        URL = "http://briard:rig@127.0.0.1:7791/"
         deploy("site")
         served = pc.wait_until_succeeds(f"curl -fsS http://{VIP}:18081/", timeout=60).strip()
         docker("volume create owned")
@@ -477,7 +477,7 @@ pkgs.testers.runNixOSTest {
         node1.wait_until_succeeds(f"grep -q '\"name\":\"site\",\"dir\"' {DATA}/record.json", timeout=30)
         node1.succeed("briard-guest-agent --harness-clock=docker")
         node1.succeed("su ana -c 'mkdir -p \"/home/ana/Briard Backup\"'")
-        node1.succeed("systemd-run --unit=backup-store backup-store '/home/ana/Briard Backup' 127.0.0.1 127.0.0.1")
+        node1.succeed("systemd-run --unit=backup-store backup-store '/home/ana/Briard Backup' 127.0.0.1 rig")
         node1.wait_for_open_port(7791)
         rep = json.loads(node1.succeed(f"briard-guest-agent --harness-backup={URL}").strip().splitlines()[-1])
         assert rep.get("snapshot") and not rep.get("error") and rep.get("apps") == ["docker"], f"the backup: {rep}"

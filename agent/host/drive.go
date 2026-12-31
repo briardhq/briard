@@ -29,40 +29,45 @@ import (
 // driveKeyName is the password's file in the node's pet state dir.
 const driveKeyName = "drive-key"
 
-// driveKeyLen is the password's length: sixteen random bytes in hex. Hex, so it survives every
-// place a password is written into (a command line, a mount option) unquoted.
-const driveKeyLen = 32
+// nodeKeyLen is a node key's length: sixteen random bytes in hex. Hex, so it survives every
+// place a password is written into (a command line, a mount option, a URL) unquoted.
+const nodeKeyLen = 32
 
-// driveKey is this host's drive password: the recorded one, or a new one recorded now. "" on a
-// node with no pet state, which has nowhere to keep one.
+// driveKey is this host's drive password.
+func (cfg Config) driveKey() (string, error) {
+	return cfg.nodeKey(driveKeyName, "the drive's password")
+}
+
+// nodeKey is a password of this host's own, kept in the file name of its pet state: the recorded
+// one, or a new one recorded now. "" on a node with no pet state, which has nowhere to keep one.
 //
 // A new one is minted only when the file is known to be missing or holds something that is not
 // a password. A file that could not be read is an error and is left alone: minting over it would
 // change a password something already holds.
-func (cfg Config) driveKey() (string, error) {
+func (cfg Config) nodeKey(name, what string) (string, error) {
 	dir := cfg.stateDir()
 	if dir == "" {
 		return "", nil
 	}
-	path := filepath.Join(dir, driveKeyName)
+	path := filepath.Join(dir, name)
 	raw, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		if k := strings.TrimSpace(string(raw)); len(k) == driveKeyLen {
+		if k := strings.TrimSpace(string(raw)); len(k) == nodeKeyLen {
 			if _, herr := hex.DecodeString(k); herr == nil {
 				return k, nil
 			}
 		}
 	case !errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("reading the drive's password: %w", err)
+		return "", fmt.Errorf("reading %s: %w", what, err)
 	}
-	buf := make([]byte, driveKeyLen/2)
+	buf := make([]byte, nodeKeyLen/2)
 	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("minting the drive's password: %w", err)
+		return "", fmt.Errorf("minting %s: %w", what, err)
 	}
 	k := hex.EncodeToString(buf)
 	if err := atomicfile.Write(path, []byte(k+"\n"), 0o600, 0o700); err != nil {
-		return "", fmt.Errorf("recording the drive's password: %w", err)
+		return "", fmt.Errorf("recording %s: %w", what, err)
 	}
 	return k, nil
 }

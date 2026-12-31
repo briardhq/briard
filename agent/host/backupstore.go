@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,8 +27,8 @@ import (
 // listener that serves the guest -- every other channel is the host driving the guest -- because
 // restic runs where the volume is mounted and the folder is here; a file server over HTTP is the
 // same on every host OS, where a shared filesystem into the VM is not. It listens only on the
-// host's own private-link address and answers only the guest's node IP; what crosses it is
-// restic's ciphertext, which the repository key, not this door, protects.
+// host's own system-subnet address and answers only who has the store's password; what crosses it
+// is restic's ciphertext, which the repository key, not this door, protects.
 //
 // The folder is the person's: every file and directory written is given the folder's own owner,
 // so they can copy, move, delete or restore it without us. The owner is the fact, so nothing
@@ -39,10 +41,29 @@ import (
 // so a second write of one that exists is refused rather than replacing it, as restic's own REST
 // server does.
 
-// backupStorePort is the store's port on the host's private-link address.
+// backupStorePort is the store's port on the host's system-subnet address.
 const backupStorePort = guestagent.BackupStorePort
 
-// backupStore serves one repository directory to one client address.
+// backupStoreUser is the name that goes with the store's password, which HTTP wants beside it.
+const backupStoreUser = "briard"
+
+// backupStoreKey is the store's password, minted here and handed to the guest in the store's URL. A
+// password and not the caller's address, which says nothing where the guest's connections reach this
+// host from the host itself. Recorded, because a run outlives a restart of the agent and goes on with
+// the URL it was started with.
+func (cfg Config) backupStoreKey() (string, error) {
+	return cfg.nodeKey("backup-store-key", "the backup store's password")
+}
+
+// backupStoreURL is the store as the guest is told it, password included. One that cannot be read is
+// left out: the store then answers the run with what is wrong with it.
+func (cfg Config) backupStoreURL() string {
+	key, _ := cfg.backupStoreKey()
+	u := url.URL{Scheme: "http", User: url.UserPassword(backupStoreUser, key), Host: net.JoinHostPort(cfg.hostNodeIP(), backupStorePort), Path: "/"}
+	return u.String()
+}
+
+// backupStore serves one repository directory to whoever has its password.
 type backupStore struct {
 	// folder is the household's backup folder as it stands now -- `config set` turns it off ("")
 	// and on again with no restart -- read once per request into dir, the repository that request
@@ -51,7 +72,7 @@ type backupStore struct {
 	// candidate is the folder served read-only under /candidate/, "" while none is (serveCandidate).
 	candidate func() string
 	dir       string
-	client    string                       // the only source address answered: the guest's node IP
+	key       func() (string, error)       // the store's password; "" lets nobody in
 	own       func(dir, path string) error // gives path dir's owner (platform.ChownLike)
 }
 
@@ -92,8 +113,13 @@ var backupObjectName = regexp.MustCompile(`^[0-9a-f]{64}$`)
 const resticV2 = "application/vnd.x.restic.rest.v2"
 
 func (s *backupStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err != nil || host != s.client {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	key, err := s.key()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	if _, given, _ := r.BasicAuth(); key == "" || subtle.ConstantTimeCompare([]byte(given), []byte(key)) != 1 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	if p, ok := strings.CutPrefix(r.URL.Path, "/"+backupCandidateRoot+"/"); ok {
@@ -371,14 +397,18 @@ func storeError(w http.ResponseWriter, err error) {
 // address going and coming back with a guest relaunch, since a bound socket keeps its address.
 // Exported for one other caller, the agent-less rig's store (nixosTest/backup-store), which serves
 // the same code with no agent around it.
-func ServeBackupStore(ctx context.Context, folder func() string, hostIP, guestIP string, logf func(string, ...any)) {
-	serveBackupStore(ctx, folder, nil, hostIP, guestIP, logf)
+func ServeBackupStore(ctx context.Context, folder func() string, hostIP, password string, logf func(string, ...any)) {
+	serveBackupStore(ctx, folder, nil, hostIP, func() (string, error) { return password, nil }, logf)
 }
 
 // serveBackupStore is ServeBackupStore with the candidate root the agent's folder check reads.
-func serveBackupStore(ctx context.Context, folder, candidate func() string, hostIP, guestIP string, logf func(string, ...any)) {
-	if hostIP == "" || guestIP == "" {
+func serveBackupStore(ctx context.Context, folder, candidate func() string, hostIP string, key func() (string, error), logf func(string, ...any)) {
+	if hostIP == "" {
 		return
+	}
+	// Minted before the first run asks for it.
+	if _, err := key(); err != nil {
+		logf("backup store: %v", err)
 	}
 	var ln net.Listener
 	for said := false; ; said = true {
@@ -395,13 +425,13 @@ func serveBackupStore(ctx context.Context, folder, candidate func() string, host
 		case <-time.After(5 * time.Second):
 		}
 	}
-	store := &backupStore{folder: folder, candidate: candidate, client: guestIP, own: platform.ChownLike}
+	store := &backupStore{folder: folder, candidate: candidate, key: key, own: platform.ChownLike}
 	srv := &http.Server{Handler: store, ReadHeaderTimeout: 30 * time.Second}
 	go func() {
 		<-ctx.Done()
 		_ = srv.Close()
 	}()
-	logf("backup store: serving %q to %s on %s", folder(), guestIP, ln.Addr())
+	logf("backup store: serving %q on %s", folder(), ln.Addr())
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logf("backup store: %v", err)
 	}

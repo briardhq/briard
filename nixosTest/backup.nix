@@ -29,7 +29,7 @@ let
   live = "/var/lib/briard/data/${fixture.name}/${fixture.dataDir}";
   folder = "/home/ana/Briard Backup";
   folder2 = "/home/ana/Earlier Backup";
-  url = "http://127.0.0.1:7791/";
+  url = "http://briard:rig@127.0.0.1:7791/";
 in
 pkgs.testers.runNixOSTest {
   name = "backup";
@@ -65,7 +65,7 @@ pkgs.testers.runNixOSTest {
 
     # The person's folder, made as them -- what the installer does -- and the store serving it.
     node1.succeed("su ana -c 'mkdir -p \"${folder}\"'")
-    node1.succeed("systemd-run --unit=backup-store backup-store '${folder}' 127.0.0.1 127.0.0.1")
+    node1.succeed("systemd-run --unit=backup-store backup-store '${folder}' 127.0.0.1 rig")
     node1.wait_for_open_port(7791)
 
     def sample(payload):
@@ -202,7 +202,7 @@ pkgs.testers.runNixOSTest {
     node1.succeed("systemctl stop backup-store")
     node1.succeed("su ana -c 'mkdir -p \"${folder2}\"'")
     node1.succeed("su ana -c 'RESTIC_PASSWORD=earlier-key restic -q -r \"${folder2}\" init'")
-    node1.succeed("systemd-run --unit=backup-store2 backup-store '${folder2}' 127.0.0.1 127.0.0.1")
+    node1.succeed("systemd-run --unit=backup-store2 backup-store '${folder2}' 127.0.0.1 rig")
     node1.wait_for_open_port(7791)
     refused = backup(ok=False)
     assert refused.get("wrongKey") and not refused.get("snapshot"), f"a foreign repository was not named: {refused}"

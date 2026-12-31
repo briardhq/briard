@@ -177,6 +177,9 @@ const (
 	// backupRoot: an argument or an environment variable would put it in /proc for the run's whole
 	// length, and inside the root it would be backed up beside what it opens.
 	backupPasswordFile = "/run/briard/backup.password"
+	// backupRepositoryFile holds where the repository is, on the same terms: the host's URL carries
+	// the store's password, and a command line is repeated in every error this file reports.
+	backupRepositoryFile = "/run/briard/backup.repository"
 	// backupHost is the name a snapshot is taken under when the request names no group: a guest
 	// with no host (Backup below).
 	backupHost = "briard"
@@ -360,8 +363,11 @@ func runBackup(ctx context.Context, x Executor, req backupRequest) BackupReport 
 	if err != nil {
 		return fail(fmt.Errorf("no repository key: %w", err))
 	}
-	defer x.Run(ctx, "rm", "-f", backupPasswordFile)
+	defer x.Run(ctx, "rm", "-f", backupPasswordFile, backupRepositoryFile)
 	if err := secret(backupPasswordFile, []byte(key)); err != nil {
+		return fail(err)
+	}
+	if err := secret(backupRepositoryFile, []byte("rest:"+req.Repository)); err != nil {
 		return fail(err)
 	}
 
@@ -416,7 +422,7 @@ func runBackup(ctx context.Context, x Executor, req backupRequest) BackupReport 
 		}
 	}
 
-	repo := []string{"--repo", "rest:" + req.Repository, "--password-file", backupPasswordFile,
+	repo := []string{"--repository-file", backupRepositoryFile, "--password-file", backupPasswordFile,
 		// No local cache: the guest's root is tmpfs, so a cache is memory, and the repository is
 		// one hop away on the private link.
 		"--no-cache"}
@@ -583,15 +589,17 @@ func restoreBackupMember(ctx context.Context, x Executor, req backupRestoreReque
 	if err != nil {
 		return "", fmt.Errorf("no repository key: %w", err)
 	}
-	defer x.Run(ctx, "rm", "-f", backupPasswordFile)
-	if _, err := run("install", "-D", "-m", "0600", "/dev/null", backupPasswordFile); err != nil {
-		return "", err
-	}
-	if err := x.WriteFile(backupPasswordFile, []byte(key)); err != nil {
-		return "", fmt.Errorf("write %s: %w", backupPasswordFile, err)
+	defer x.Run(ctx, "rm", "-f", backupPasswordFile, backupRepositoryFile)
+	for path, data := range map[string]string{backupPasswordFile: key, backupRepositoryFile: "rest:" + req.Repository} {
+		if _, err := run("install", "-D", "-m", "0600", "/dev/null", path); err != nil {
+			return "", err
+		}
+		if err := x.WriteFile(path, []byte(data)); err != nil {
+			return "", fmt.Errorf("write %s: %w", path, err)
+		}
 	}
 	restic := func(args ...string) ([]byte, error) {
-		return run("restic", append([]string{"--repo", "rest:" + req.Repository, "--password-file", backupPasswordFile, "--no-cache"}, args...)...)
+		return run("restic", append([]string{"--repository-file", backupRepositoryFile, "--password-file", backupPasswordFile, "--no-cache"}, args...)...)
 	}
 
 	// "latest" is the newest data snapshot: the files' own is newer every night, and holds no app.
@@ -663,8 +671,12 @@ type backupListRequest struct {
 	Group      string `json:"group"`
 }
 
-// backupListPasswordFile holds the key for the list's commands, 0600 on tmpfs.
-const backupListPasswordFile = "/run/briard/backup.list.password"
+// backupListPasswordFile holds the key for the list's commands, 0600 on tmpfs, and
+// backupListRepositoryFile where they find the repository.
+const (
+	backupListPasswordFile   = "/run/briard/backup.list.password"
+	backupListRepositoryFile = "/run/briard/backup.list.repository"
+)
 
 func listBackups(ctx context.Context, x Executor, req backupListRequest) ([]dashboard.BackupListing, error) {
 	if !strings.HasPrefix(req.Repository, "http://") && !strings.HasPrefix(req.Repository, "https://") {
@@ -681,15 +693,17 @@ func listBackups(ctx context.Context, x Executor, req backupListRequest) ([]dash
 	if err != nil {
 		return nil, fmt.Errorf("no repository key: %w", err)
 	}
-	defer x.Run(ctx, "rm", "-f", backupListPasswordFile)
-	if _, err := run("install", "-D", "-m", "0600", "/dev/null", backupListPasswordFile); err != nil {
-		return nil, err
-	}
-	if err := x.WriteFile(backupListPasswordFile, []byte(key)); err != nil {
-		return nil, fmt.Errorf("write %s: %w", backupListPasswordFile, err)
+	defer x.Run(ctx, "rm", "-f", backupListPasswordFile, backupListRepositoryFile)
+	for path, data := range map[string]string{backupListPasswordFile: key, backupListRepositoryFile: "rest:" + req.Repository} {
+		if _, err := run("install", "-D", "-m", "0600", "/dev/null", path); err != nil {
+			return nil, err
+		}
+		if err := x.WriteFile(path, []byte(data)); err != nil {
+			return nil, fmt.Errorf("write %s: %w", path, err)
+		}
 	}
 	restic := func(args ...string) ([]byte, error) {
-		return run("restic", append([]string{"--repo", "rest:" + req.Repository, "--password-file", backupListPasswordFile, "--no-cache", "--no-lock"}, args...)...)
+		return run("restic", append([]string{"--repository-file", backupListRepositoryFile, "--password-file", backupListPasswordFile, "--no-cache", "--no-lock"}, args...)...)
 	}
 	raw, err := restic("snapshots", "--json")
 	if err != nil {
@@ -804,14 +818,17 @@ func adoptBackup(ctx context.Context, x Executor, req backupAdoptRequest) error 
 		}
 		return nil
 	}
-	defer x.Run(ctx, "rm", "-f", backupPasswordFile, backupAdoptFile)
+	defer x.Run(ctx, "rm", "-f", backupPasswordFile, backupAdoptFile, backupRepositoryFile)
+	if err := secret(backupRepositoryFile, "rest:"+req.Repository); err != nil {
+		return err
+	}
 	if err := secret(backupPasswordFile, key); err != nil {
 		return err
 	}
 	if err := secret(backupAdoptFile, strings.TrimSpace(req.Password)); err != nil {
 		return err
 	}
-	repo := []string{"--repo", "rest:" + req.Repository, "--no-cache"}
+	repo := []string{"--repository-file", backupRepositoryFile, "--no-cache"}
 	// Already ours: adopted before, or the household typed its own key. Nothing to add.
 	if _, err := run("restic", append(slices.Clone(repo), "--password-file", backupPasswordFile, "cat", "config")...); err == nil {
 		return nil
@@ -826,7 +843,7 @@ func adoptBackup(ctx context.Context, x Executor, req backupAdoptRequest) error 
 	if _, err := run("restic", append(slices.Clone(repo), "--password-file", backupPasswordFile, "cat", "config")...); err != nil {
 		return fmt.Errorf("the key was added but does not open the repository: %w", err)
 	}
-	log.Printf("backup: adopted the repository at %s under the household's key", req.Repository)
+	log.Printf("backup: adopted the repository under the household's key")
 	return nil
 }
 

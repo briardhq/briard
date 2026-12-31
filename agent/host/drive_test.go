@@ -30,8 +30,8 @@ func TestTheDrivesPasswordIsMintedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first) != driveKeyLen || strings.Trim(first, "0123456789abcdef") != "" {
-		t.Fatalf("the password is %q, want %d hex characters", first, driveKeyLen)
+	if len(first) != nodeKeyLen || strings.Trim(first, "0123456789abcdef") != "" {
+		t.Fatalf("the password is %q, want %d hex characters", first, nodeKeyLen)
 	}
 	second, err := driveCfg(dir).driveKey()
 	if err != nil || second != first {
@@ -66,7 +66,7 @@ func TestTheDrivesPasswordIsNotMintedOverOneThatCannotBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	k, err := driveCfg(dir).driveKey()
-	if err != nil || len(k) != driveKeyLen {
+	if err != nil || len(k) != nodeKeyLen {
 		t.Fatalf("a record holding no password gave %q, %v; want a new one", k, err)
 	}
 	if raw, _ := os.ReadFile(path); strings.TrimSpace(string(raw)) != k {

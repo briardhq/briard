@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -185,7 +186,9 @@ func TestTheBackupCommandLines(t *testing.T) {
 	if f.files[backupPasswordFile] != "s3cret" {
 		t.Errorf("password file holds %q", f.files[backupPasswordFile])
 	}
-	if lastStep(f, func(r []string) bool { return slices.Equal(r, []string{"rm", "-f", backupPasswordFile}) }) < 0 {
+	if lastStep(f, func(r []string) bool {
+		return slices.Equal(r, []string{"rm", "-f", backupPasswordFile, backupRepositoryFile})
+	}) < 0 {
 		t.Error("the password file was left behind")
 	}
 	for _, r := range f.runs {
@@ -200,7 +203,7 @@ func TestTheBackupCommandLines(t *testing.T) {
 	}
 	args := strings.Join(b[0], " ")
 	for _, want := range []string{
-		"--repo rest:http://10.0.0.129:7791/", "--password-file " + backupPasswordFile,
+		"--repository-file " + backupRepositoryFile, "--password-file " + backupPasswordFile,
 		"--host f1d",
 		"--tag data " + backupData + " " + backupFacts,
 	} {
@@ -223,6 +226,36 @@ func TestTheBackupCommandLines(t *testing.T) {
 	}
 	if len(resticRuns(f, "init")) != 0 {
 		t.Error("an existing repository was initialised")
+	}
+}
+
+// The host's URL carries the store's password, and what a run, a list, a restore or an adoption
+// reports repeats restic's command line: into the journal, an alert and a failure report.
+func TestTheStoresPasswordIsInNoCommandAndNoError(t *testing.T) {
+	const url = "http://briard:hushhush@10.0.0.129:7791/"
+	no := func() ([]byte, error) { return []byte("Fatal: no"), errors.New("exit status 1") }
+	f, _ := backupRig(map[string]func() ([]byte, error){"cat": no, "init": no, "snapshots": no, "dump": no, "key": no})
+	_, lerr := listBackups(context.Background(), f, backupListRequest{Repository: url})
+	_, rerr := restoreBackupMember(context.Background(), f, backupRestoreRequest{Repository: url, Snapshot: "latest", App: "home-assistant"}, time.Now())
+	said := []string{
+		runBackup(context.Background(), f, backupRequest{Repository: url}).Error,
+		fmt.Sprint(lerr), fmt.Sprint(rerr),
+		fmt.Sprint(adoptBackup(context.Background(), f, backupAdoptRequest{Repository: url, Password: "old"})),
+	}
+	for i, s := range said {
+		if !strings.Contains(s, "restic") || strings.Contains(s, "hushhush") {
+			t.Errorf("report %d: %q; want restic's failure without the store's password", i, s)
+		}
+	}
+	for _, r := range f.runs {
+		if strings.Contains(strings.Join(r, " "), "hushhush") {
+			t.Errorf("the store's password is on a command line: %v", r)
+		}
+	}
+	for _, path := range []string{backupRepositoryFile, backupListRepositoryFile} {
+		if f.files[path] != "rest:"+url {
+			t.Errorf("%s holds %q", path, f.files[path])
+		}
 	}
 }
 
@@ -475,7 +508,9 @@ func TestANightIsMaterialisedAsAMember(t *testing.T) {
 			t.Errorf("the key is on a command line: %v", r)
 		}
 	}
-	if lastStep(f, func(r []string) bool { return slices.Equal(r, []string{"rm", "-f", backupPasswordFile}) }) < 0 {
+	if lastStep(f, func(r []string) bool {
+		return slices.Equal(r, []string{"rm", "-f", backupPasswordFile, backupRepositoryFile})
+	}) < 0 {
 		t.Error("the password file was left behind")
 	}
 
@@ -592,7 +627,7 @@ func TestAdoptionAddsTheVolumesKey(t *testing.T) {
 		}
 	}
 	if lastStep(f, func(r []string) bool {
-		return slices.Equal(r, []string{"rm", "-f", backupPasswordFile, backupAdoptFile})
+		return slices.Equal(r, []string{"rm", "-f", backupPasswordFile, backupAdoptFile, backupRepositoryFile})
 	}) < add {
 		t.Error("the key files were not removed after")
 	}
@@ -673,8 +708,8 @@ func TestTheListReadsEveryBackupWithItsApps(t *testing.T) {
 		if r[0] == "restic" && (!slices.Contains(r, "--no-lock") || !slices.Contains(r, backupListPasswordFile)) {
 			t.Errorf("restic ran without --no-lock and the list's own password file: %v", r)
 		}
-		if slices.Contains(r, backupPasswordFile) {
-			t.Errorf("the list touched the backup's password file: %v", r)
+		if slices.Contains(r, backupPasswordFile) || slices.Contains(r, backupRepositoryFile) {
+			t.Errorf("the list touched the backup's own files: %v", r)
 		}
 		removed = removed || (r[0] == "rm" && slices.Contains(r, backupListPasswordFile))
 	}

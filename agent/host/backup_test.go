@@ -53,8 +53,10 @@ func TestTheBackupStartsOnceANightOnTheServingNode(t *testing.T) {
 	if g.backup.starts != 1 {
 		t.Fatalf("started %d times in the window, want 1", g.backup.starts)
 	}
-	if g.backup.url != "http://10.7.0.129:7791/" {
-		t.Errorf("url %q", g.backup.url)
+	// The password is the recorded one, so a run started before a restart of the agent goes on after it.
+	key, err := os.ReadFile(filepath.Join(cfg.stateDir(), "backup-store-key"))
+	if want := "http://briard:" + strings.TrimSpace(string(key)) + "@10.7.0.129:7791/"; err != nil || len(want) < 50 || g.backup.url != want {
+		t.Errorf("url %q, want %q (%v)", g.backup.url, want, err)
 	}
 	if g.backup.group != "f1d" {
 		t.Errorf("group %q, want the flock's id", g.backup.group)

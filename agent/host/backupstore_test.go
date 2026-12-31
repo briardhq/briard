@@ -3,6 +3,7 @@ package host
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -18,22 +19,30 @@ import (
 	"briard.io/agent/platform"
 )
 
-// storeRig serves an empty folder through the store to this process (httptest's client is
-// 127.0.0.1), recording every path given the folder's owner. The owner step is this OS's real one,
+// storeRig serves an empty folder through the store to this process, recording every path given the folder's owner. The owner step is this OS's real one,
 // so an OS whose step fails every write fails every store test here.
 func storeRig(t *testing.T) (*backupStore, *httptest.Server, map[string]bool) {
 	t.Helper()
 	var mu sync.Mutex
 	owned := map[string]bool{}
-	s := &backupStore{dir: t.TempDir(), client: "127.0.0.1", own: func(dir, p string) error {
+	s := &backupStore{dir: t.TempDir(), key: rigKey, own: func(dir, p string) error {
 		mu.Lock()
 		owned[p] = true
 		mu.Unlock()
 		return platform.ChownLike(dir, p)
 	}}
+	return s, serveRig(t, s), owned
+}
+
+func rigKey() (string, error) { return "pw", nil }
+
+// serveRig serves the store at a URL that carries its password, as the guest is given it.
+func serveRig(t *testing.T, s *backupStore) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	return s, srv, owned
+	srv.URL = strings.Replace(srv.URL, "http://", "http://"+backupStoreUser+":pw@", 1)
+	return srv
 }
 
 // restic runs the real client against the store, deliberately not skipped when missing: the dev
@@ -148,14 +157,25 @@ func TestRealResticRoundTripsThroughTheStore(t *testing.T) {
 // TestTheStoreAnswersOnlyTheGuest: any other source is refused before anything is read or written.
 func TestTheStoreAnswersOnlyTheGuest(t *testing.T) {
 	s, srv, _ := storeRig(t)
-	s.client = "10.9.9.9"
-	resp, err := http.Post(srv.URL+"/?create=true", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("status %d from a stranger, want 403", resp.StatusCode)
+	for _, tc := range []struct {
+		with string
+		key  func() (string, error)
+		want int
+	}{
+		{"", rigKey, http.StatusUnauthorized},
+		{"briard:other@", rigKey, http.StatusUnauthorized},
+		{"briard:@", func() (string, error) { return "", nil }, http.StatusUnauthorized}, // a store with no password lets nobody in
+		{"briard:pw@", func() (string, error) { return "", errors.New("unreadable") }, http.StatusServiceUnavailable},
+	} {
+		s.key = tc.key
+		resp, err := http.Post(strings.Replace(srv.URL, "briard:pw@", tc.with, 1)+"/?create=true", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("status %d for %q, want %d", resp.StatusCode, tc.with, tc.want)
+		}
 	}
 	if entries, _ := os.ReadDir(s.dir); len(entries) != 0 {
 		t.Fatalf("a stranger's request wrote %v", entries)
@@ -313,8 +333,7 @@ func TestRealResticMovesByStartingFreshOrContinuing(t *testing.T) {
 	var folder atomic.Pointer[string]
 	old := t.TempDir()
 	folder.Store(&old)
-	srv := httptest.NewServer(&backupStore{folder: func() string { return *folder.Load() }, client: "127.0.0.1", own: platform.ChownLike})
-	t.Cleanup(srv.Close)
+	srv := serveRig(t, &backupStore{folder: func() string { return *folder.Load() }, key: rigKey, own: platform.ChownLike})
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "a"), []byte("data"), 0o644); err != nil {
 		t.Fatal(err)
@@ -374,9 +393,8 @@ func TestTheCandidateRootIsReadOnly(t *testing.T) {
 	var candidate atomic.Pointer[string] // set while the server answers, so read and written atomically
 	none := ""
 	candidate.Store(&none)
-	c := &backupStore{folder: func() string { return "" }, candidate: func() string { return *candidate.Load() }, client: "127.0.0.1", own: platform.ChownLike}
-	csrv := httptest.NewServer(c)
-	t.Cleanup(csrv.Close)
+	c := &backupStore{folder: func() string { return "" }, candidate: func() string { return *candidate.Load() }, key: rigKey, own: platform.ChownLike}
+	csrv := serveRig(t, c)
 	status := func(method, path string) int {
 		req, _ := http.NewRequest(method, csrv.URL+path, strings.NewReader("x"))
 		resp, err := http.DefaultClient.Do(req)

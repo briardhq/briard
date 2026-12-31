@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -119,7 +118,7 @@ func (cfg Config) backup(ctx context.Context, g backupRunner, b *backupScheduler
 		cfg.ended(now, true, why)
 		cfg.recordNight(ctx, dashboard.BackupRun{At: now, Error: cfg.backupFailure(why)}, n, logf)
 	}
-	url := "http://" + net.JoinHostPort(cfg.hostNodeIP(), backupStorePort) + "/"
+	url := cfg.backupStoreURL()
 	sctx, cancel := context.WithTimeout(ctx, backupCallTimeout)
 	// The group is the flock's ID (guestagent.backupRequest.Group says why): shared by every node
 	// of the pair, and nobody else's.
@@ -749,7 +748,7 @@ func (cfg Config) applyBackupSetting(ctx context.Context, d api.Directive, r any
 		}
 		actx, cancel := context.WithTimeout(ctx, configSetBudget)
 		defer cancel()
-		url := "http://" + net.JoinHostPort(cfg.hostNodeIP(), backupStorePort) + "/"
+		url := cfg.backupStoreURL()
 		if err := g.DataBackupAdopt(actx, url, s.Value); err != nil {
 			return failed("not adopted: %v", err)
 		}
@@ -911,7 +910,7 @@ func (cfg Config) applyBackupRestore(ctx context.Context, g appInstaller, d api.
 	if cfg.backupFolder() == "" || cfg.hostNodeIP() == "" {
 		return failed("the backup is turned off on this machine, so there is no repository to restore from")
 	}
-	url := "http://" + net.JoinHostPort(cfg.hostNodeIP(), backupStorePort) + "/"
+	url := cfg.backupStoreURL()
 	mctx, cancel := cfg.beat.budget(ctx, installBudget)
 	member, err := br.DataBackupRestore(mctx, url, req.Snapshot, req.App)
 	cancel()
@@ -948,7 +947,7 @@ func (cfg Config) applyBackupList(ctx context.Context, g backupLister, d api.Dir
 	if !isResticRepository(cfg.backupFolder()) {
 		return api.DirectiveOutcome{ID: d.ID, State: api.OutcomeDone, Detail: "[]"}
 	}
-	url := "http://" + net.JoinHostPort(cfg.hostNodeIP(), backupStorePort) + "/"
+	url := cfg.backupStoreURL()
 	lctx, cancel := context.WithTimeout(ctx, backupListTimeout)
 	defer cancel()
 	list, err := g.DataBackupList(lctx, url, cfg.FlockID)
@@ -1018,7 +1017,7 @@ func (cfg Config) applyBackupFolder(ctx context.Context, d api.Directive, r any,
 		if !cfg.backupCandidate.CompareAndSwap(nil, &dir) {
 			return failed("another folder is being read; try again in a moment")
 		}
-		url := "http://" + net.JoinHostPort(cfg.hostNodeIP(), backupStorePort) + "/" + backupCandidateRoot + "/"
+		url := cfg.backupStoreURL() + backupCandidateRoot + "/"
 		lctx, cancel := context.WithTimeout(ctx, backupListTimeout)
 		list, err := l.DataBackupList(lctx, url, cfg.FlockID)
 		cancel()

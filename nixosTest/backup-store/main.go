@@ -4,7 +4,7 @@
 // private link -- with no agent around it, so an agent-less rig can back its guest up into a real
 // folder through the code that ships.
 //
-//	backup-store <folder> <listen-ip> <client-ip>
+//	backup-store <folder> <listen-ip> <password>
 package main
 
 import (
@@ -17,7 +17,7 @@ import (
 
 func main() {
 	if len(os.Args) != 4 {
-		log.Fatal("usage: backup-store <folder> <listen-ip> <client-ip>")
+		log.Fatal("usage: backup-store <folder> <listen-ip> <password>")
 	}
 	host.ServeBackupStore(context.Background(), func() string { return os.Args[1] }, os.Args[2], os.Args[3], log.Printf)
 }
