@@ -26,7 +26,7 @@ import (
 //     the backup's list and run, the dashboard code, the casa claim, the debug console; what the
 //     household reaches for during an install.
 //   - On the loop, instant and holding nothing: noop, log, a cert request's keygen, status,
-//     alert-dismiss, stop, wish.
+//     alert-dismiss, driver-retry, stop, wish.
 //
 // A relauncher kills the channel the loop reads, on purpose. The loop sees it die and returns to
 // Run, which owns what happens when a channel dies and asks this lane first: a relauncher in

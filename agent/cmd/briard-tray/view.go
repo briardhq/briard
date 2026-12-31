@@ -49,12 +49,15 @@ type view struct {
 	// updates is the menu's line for the apps' updates on offer, "" for none: an offer, not a
 	// fault, so it never touches the icon's state.
 	updates string
+	// driver offers to turn the network driver on again, which Briard turned off.
+	driver bool
 }
 
 func show(r reading) view {
 	v := look(r)
 	if r.err == nil && r.refusal == "" {
 		v.updates = updatesLine(r.status.Updates)
+		v.driver = r.status.DriverOff
 	}
 	return v
 }
@@ -84,6 +87,8 @@ func look(r reading) view {
 		return view{state: working, tip: "Briard is starting"}
 	case r.status.Updating:
 		return view{state: working, tip: "Briard is updating", action: "stop", open: r.status.Attention}
+	case r.status.DriverOff:
+		return view{state: degraded, tip: "Briard's network driver is turned off", action: "stop", open: r.status.Attention}
 	case r.status.Refused != "":
 		return view{state: degraded, tip: "Briard cannot take an address on your network", action: "stop", open: r.status.Attention}
 	case r.status.Attention > 0:
@@ -117,6 +122,16 @@ func toast(prev *host.LocalStatus, r reading) bool {
 	return r.err == nil && prev != nil && r.status.Attention > prev.Attention
 }
 
+// driverToast is the notification that Briard has turned the network driver off, "" for none. Unlike
+// an alert it is news on the first answer too: Windows has just crashed for it and started again, and
+// nothing of the household's can be reached.
+func driverToast(prev *host.LocalStatus, r reading) string {
+	if r.err != nil || r.refusal != "" || !r.status.DriverOff || prev != nil && prev.DriverOff {
+		return ""
+	}
+	return "Windows crashed in the network driver Briard uses, so Briard turned it off. Your apps cannot be reached. Click here to turn it on again."
+}
+
 // launchBound is how long a Start menu click waits for the dashboard before saying why it has
 // not opened: the first start downloads the guest image, which is minutes on a slow line.
 const launchBound = 10 * time.Minute
@@ -125,10 +140,11 @@ const launchBound = 10 * time.Minute
 type step int
 
 const (
-	waitFor  step = iota // keep waiting: Briard is starting, finishing its install, or updating
-	openPage             // Briard serves: open the page
-	startIt              // Briard is cleanly stopped: start it, once
-	failWith             // say why, in a message box, and stop waiting
+	waitFor   step = iota // keep waiting: Briard is starting, finishing its install, or updating
+	openPage              // Briard serves: open the page
+	startIt               // Briard is cleanly stopped: start it, once
+	failWith              // say why, in a message box, and stop waiting
+	askDriver             // the network driver is off: ask whether to turn it on (driverQuestion)
 )
 
 // restartNote is what a click says when the start it made ended in a clean stop. That is the
@@ -139,6 +155,11 @@ const (
 const restartNote = "Windows has not restarted since Briard was installed. Restart Windows (Restart, " +
 	"not Shut down) to finish the install; Briard starts by itself afterwards."
 
+// driverQuestion is asked in the dashboard's place while the network driver is off: nothing in the
+// guest can be reached then, the dashboard with the rest.
+const driverQuestion = "Windows crashed in the network driver Briard uses more than once, so Briard turned it off. " +
+	"Your apps cannot be reached without it.\n\nTurn it on again? Windows may crash again."
+
 // launch is a Start menu click's next step after a poll: the page once Briard serves, a start if
 // it is cleanly stopped and this click has not started it, and words when it cannot go on --
 // at once when the agent says it cannot serve until the household acts, which no wait ends.
@@ -147,6 +168,8 @@ func launch(r reading, started bool, waited time.Duration) (step, string) {
 	switch {
 	case r.err != nil && errors.Is(r.err, fs.ErrPermission):
 		return failWith, "Briard was installed by another account on this computer, and only that account can open it here."
+	case r.err == nil && r.refusal == "" && r.status.DriverOff: // whose own health, asked inside it, is fine
+		return askDriver, ""
 	case r.err == nil && r.refusal == "" && r.status.Serving:
 		return openPage, ""
 	case r.err == nil && r.refusal == "" && r.status.Refused != "":

@@ -545,6 +545,12 @@ const (
 	//                        one alert: its record in the node's alert store is marked dismissed, so
 	//                        it no longer needs attention. Nothing resolves and nothing is
 	//                        delivered; the history keeps it. Local-only: the dashboard's Dismiss.
+	DirectiveDriverRetry = "driver-retry" // Payload empty. Turn the network driver on again on a
+	//                        Windows machine where Briard turned it off, because Windows had crashed
+	//                        in it too often; only its crashes from now on count. Refused when it is
+	//                        not off. Local-only, and of the local doors only this machine's own
+	//                        socket: the tray's press, since the dashboard cannot be reached while
+	//                        the driver is off.
 	DirectiveStorageResize = "storage-resize" // Payload = a JSON StorageResize. Grow this node's data
 	//                        volume by an amount, or shrink it, while the apps run. A grow is
 	//                        the disk's file on this machine, then every layer above it in the

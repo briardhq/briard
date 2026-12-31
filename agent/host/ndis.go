@@ -56,6 +56,8 @@ func (cfg Config) tellNdis(logf func(string, ...any)) {
 	if cfg.net == nil || !cfg.net.Ndis {
 		return
 	}
+	ndisSpecMu.Lock()
+	defer ndisSpecMu.Unlock()
 	path := ndisPath(nic.NdisSpecFile)
 	var was nic.NdisSpec
 	b, err := os.ReadFile(path)

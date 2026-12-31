@@ -13,8 +13,12 @@ const (
 	NdisCrashFile  = `state\ndis-crashes.json` // briard-ndis writes it, the agent reads it
 	NdisSystemNIC  = `run\ndis-eth1.sock`      // qemu connects the guest's eth1 here
 	NdisServiceNIC = `run\ndis-eth2.sock`      // and its eth2 here
+	NdisAlive      = `run\ndis-alive.sock`     // the agent asks here whether it is stuck, and is told NdisIsAlive
 	NdisLog        = `log\briard-ndis.log`
 )
+
+// NdisIsAlive is the whole of briard-ndis' answer on NdisAlive.
+const NdisIsAlive = "ok"
 
 // NdisSpec is what briard-ndis is to do. No file, or no card, is nothing.
 type NdisSpec struct {

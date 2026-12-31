@@ -39,13 +39,16 @@ type relay struct {
 	spec  nic.NdisSpec
 	links [linkCount]link
 	n     counts
+
+	looking, reading pulse // with each link's sending, what stuck watches
 }
 
 // link is one of the guest's cards: qemu's connection to it, each frame with its size before it in
 // 4 bytes, and what waits to be written there.
 type link struct {
-	sock string
-	conn atomic.Pointer[conn]
+	sock    string
+	conn    atomic.Pointer[conn]
+	sending pulse
 }
 
 type conn struct {
@@ -67,7 +70,42 @@ func newRelay(prefix string) *relay {
 	r := &relay{prefix: prefix}
 	r.links[systemLink].sock = filepath.Join(prefix, nic.NdisSystemNIC)
 	r.links[serviceLink].sock = filepath.Join(prefix, nic.NdisServiceNIC)
+	r.looking.name, r.reading.name = "looking at the card", "taking frames from the driver"
+	for i := range r.links {
+		r.links[i].sending.name = "giving frames to the driver"
+	}
 	return r
+}
+
+// stuck watches everything that waits on the driver.
+func (r *relay) stuck() *stuckness {
+	s := &stuckness{pulses: []*pulse{&r.looking, &r.reading}}
+	for i := range r.links {
+		s.pulses = append(s.pulses, &r.links[i].sending)
+	}
+	return s
+}
+
+// listen makes one of the sockets under Briard's directory.
+func listen(sock string) (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
+		return nil, err
+	}
+	os.Remove(sock)
+	return net.Listen("unix", sock)
+}
+
+// answer says to whoever asks that this program is there. A process that cannot end, its work held in
+// the driver, still has its sockets, and is silent on them.
+func answer(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			log.Fatalf("%s: %v", ln.Addr(), err) // the service manager starts it again
+		}
+		io.WriteString(c, nic.NdisIsAlive) // in the socket's buffer, whether it is read or not
+		c.Close()
+	}
 }
 
 // run serves until it fails, or until there is a reason to let go of the driver, which only the end
@@ -75,21 +113,28 @@ func newRelay(prefix string) *relay {
 func (r *relay) run() error {
 	crashes := &crashLog{path: filepath.Join(r.prefix, nic.NdisCrashFile), dir: dumpDir(), version: driverVersion}
 	for i := range r.links {
-		l := &r.links[i]
-		if err := os.MkdirAll(filepath.Dir(l.sock), 0o755); err != nil {
-			return err
-		}
-		os.Remove(l.sock)
-		ln, err := net.Listen("unix", l.sock)
+		ln, err := listen(r.links[i].sock)
 		if err != nil {
 			return err
 		}
 		go r.accept(i, ln)
 	}
+	ln, err := listen(filepath.Join(r.prefix, nic.NdisAlive))
+	if err != nil {
+		return err
+	}
 	tick := time.NewTicker(lookEvery)
 	defer tick.Stop()
 	counted, unread := time.Now(), ""
-	for ; ; <-tick.C {
+	var looked sync.Once
+	rest := func() {
+		r.looking.end()
+		looked.Do(func() { go answer(ln) }) // one that never gets this far is of no use, however often it is started
+		<-tick.C
+		r.looking.begin()
+	}
+	r.looking.begin()
+	for ; ; rest() {
 		// Before the driver is touched: this start may be the one after a crash. And at every look,
 		// because Windows writes a crash's dump some seconds after this program has started.
 		if err := crashes.look(time.Now()); err != nil {
@@ -292,8 +337,10 @@ func (r *relay) fromCard(d *driver) {
 	for {
 		windows.WaitForSingleObject(d.event, 100)
 		for {
+			r.reading.begin()
 			n := d.read(in)
 			if n == 0 {
+				r.reading.end()
 				break
 			}
 			r.n.handed.Add(int64(n))
@@ -320,6 +367,7 @@ func (r *relay) fromCard(d *driver) {
 			for l := range out {
 				r.give(l, out[l], k[l])
 			}
+			r.reading.end()
 		}
 	}
 }
@@ -428,8 +476,10 @@ func (r *relay) fromGuest(link int, c io.Reader) error {
 				}
 			}
 		}
+		r.links[link].sending.begin()
 		r.send(sendToCard, wire, w, &r.n.toWire)
 		r.send(sendToPC, host, h, &r.n.toPC)
+		r.links[link].sending.end()
 	}
 }
 

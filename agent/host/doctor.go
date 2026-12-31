@@ -60,10 +60,14 @@ type doctorFacts struct {
 	// Refused/RefusedFix are the copier's refusal of the address the router handed the guest
 	// (ipvtap.go); "" when there is none.
 	Refused, RefusedFix string
-	Diskless            bool // a witness: no volume, no address, no app
-	Peers               int  // other members of the flock; 0 is a lone node
-	DataDisk            string
-	DiskFound           bool
+	// DriverOff and NdisErr are briard-ndis' own troubles: its driver turned off after its crashes,
+	// and no answer from the program.
+	DriverOff bool
+	NdisErr   error
+	Diskless  bool // a witness: no volume, no address, no app
+	Peers     int  // other members of the flock; 0 is a lone node
+	DataDisk  string
+	DiskFound bool
 
 	GuestErr  error // the snapshot could not ask the guest
 	Cluster   model.Cluster
@@ -114,6 +118,9 @@ func (cfg Config) applyDoctor(ctx context.Context, d api.Directive, r guestReade
 		f.ParentUp = f.Parent != "" && nic.Up(f.Parent)
 		up, _ := nic.Uplink(f.Parent)
 		f.Wireless = up != "" && nic.Wireless(up)
+	}
+	if f.Ndis {
+		f.DriverOff, f.NdisErr = cfg.driverOff(), askNdis(ctx, ndisPath(nic.NdisAlive))
 	}
 	f.Refused, f.RefusedFix = cfg.lease.refusal()
 	cs.doctor(&f)
@@ -185,6 +192,11 @@ func judgeDoctor(f doctorFacts) []reportcard.Check {
 		case !f.ParentUp:
 			add("network", reportcard.Refuse, fmt.Sprintf("%s is gone or down, so the guest is unreachable", f.Parent),
 				"reconnect it; a replacement on the same network is picked up on its own within 30 minutes, and `briard alerts` says what the agent is waiting for")
+		case f.NdisErr != nil:
+			add("network", reportcard.Refuse, fmt.Sprintf("%s does not answer, so the guest is unreachable: %v", nic.NdisName, f.NdisErr), "restart Windows")
+		case f.DriverOff:
+			add("network", reportcard.Refuse, "the network driver is turned off, because Windows crashed in it, so the guest is unreachable",
+				"turn it on again from Briard's icon beside the clock, or with `briard directive "+api.DirectiveDriverRetry+"`")
 		case f.Wireless:
 			add("network", reportcard.Warn, fmt.Sprintf("%s is up, over Wi-Fi (the guest's network hangs off it, %s)", f.Parent, kind), reportcard.WifiFix)
 		default:

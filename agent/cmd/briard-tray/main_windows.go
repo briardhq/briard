@@ -83,9 +83,12 @@ const (
 	msgRead         = wmApp + 2 // the poll or an action has something to show
 	msgLaunch       = wmApp + 3 // a Start menu click, handed over by the instance it started; wParam 1: the install's hand-over
 
+	mbYesNo         = 0x04
 	mbIconWarning   = 0x30
 	mbSetForeground = 0x10000
 	mbTopmost       = 0x40000
+
+	idYes = 6
 
 	smCxSmIcon              = 49
 	monitorDefaultToPrimary = 1
@@ -115,9 +118,10 @@ const (
 	tpmNoNotify = 0x0080
 	tpmRetCmd   = 0x0100
 
-	cmdOpen  = 1
-	cmdStop  = 2
-	cmdStart = 3
+	cmdOpen   = 1
+	cmdStop   = 2
+	cmdStart  = 3
+	cmdDriver = 4
 )
 
 // pollEvery is how often the icon asks the agent; an action asks again as soon as it returns.
@@ -191,6 +195,8 @@ type tray struct {
 	// The drive (drive.go): what the icon mapped, and whether a step is under way.
 	drive   driveMap
 	driving atomic.Bool
+
+	asking atomic.Bool // driverOn's question is on the screen
 }
 
 var t *tray
@@ -399,6 +405,9 @@ func (t *tray) menu() {
 	if v.updates != "" {
 		item(mfString, cmdOpen, v.updates)
 	}
+	if v.driver {
+		item(mfString, cmdDriver, "Turn the network driver on…")
+	}
 	appendMenu.Call(m, mfSeparator, 0, 0)
 	switch v.action {
 	case "stop":
@@ -422,12 +431,21 @@ func (t *tray) menu() {
 		go t.act("stop")
 	case cmdStart:
 		go t.act("start")
+	case cmdDriver:
+		go t.driverOn()
 	}
 }
 
 // openOr asks the agent for a one-time link to the dashboard and opens it in this person's
 // browser -- the tray is what runs as them, which is why it opens the link `briard open` prints.
 func (t *tray) openOr(say func(string)) {
+	t.mu.Lock()
+	off := show(t.last).driver
+	t.mu.Unlock()
+	if off {
+		t.driverOn()
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	payload, _ := json.Marshal(map[string]string{"name": displayName(), "username": os.Getenv("USERNAME"), "language": language()})
@@ -450,13 +468,38 @@ func (t *tray) openOr(say func(string)) {
 	}
 }
 
+// driverOn asks whether to turn the network driver on again, and does.
+func (t *tray) driverOn() {
+	if !t.asking.CompareAndSwap(false, true) {
+		return // the question is on the screen
+	}
+	defer t.asking.Store(false)
+	if message(driverQuestion, mbIconWarning|mbYesNo) != idYes {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	o, err := host.Submit(ctx, t.sock, api.Directive{Kind: api.DirectiveDriverRetry})
+	if err == nil && o.State != api.OutcomeDone {
+		err = errors.New(o.Detail)
+	}
+	if err != nil {
+		box("The network driver is still off: " + err.Error())
+	}
+	t.poke()
+}
+
 // box is say for a Start menu click, whose person is waiting on it: a message box, which stays
 // until dismissed -- a balloon is a toast that closes by itself and is not shown at all under
 // Focus Assist.
-func box(s string) {
+func box(s string) { message(s, mbIconWarning) }
+
+// message shows a message box and returns the button pressed.
+func message(s string, style uintptr) uintptr {
 	text, _ := windows.UTF16PtrFromString(s)
 	title, _ := windows.UTF16PtrFromString("Briard")
-	messageBox.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), mbIconWarning|mbSetForeground|mbTopmost)
+	r, _, _ := messageBox.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), style|mbSetForeground|mbTopmost)
+	return r
 }
 
 // begin takes a Start menu click. A second one while the first is being carried out joins it.
@@ -471,7 +514,7 @@ func (t *tray) begin(first bool) {
 	}
 	st, _ := launch(t.last, false, 0)
 	t.mu.Unlock()
-	if fresh && st != openPage && st != failWith {
+	if fresh && st != openPage && st != failWith && st != askDriver {
 		t.showStarting(first)
 	}
 	t.poke()
@@ -496,6 +539,10 @@ func (t *tray) launchStep(r reading) {
 		}
 		endStarting()
 		go box(why)
+	case askDriver:
+		t.launchAt = time.Time{}
+		endStarting()
+		go t.driverOn()
 	case startIt:
 		t.launchStart, t.pending = 1, "start"
 		go t.launchStartIt()
@@ -586,6 +633,9 @@ func (t *tray) poll(exe string, self os.FileInfo) {
 		r.pending = t.pending
 		if s := offerToast(t.prev, r); s != "" {
 			t.offer = s
+		}
+		if s := driverToast(t.prev, r); s != "" {
+			t.note = s
 		}
 		if toast(t.prev, r) {
 			t.toastN = r.status.Attention

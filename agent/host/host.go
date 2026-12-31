@@ -916,6 +916,7 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	// update unit directly, so a failed run's verdict reaches nobody. This watches that unit and
 	// tells the household when this node has stopped updating.
 	go cfg.watchUpdates(ctx, n, logf)
+	go cfg.watchNdis(ctx, n, logf)
 	// The guest's admin port feeds the same channel: a directive the household pressed a button
 	// for in the dashboard arrives here exactly as one the operator typed.
 	go serveAdminPort(ctx, cfg.AdminPortSock, local, asks, logf)
@@ -2013,6 +2014,7 @@ var localOnlyKinds = map[string]bool{
 	api.DirectiveStatus:        true, // ...and asks how it is, as doctor does
 	api.DirectiveDrive:         true, // ...and asks where its files are as a drive, and what opens them
 	api.DirectiveAlertDismiss:  true, // ...and says it has seen an alert
+	api.DirectiveDriverRetry:   true, // ...and turns its network driver on again
 	api.DirectiveReportShow:    true, // ...and reads what its machine recorded of a failure
 	api.DirectiveReportSend:    true, // ...and sends it, which is nobody else's to press
 	// ...and resizes its own data volume, on its own disk, and ends that
@@ -2046,6 +2048,9 @@ func (cfg Config) dispatch(ctx context.Context, d api.Directive, o origin, r gue
 	}
 	if d.Kind == api.DirectiveAlertDismiss {
 		return applyAlertDismiss(d, n)
+	}
+	if d.Kind == api.DirectiveDriverRetry {
+		return cfg.applyDriverRetry(ctx, d, n, logf)
 	}
 	if d.Kind == api.DirectiveReportShow {
 		return applyReportShow(ctx, d, FailuresDir)

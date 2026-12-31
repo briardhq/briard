@@ -36,6 +36,8 @@ func TestShow(t *testing.T) {
 			view{state: working, tip: "Briard is updating", action: "stop", open: 1}},
 		{"no address", reading{status: host.LocalStatus{Attention: 1, Refused: leaseRefused}},
 			view{state: degraded, tip: "Briard cannot take an address on your network", action: "stop", open: 1}},
+		{"the driver off", reading{status: host.LocalStatus{Serving: true, Attention: 1, DriverOff: true}},
+			view{state: degraded, tip: "Briard's network driver is turned off", action: "stop", open: 1, driver: true}},
 		{"refused", reading{refusal: "this machine has no usable network device: no wired or wireless adapter is up"},
 			view{state: degraded, tip: "this machine has no usable network device: no wired or wireless adapter is up", action: "stop"}},
 		{"stopped", reading{err: absent, down: true},
@@ -87,6 +89,27 @@ func TestToast(t *testing.T) {
 	}
 }
 
+// The driver being off is said once, and at the first answer too.
+func TestDriverToast(t *testing.T) {
+	off := reading{status: host.LocalStatus{Serving: true, DriverOff: true}}
+	for _, tc := range []struct {
+		name string
+		prev *host.LocalStatus
+		r    reading
+		want bool
+	}{
+		{"first answer", nil, off, true},
+		{"turned off now", &host.LocalStatus{}, off, true},
+		{"said before", &off.status, off, false},
+		{"on", nil, reading{status: host.LocalStatus{Serving: true}}, false},
+		{"no answer", nil, reading{err: host.ErrNoAgent}, false},
+	} {
+		if got := driverToast(tc.prev, tc.r); (got != "") != tc.want {
+			t.Errorf("%s: %q", tc.name, got)
+		}
+	}
+}
+
 // A Start menu click, against every reading the poll can make: the page once Briard serves,
 // whatever else is open; one start of a cleanly stopped Briard, and the restart note when that
 // start ends in a clean stop; the other account's refusal at once; and patience for everything
@@ -107,6 +130,7 @@ func TestLaunch(t *testing.T) {
 		{"serving with an alert open", reading{status: host.LocalStatus{Serving: true, Attention: 2}}, true, time.Minute, openPage, ""},
 		{"no address, at once", reading{status: host.LocalStatus{Attention: 1, Refused: leaseRefused}}, true, 30 * time.Second, failWith, "cannot serve your home: your router leases Briard nothing"},
 		{"no address, with the fix", reading{status: host.LocalStatus{Attention: 1, Refused: leaseRefused}}, false, 0, failWith, "config set vip"},
+		{"the driver off", reading{status: host.LocalStatus{Serving: true, DriverOff: true}}, false, 0, askDriver, ""},
 		{"stopped", stopped, false, 0, startIt, ""},
 		{"stopped again after this click's start", stopped, true, 5 * time.Second, failWith, "Restart Windows"},
 		{"another account's", reading{err: refused}, false, 0, failWith, "another account"},

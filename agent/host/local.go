@@ -243,6 +243,9 @@ type LocalStatus struct {
 	// refusal's own line, lease.go), or "" when nothing refuses. Waiting does not end it, so a
 	// tray waiting for the page stops on it.
 	Refused string `json:"refused,omitempty"`
+	// DriverOff says that Briard has turned the network driver off, so that no app can be reached
+	// until the household turns it on again (api.DirectiveDriverRetry).
+	DriverOff bool `json:"driver_off,omitempty"`
 	// Updates is every installed app the catalog offers an update for, in its order: an
 	// offer, not a fault, so it is counted apart from Attention.
 	Updates []AppUpdate `json:"updates,omitempty"`
@@ -276,7 +279,7 @@ var updateKinds = map[string]bool{
 }
 
 func (cfg Config) applyStatus(d api.Directive, n notify.Notifier) api.DirectiveOutcome {
-	st := LocalStatus{Serving: cfg.healthy != nil && cfg.healthy.Load(), Updating: updateKinds[cfg.acts.kind()]}
+	st := LocalStatus{Serving: cfg.healthy != nil && cfg.healthy.Load(), Updating: updateKinds[cfg.acts.kind()], DriverOff: cfg.driverOff()}
 	if detail, fix := cfg.lease.refusal(); detail != "" {
 		st.Refused = detail + "; " + fix
 	}

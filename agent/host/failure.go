@@ -201,7 +201,7 @@ func reportable(a notify.Alert) bool {
 		return false
 	}
 	switch a.Key {
-	case "updates", finishAlertKey, "guest", "address":
+	case "updates", finishAlertKey, "guest", "address", driverAlertKey, ndisAlertKey:
 		return true
 	}
 	return strings.HasPrefix(a.Key, failedChangeKey)
