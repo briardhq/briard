@@ -412,6 +412,25 @@ func TestConfigureNetReachesTheHostFromTheNodeIP(t *testing.T) {
 	}
 }
 
+// Behind qemu's user network the route names the next hop and no source, which that network could
+// not answer, and the VIP's unit is told of no link to copy multicast to.
+func TestConfigureNetReachesTheHostThroughANextHop(t *testing.T) {
+	f := &fakeExec{addrs: map[string][]string{"eth1": {"10.0.0.1/24"}}}
+	g := dial(t, f)
+	if err := g.ConfigureNet(context.Background(), NetConfig{
+		Dev: "eth1", CIDR: "10.0.0.1/24", VIPDev: "eth2", PrivDev: "eth0", PrivHostIP: "10.0.0.129", PrivVia: "10.0.2.2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ip", "route", "replace", "10.0.0.129/32", "dev", "eth0", "via", "10.0.2.2"}
+	if last := f.runs[len(f.runs)-1]; !reflect.DeepEqual(last, want) {
+		t.Errorf("the route to the host = %v, want %v", last, want)
+	}
+	if env := f.files[vipEnvPath]; !strings.Contains(env, "VIP_DEV=eth2") || strings.Contains(env, "PRIV_DEV") {
+		t.Errorf("%s = %q, want the VIP's device and no private link", vipEnvPath, env)
+	}
+}
+
 // The host's address is limited on every substrate, a link of its own or not, and before the route to
 // it exists: the bridge, where the host is on-link and nothing is routed, names the address alone.
 func TestConfigureNetLimitsWhatTheGuestOpensAtTheHost(t *testing.T) {

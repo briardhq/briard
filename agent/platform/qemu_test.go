@@ -609,3 +609,28 @@ func TestMemoryArg(t *testing.T) {
 		}
 	}
 }
+
+// On ndis the two NICs are sockets of briard-ndis that qemu goes on connecting to, qemu runs with no
+// wrapper, and the guest's node IP is a port qemu listens on: no link joins host and guest there.
+func TestNdisNICsAreSocketsAndTheNodeIPIsForwarded(t *testing.T) {
+	argv := launchExec(QEMUSpec{
+		Binary: "qemu", NetMode: NetNdis, SystemTap: `C:\b\ndis-eth1.sock`, ServiceTap: `C:\b\ndis-eth2.sock`,
+		SystemMAC: "52:54:00:00:00:01", ServiceMAC: "52:54:00:00:00:02", ForwardAddr: "10.7.0.1", ForwardPort: 7790,
+	})
+	if argv[0] != "qemu" {
+		t.Errorf("launched through %q", argv[0])
+	}
+	args := strings.Join(argv, " ")
+	for _, want := range []string{
+		",hostfwd=tcp:10.7.0.1:7790-:7790 ",
+		`-netdev stream,id=` + systemNetdev + `,server=off,addr.type=unix,addr.path=C:\b\ndis-eth1.sock,reconnect-ms=500 -device ` + nicDevice + systemNetdev + ",mac=52:54:00:00:00:01",
+		`-netdev stream,id=` + serviceNetdev + `,server=off,addr.type=unix,addr.path=C:\b\ndis-eth2.sock,reconnect-ms=500 -device ` + nicDevice + serviceNetdev + ",mac=52:54:00:00:00:02",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("missing %q in %s", want, args)
+		}
+	}
+	if args := strings.Join(launchExec(QEMUSpec{Binary: "qemu", SystemTap: "tap0"}), " "); strings.Contains(args, "hostfwd") {
+		t.Errorf("a substrate with a link to the guest forwards a port: %s", args)
+	}
+}

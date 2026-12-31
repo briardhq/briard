@@ -83,7 +83,8 @@ type QEMUSpec struct {
 	// attaches to via an inherited fd (`fd=N` on /dev/tap<ifindex>), giving the guest L2
 	// citizenship without a host bridge; NetIpvtap is NetMacvtap's shape for a wireless parent,
 	// whose chardevs belong to ipvtap children in nic.HoldNS that carry the parent's MAC, so
-	// SystemMAC and ServiceMAC are the parent's and nothing pins a MAC on the children. The witness
+	// SystemMAC and ServiceMAC are the parent's and nothing pins a MAC on the children; NetNdis =
+	// sockets of briard-ndis, named where the others name taps. The witness
 	// NIC is always a plain tap regardless: macvtap isolates guest<->host, exactly the private link
 	// the witness-forwarder needs.
 	NetMode string
@@ -91,8 +92,13 @@ type QEMUSpec struct {
 	// NetMacvtap and NetIpvtap: systemd-run starts the guest via PID 1, so the agent cannot hand
 	// qemu an inherited chardev fd. Empty in NetBridge mode (qemu opens taps by name).
 	NetWrapBin string
-	SerialLog  string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
-	Unit       string // transient systemd unit name for the guest; empty = GuestUnit
+	// ForwardAddr, with ForwardPort, is the guest's node IP and the port of it this host opens, where
+	// no link of the substrate's joins the two: qemu listens there, on an address the host already
+	// holds, and carries the connection in over the user network. Empty = the substrate has such a link.
+	ForwardAddr string
+	ForwardPort int
+	SerialLog   string // if set, capture the guest serial console (ttyS0) to this file; empty = discard
+	Unit        string // transient systemd unit name for the guest; empty = GuestUnit
 	// UnitLog is where the unit's own stdout and stderr go -- qemu's, not the guest's (that is
 	// SerialLog). Empty = the service manager's default, which on Linux is the journal and is
 	// right there. A host whose manager keeps no log (the SCM) names a file, or qemu's one line
@@ -130,6 +136,7 @@ const (
 	NetBridge  = ""        // default: qemu opens the host tap by name (ifname=), the bridge substrate
 	NetMacvtap = "macvtap" // qemu attaches to /dev/tap<ifindex> via an inherited fd
 	NetIpvtap  = "ipvtap"  // the same, on ipvtap children held in nic.HoldNS (a wireless parent)
+	NetNdis    = "ndis"    // qemu connects to briard-ndis' sockets (nic/ndis.go), which SystemTap and ServiceTap name
 )
 
 // fdPassed reports whether mode's NICs are chardevs the launch wrapper opens on inherited fds.
@@ -312,7 +319,11 @@ func qemuArgs(s QEMUSpec) []string {
 	// WitnessTap must set SystemTap too.
 	if s.ServiceTap != "" || s.SystemTap != "" || s.WitnessTap != "" {
 		// SLIRP's addressing is pinned rather than defaulted: see slirpNet.
-		args = append(args, "-netdev", "user,id=net0,net="+slirpNet+",host="+slirpGateway+",dns="+slirpDNS,
+		user := "user,id=net0,net=" + slirpNet + ",host=" + slirpGateway + ",dns=" + slirpDNS
+		if s.ForwardAddr != "" {
+			user += fmt.Sprintf(",hostfwd=tcp:%s:%d-:%d", s.ForwardAddr, s.ForwardPort, s.ForwardPort)
+		}
+		args = append(args, "-netdev", user,
 			"-device", nicDevice+"net0")
 	}
 	if s.SystemTap != "" {
@@ -342,10 +353,15 @@ func qemuArgs(s QEMUSpec) []string {
 // host tap by name (ifname=). In NetMacvtap mode the device is a macvtap chardev
 // /dev/tap<ifindex> qemu cannot open by name; the launch wrapper opens it on
 // fd and qemu attaches to the inherited fd. dev is unused in macvtap mode here (the
-// wrapper resolves the /dev/tap node from it), but naming it keeps the call sites uniform.
+// wrapper resolves the /dev/tap node from it), but naming it keeps the call sites uniform. In
+// NetNdis mode dev is a socket of briard-ndis, which qemu goes on connecting to: that program
+// restarts on its own, and a guest launched before it is up has to find it.
 func netdevArg(id, dev, mode string, fd int) string {
 	if fdPassed(mode) {
 		return "tap,id=" + id + ",fd=" + strconv.Itoa(fd)
+	}
+	if mode == NetNdis {
+		return "stream,id=" + id + ",server=off,addr.type=unix,addr.path=" + dev + ",reconnect-ms=500"
 	}
 	return "tap,id=" + id + ",ifname=" + dev + ",script=no,downscript=no"
 }

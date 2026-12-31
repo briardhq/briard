@@ -869,6 +869,10 @@ type netConfigureRequest struct {
 	PrivCIDR    string `json:"priv_cidr,omitempty"`
 	PrivHostIP  string `json:"priv_host_ip,omitempty"`
 	PrivHostMAC string `json:"priv_host_mac,omitempty"`
+	// PrivVia is the next hop to PrivHostIP on PrivDev, where the two share no wire: qemu's user
+	// network, whose gateway carries the connection to the host. Such a path carries what the guest
+	// opens and nothing else, so no multicast is copied to it. Empty = the host is at the link's end.
+	PrivVia string `json:"priv_via,omitempty"`
 	// PodSubnet is the pool this guest allocates its private app networks from, as the first
 	// three octets ("10.12.7"). Drawn on the host (agent/subnet) because the draw must see the
 	// household's address space, which only the host can; used only in here, because a pod network
@@ -904,6 +908,7 @@ type NetConfig struct {
 	PrivCIDR    string // this end's own address on it -- substrate, addressed by nobody; see the handler
 	PrivHostIP  string // the host's system-subnet address, routed over PrivDev
 	PrivHostMAC string // that end's link address, pinned as a permanent neighbour -- see the handler
+	PrivVia     string // the next hop to PrivHostIP, where PrivDev is no link to the host; "" = it is
 	PodSubnet   string // the pool private app networks are allocated from, "10.12.7"; "" = none drawn
 	VIPParent   string // the NIC to build VIPDev on as a macvlan child; "" = the host already built it
 	VIPMAC      string // the flock MAC: the VIP's DHCP identity, and the MAC a VIPParent child carries
@@ -1984,10 +1989,12 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 						return nil, err
 					}
 				}
-				// Spoken from the node IP, the one address the host knows this guest by: left to choose,
-				// the kernel takes the link's own, and the host's backup store refuses that caller.
+				// Spoken from the node IP, the one address the host knows this guest by. Not through a next
+				// hop: qemu's user network answers only the address it gave this NIC.
 				route := []string{"route", "replace", req.PrivHostIP + "/32", "dev", req.PrivDev}
-				if ip, _, err := net.ParseCIDR(req.CIDR); err == nil {
+				if req.PrivVia != "" {
+					route = append(route, "via", req.PrivVia)
+				} else if ip, _, err := net.ParseCIDR(req.CIDR); err == nil {
 					route = append(route, "src", ip.String())
 				}
 				if err := run("ip", route...); err != nil {
@@ -2071,8 +2078,9 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 				env = append(env, "VIP_ROUTER="+req.VIPRouter+"\n"...)
 			}
 			// PRIV_DEV, the private host link: briard-vip-up copies the guest's multicast to it, since
-			// the host never hears the VIP's own NIC. Absent on the bridge substrate, where it does.
-			if req.VIPDev != "" && req.PrivDev != "" {
+			// the host never hears the VIP's own NIC. Absent on the bridge substrate, where it does, and
+			// where the host is behind a next hop, which carries no multicast.
+			if req.VIPDev != "" && req.PrivDev != "" && req.PrivVia == "" {
 				env = append(env, "PRIV_DEV="+req.PrivDev+"\n"...)
 			}
 			if len(env) > 0 {
@@ -3146,7 +3154,7 @@ func (g *Client) ConfigureNet(ctx context.Context, n NetConfig) error {
 	return g.c.Call(ctx, verbNetConfigure, netConfigureRequest{
 		Dev: n.Dev, CIDR: n.CIDR, VIPDev: n.VIPDev, VIPAddr: n.VIPAddr, VIPLease: n.VIPLease,
 		PrivDev: n.PrivDev, PrivCIDR: n.PrivCIDR,
-		PrivHostIP: n.PrivHostIP, PrivHostMAC: n.PrivHostMAC,
+		PrivHostIP: n.PrivHostIP, PrivHostMAC: n.PrivHostMAC, PrivVia: n.PrivVia,
 		PodSubnet: n.PodSubnet,
 		VIPParent: n.VIPParent, VIPMAC: n.VIPMAC, VIPRouter: n.VIPRouter,
 	}, nil)
