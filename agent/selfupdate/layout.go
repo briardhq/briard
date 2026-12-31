@@ -7,6 +7,9 @@
 //	                           compares the channel against
 //	<base>/briard-net-wrap     the guest launch shim, cattle that rides with the agent
 //	<base>/briard-tray.exe     Windows only: the notification-area icon, likewise
+//	<base>/briard-ndis.exe     Windows only: what carries the guest's frames, a Windows service of its own
+//	                           that a swap does not stop -- the guest's next launch moves it onto the
+//	                           new one (agent/host)
 //	<base>/briard-tether       the Zigbee stick's server as this release ships it; the agent installs
 //	                           it as an OS service of its own (agent/host)
 //	<base>/qemu                a symlink to the committed qemu tree, qemu-<release>/ beside it --
@@ -31,8 +34,8 @@
 // means exactly "a run stopped between its swap and its verdict", and the next run reverts it
 // (Interrupted). One rule, no flag, no state file.
 //
-// The bundle moves as one release: whatever of {agent, manifest, net-wrap, tray, tether, qemu,
-// guest} a release changed is staged, and a partial set is the normal case (an unchanged artifact is not
+// The bundle moves as one release: whatever of {agent, manifest, net-wrap, tray, ndis, tether,
+// qemu, guest} a release changed is staged, and a partial set is the normal case (an unchanged artifact is not
 // re-fetched). A revert puts every displaced entry back, so the node lands on a combination that
 // was tested, never on agent N with qemu N-1.
 package selfupdate
@@ -66,6 +69,8 @@ const (
 	nextNetWrap  = "briard-net-wrap.next"
 	trayName     = "briard-tray.exe" // Windows only: the notification-area icon
 	nextTray     = trayName + nextSuffix
+	ndisName     = "briard-ndis.exe" // Windows only: the guest's way to the network
+	nextNdis     = ndisName + nextSuffix
 	nextTether   = tetherName + nextSuffix
 	qemuLink     = "qemu"
 	nextQEMULink = "qemu.next"
@@ -82,7 +87,11 @@ const (
 
 // entries are the names a swap moves, in swap order. The agent goes first: every run stages it,
 // so its .prev is on disk before any other entry moves, which is what makes it the trial marker.
-var entries = []string{agentName, manifestName, netWrapName, trayName, tetherName, qemuLink, guestLink}
+var entries = []string{agentName, manifestName, netWrapName, trayName, ndisName, tetherName, qemuLink, guestLink}
+
+// outlives reports whether an entry is a program that goes on running from its file through a swap,
+// which Windows lets be renamed and not deleted, nor replaced by a rename onto it.
+func outlives(entry string) bool { return entry == trayName || entry == ndisName }
 
 // Layout resolves the self-update paths under a state base + a tmpfs run dir.
 type Layout struct {
@@ -133,6 +142,10 @@ func (l Layout) NextNetWrapPath() string { return filepath.Join(l.Base, nextNetW
 func (l Layout) TrayPath() string     { return filepath.Join(l.Base, trayName) }
 func (l Layout) NextTrayPath() string { return filepath.Join(l.Base, nextTray) }
 
+// NdisPath / NextNdisPath are briard-ndis and its staged candidate.
+func (l Layout) NdisPath() string     { return filepath.Join(l.Base, ndisName) }
+func (l Layout) NextNdisPath() string { return filepath.Join(l.Base, nextNdis) }
+
 // TetherPath / NextTetherPath are the tether this release ships and its staged candidate. Nothing
 // runs it from here: the agent has it install itself, and its OS service runs that copy.
 func (l Layout) TetherPath() string     { return filepath.Join(l.Base, tetherName) }
@@ -178,6 +191,14 @@ func (l Layout) StageNextNetWrap(src io.Reader) error {
 // StageNextTray writes the candidate tray beside the agent's, the same way.
 func (l Layout) StageNextTray(src io.Reader) error {
 	return atomicWrite(l.NextTrayPath(), 0o755, func(f *os.File) error {
+		_, err := io.Copy(f, src)
+		return err
+	})
+}
+
+// StageNextNdis writes the candidate briard-ndis beside the agent's, the same way.
+func (l Layout) StageNextNdis(src io.Reader) error {
+	return atomicWrite(l.NextNdisPath(), 0o755, func(f *os.File) error {
 		_, err := io.Copy(f, src)
 		return err
 	})
@@ -478,7 +499,8 @@ func (l Layout) Interrupted() bool { return present(l.PrevPath()) }
 // name the committed release did not have) stays, inert. A candidate link is removed before its
 // .prev goes back, since Windows cannot rename a directory link over another; nothing reads the
 // link while the agent is stopped, and a revert cut between the two finds the name empty and the
-// .prev still there, which it simply puts back.
+// .prev still there, which it simply puts back. A candidate program that may be running already is
+// moved aside first, for the same reason (outlives).
 func (l Layout) Revert() ([]string, error) {
 	var back []string
 	for i := len(entries) - 1; i >= 0; i-- {
@@ -496,6 +518,13 @@ func (l Layout) Revert() ([]string, error) {
 				return back, err
 			}
 		}
+		if outlives(entries[i]) {
+			old, err := l.setAside(entries[i], "")
+			if err != nil {
+				return back, err
+			}
+			os.Remove(old)
+		}
 		if err := os.Rename(cur+prevSuffix, cur); err != nil {
 			return back, err
 		}
@@ -511,7 +540,8 @@ func (l Layout) Revert() ([]string, error) {
 //
 // A program's .prev is renamed aside, then deleted. Windows refuses to delete a program that is
 // still running (a `briard` command started before the swap runs the displaced agent; the tray
-// runs the displaced tray until it moves onto the new one) but renames one, and the agent's trial
+// runs the displaced tray until it moves onto the new one, briard-ndis the displaced one until the
+// guest's next launch) but renames one, and the agent's trial
 // marker must go either way: left in place, the next run would read a committed update as an
 // interrupted one and revert it. What cannot be deleted yet waits as <program>.<stamp>.old, and
 // every commit sweeps what earlier ones left. The name is the commit's own: a fixed one is held by
@@ -519,7 +549,7 @@ func (l Layout) Revert() ([]string, error) {
 // the next run reverts a working update.
 func (l Layout) Commit() error {
 	l.sweepOld() // leftovers from earlier commits; one still running stays
-	old, err := l.setAside(agentName)
+	old, err := l.setAside(agentName, prevSuffix)
 	if err != nil {
 		return err
 	}
@@ -528,8 +558,8 @@ func (l Layout) Commit() error {
 	}
 	os.Remove(old)
 	for _, e := range entries[1:] {
-		if e == trayName {
-			old, err := l.setAside(e)
+		if outlives(e) {
+			old, err := l.setAside(e, prevSuffix)
 			if err != nil {
 				return err
 			}
@@ -543,10 +573,11 @@ func (l Layout) Commit() error {
 	return atomicfile.SyncDir(l.Base)
 }
 
-// setAside renames a program's .prev to its <program>.<stamp>.old and returns that name.
-func (l Layout) setAside(program string) (string, error) {
+// setAside renames a program (its .prev, or itself with suffix "") to its <program>.<stamp>.old and
+// returns that name.
+func (l Layout) setAside(program, suffix string) (string, error) {
 	old := filepath.Join(l.Base, program+"."+strconv.FormatInt(time.Now().UnixNano(), 36)+oldSuffix)
-	if err := os.Rename(filepath.Join(l.Base, program+prevSuffix), old); err != nil && !os.IsNotExist(err) {
+	if err := os.Rename(filepath.Join(l.Base, program+suffix), old); err != nil && !os.IsNotExist(err) {
 		return "", err
 	}
 	return old, nil
@@ -555,7 +586,7 @@ func (l Layout) setAside(program string) (string, error) {
 // sweepOld removes every program a commit parked aside (Commit) that nothing runs any more; one
 // still running stays for a later commit.
 func (l Layout) sweepOld() {
-	for _, program := range []string{agentName, trayName} {
+	for _, program := range []string{agentName, trayName, ndisName} {
 		olds, _ := filepath.Glob(filepath.Join(l.Base, program+"*"+oldSuffix))
 		for _, p := range olds {
 			os.Remove(p)

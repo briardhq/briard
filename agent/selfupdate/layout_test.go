@@ -1,6 +1,7 @@
 package selfupdate
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -473,27 +474,66 @@ func TestACommitSweepsEarlierOlds(t *testing.T) {
 	}
 }
 
-// A running tray does not fail a commit. The tray runs the displaced program until it moves onto
-// the new one, and Windows refuses to delete a running program but renames it; a non-empty
+// A running tray or briard-ndis does not fail a commit. Each runs the displaced program until it
+// moves onto the new one, and Windows refuses to delete a running program but renames it; a non-empty
 // directory stands in for it here, refusing the delete the same way on every OS. The commit sets
 // it aside under its own .old and finishes; it goes at a later commit, once nothing runs it.
-func TestACommitWithARunningTrayStillCommits(t *testing.T) {
+func TestACommitWithARunningProgramStillCommits(t *testing.T) {
+	t.Run(trayName, func(t *testing.T) { commitWithRunning(t, trayName, Layout.StageNextTray) })
+	t.Run(ndisName, func(t *testing.T) { commitWithRunning(t, ndisName, Layout.StageNextNdis) })
+}
+
+// A revert over a program that already runs the candidate -- briard-ndis, which the guest's launch or
+// Windows itself may have started again in between -- puts the displaced one back all the same, and
+// the agent after it.
+func TestARevertOverARunningProgramStillReverts(t *testing.T) {
 	l := newLayout(t)
 	seed(t, l)
-	if err := os.WriteFile(l.TrayPath(), []byte("tray v1"), 0o755); err != nil {
+	was := read(t, l.AgentPath())
+	if err := os.WriteFile(l.NdisPath(), []byte("ndis v1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.StageNextTray(strings.NewReader("tray v2")); err != nil {
+	if err := l.StageNextNdis(strings.NewReader("ndis v2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.StageNext(strings.NewReader("agent v2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Swap(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(l.NdisPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(l.NdisPath(), "running"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Revert(); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, l.NdisPath()) != "ndis v1" || read(t, l.AgentPath()) != was || l.Interrupted() {
+		t.Errorf("reverted to %q and %q, interrupted %v", read(t, l.NdisPath()), read(t, l.AgentPath()), l.Interrupted())
+	}
+}
+
+func commitWithRunning(t *testing.T, name string, stage func(Layout, io.Reader) error) {
+	l := newLayout(t)
+	seed(t, l)
+	path := filepath.Join(l.Base, name)
+	if err := os.WriteFile(path, []byte("v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := stage(l, strings.NewReader("v2")); err != nil {
 		t.Fatal(err)
 	}
 	moved, err := l.Swap()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(moved, trayName) || read(t, l.TrayPath()) != "tray v2" {
-		t.Fatalf("the tray was not swapped: moved %v", moved)
+	if !slices.Contains(moved, name) || read(t, path) != "v2" {
+		t.Fatalf("it was not swapped: moved %v", moved)
 	}
-	prev := l.TrayPath() + prevSuffix
+	prev := path + prevSuffix
 	if err := os.Remove(prev); err != nil {
 		t.Fatal(err)
 	}
@@ -501,13 +541,13 @@ func TestACommitWithARunningTrayStillCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := l.Commit(); err != nil {
-		t.Fatalf("Commit with the displaced tray running: %v", err)
+		t.Fatalf("Commit with the displaced program running: %v", err)
 	}
 	if present(prev) {
-		t.Error("the tray's .prev survived the commit")
+		t.Error("its .prev survived the commit")
 	}
-	if olds, _ := filepath.Glob(filepath.Join(l.Base, trayName+"*"+oldSuffix)); len(olds) != 1 {
-		t.Errorf("the running tray was not set aside under one .old: %v", olds)
+	if olds, _ := filepath.Glob(path + "*" + oldSuffix); len(olds) != 1 {
+		t.Errorf("the running program was not set aside under one .old: %v", olds)
 	}
 	if l.Interrupted() {
 		t.Error("Interrupted after the commit")

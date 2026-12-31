@@ -1147,6 +1147,7 @@ func (cfg Config) bringUp(ctx context.Context, qspec platform.QEMUSpec, logf fun
 		g = platform.Adopt(qspec)
 	} else {
 		var err error
+		cfg.renewNdis(bringup, logf)
 		// A data disk a grow left part-way is cut back first, so the guest opens the size it had or
 		// the size it goes to, none between (storageresize.go). A fill in flight waits for the launch.
 		launched := cfg.cutBackHalfGrownDisk(logf)

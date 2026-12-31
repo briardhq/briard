@@ -83,6 +83,21 @@ func (cfg Config) tellNdis(logf func(string, ...any)) {
 		cfg.net.Parent, want.Card, want.SharedMAC, want.SystemLink.Addrs, want.ServiceLink.Addrs)
 }
 
+// renewNdis starts briard-ndis again as the guest is about to be launched, the one moment it carries
+// nothing: an update replaces its file under it, and it goes on as the release before until then.
+func (cfg Config) renewNdis(ctx context.Context, logf func(string, ...any)) {
+	if cfg.NetMode != platform.NetNdis {
+		return
+	}
+	err := platform.StopService(ctx, nic.NdisName, 0, logf)
+	if err == nil {
+		err = platform.StartService(ctx, nic.NdisName)
+	}
+	if err != nil {
+		logf("network: could not start %s again before the guest: %v", nic.NdisName, err)
+	}
+}
+
 // followNdis is a move under briard-ndis: it is told of the other card, the lease goes on from there,
 // and the guest, which felt nothing, is made to say where it is, since on a radio its addresses have
 // just changed MAC.

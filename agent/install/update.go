@@ -46,6 +46,7 @@ import (
 const (
 	artifactNetWrap = "briard-net-wrap"      // Linux only: the Windows arm ships none
 	artifactTray    = "briard-tray.exe"      // Windows only: the notification-area icon
+	artifactNdis    = "briard-ndis.exe"      // Windows only: the guest's way to the network
 	artifactGuest   = "guest-bundle.tar.zst" // the binaries the host dresses its guest with
 	artifactKeyring = "keyring.pem"          // the release keys this node trusts from now on
 )
@@ -313,7 +314,8 @@ func (u *Update) Run(ctx context.Context, target string) (string, error) {
 	}
 	defer os.RemoveAll(tmp)
 	from := path.Join(u.Fetcher.Chain, want.Version, u.Fetcher.Platform)
-	var agent, netWrap, tray, tether, keyring *Entry
+	var agent, keyring *Entry
+	programs := map[string]*Entry{} // the changed ones of those that ride with the agent, by artifact
 	guestTree := ""
 	qemuTree := ""
 	for i := range want.Artifacts {
@@ -326,7 +328,7 @@ func (u *Update) Run(ctx context.Context, target string) (string, error) {
 				return "", err
 			}
 			agent = a
-		case artifactNetWrap:
+		case artifactNetWrap, artifactTray, artifactNdis, artifactTether:
 			if unchanged(have, *a) {
 				logf("update: %s unchanged since %s; not fetched", a.Name, have.Version)
 				continue
@@ -334,25 +336,7 @@ func (u *Update) Run(ctx context.Context, target string) (string, error) {
 			if err := u.Fetcher.fetchArtifact(ctx, from, tmp, *a); err != nil {
 				return "", err
 			}
-			netWrap = a
-		case artifactTray:
-			if unchanged(have, *a) {
-				logf("update: %s unchanged since %s; not fetched", a.Name, have.Version)
-				continue
-			}
-			if err := u.Fetcher.fetchArtifact(ctx, from, tmp, *a); err != nil {
-				return "", err
-			}
-			tray = a
-		case artifactTether:
-			if unchanged(have, *a) {
-				logf("update: %s unchanged since %s; not fetched", a.Name, have.Version)
-				continue
-			}
-			if err := u.Fetcher.fetchArtifact(ctx, from, tmp, *a); err != nil {
-				return "", err
-			}
-			tether = a
+			programs[a.Name] = a
 		case artifactQEMU:
 			if unchanged(have, *a) {
 				logf("update: %s unchanged since %s; not fetched", a.Name, have.Version)
@@ -427,23 +411,22 @@ func (u *Update) Run(ctx context.Context, target string) (string, error) {
 	if err := stageFile(filepath.Join(tmp, agent.Name), u.Layout.StageNext); err != nil {
 		return "", fmt.Errorf("install: stage candidate: %w", err)
 	}
-	if netWrap != nil {
-		if err := stageFile(filepath.Join(tmp, netWrap.Name), u.Layout.StageNextNetWrap); err != nil {
-			return "", fmt.Errorf("install: stage net-wrap: %w", err)
+	for _, p := range []struct {
+		artifact, name string
+		stage          func(io.Reader) error
+	}{
+		{artifactNetWrap, "net-wrap", u.Layout.StageNextNetWrap},
+		{artifactTray, "tray", u.Layout.StageNextTray},
+		{artifactNdis, "ndis", u.Layout.StageNextNdis},
+		{artifactTether, "tether", u.Layout.StageNextTether},
+	} {
+		if programs[p.artifact] == nil {
+			continue
 		}
-		staged = append(staged, "net-wrap")
-	}
-	if tray != nil {
-		if err := stageFile(filepath.Join(tmp, tray.Name), u.Layout.StageNextTray); err != nil {
-			return "", fmt.Errorf("install: stage tray: %w", err)
+		if err := stageFile(filepath.Join(tmp, p.artifact), p.stage); err != nil {
+			return "", fmt.Errorf("install: stage %s: %w", p.name, err)
 		}
-		staged = append(staged, "tray")
-	}
-	if tether != nil {
-		if err := stageFile(filepath.Join(tmp, tether.Name), u.Layout.StageNextTether); err != nil {
-			return "", fmt.Errorf("install: stage tether: %w", err)
-		}
-		staged = append(staged, "tether")
+		staged = append(staged, p.name)
 	}
 	if qemuTree != "" {
 		if err := u.Layout.StageNextQEMU(qemuTree); err != nil {

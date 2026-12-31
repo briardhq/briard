@@ -29,7 +29,7 @@ const (
 
 	ndisLookEvery = 30 * time.Second
 	// ndisMisses is how many looks in a row briard-ndis may leave unanswered: it ends itself when it
-	// is stuck, and an update restarts it, both well within this.
+	// is stuck, and is started again with the guest, both well within this.
 	ndisMisses = 4
 )
 
