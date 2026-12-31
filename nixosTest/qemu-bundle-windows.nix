@@ -12,7 +12,7 @@
 # `mingw64` environment: that one does not carry libslirp, and the UCRT is part of Windows 10+.
 #
 # What our signature means: the QEMU binaries are built by us from the pinned source, with the
-# patches in qemu-windows-patches/ (each says what it fixes and on what host); the DLLs beside
+# patches in qemu-patches/ (each says what it fixes and on what host); the DLLs beside
 # them are MSYS2 binaries and the toolchain runtime, pinned and unmodified.
 #
 # GPL: QEMU is GPL-2.0 and several libraries are LGPL; the corresponding source is the pinned
@@ -45,7 +45,10 @@ let
     { name = "libffi-3.8.0-1"; sha256 = "99ad12f4ecfa00a889ef9c5c0188592368a5bac109d0c508ce4e04f29ea95a76"; }
     { name = "libgcc-16.2.0-6"; sha256 = "80b2497f019977dd9528b1abc8621b1328a0115ab1f724047ccbb56bf323f11d"; }
     { name = "libiconv-1.19-1"; sha256 = "9a500f38c2b91808741c62fae746b3e9110b33a1ecf5c30fa0c66dbedddf7e16"; }
-    { name = "libslirp-4.9.3-1"; sha256 = "c982be43767a950f220b498f0f212eb2e2c945d93c968bd0e4f66b1b5da94f6c"; }
+    # Never below 4.9.6, the first to refuse a packet addressed to 127.0.0.1 or ::1 themselves: root in
+    # the guest can send one, and slirp-no-host-loopback.patch covers only the addresses slirp
+    # translates. No test of this repository runs this bundle to notice.
+    { name = "libslirp-4.9.9-1"; sha256 = "82978c768b27d67d21eb673c72fa55e1e48ef916c084e4b99791466086f6f041"; }
     { name = "libsystre-1.0.2-3"; sha256 = "62f564b1395d4862db1599b77f6588c32de5c80936845751cf369b31eee1560b"; }
     { name = "libtre-0.9.0-2"; sha256 = "d50f22545c50d7c0cd584474bba83f0c7a2cd8aab1aed1ad6c1f9c6452f3c4fc"; }
     { name = "libwinpthread-14.0.0.r426.g4564ee4b5-2"; sha256 = "a02f5e09d666d3be657c78c86fe67c975d04fe33b5211cd5ff1b23a91c118524"; }
@@ -77,8 +80,9 @@ let
     pname = "qemu-windows";
     inherit version src;
     patches = [
-      ./qemu-windows-patches/whpx-cpuid-0xd-ebx.patch
-      ./qemu-windows-patches/tap-win32-link-status.patch
+      ./qemu-patches/slirp-no-host-loopback.patch
+      ./qemu-patches/whpx-cpuid-0xd-ebx.patch
+      ./qemu-patches/tap-win32-link-status.patch
     ];
     nativeBuildInputs = with pkgs; [
       win.buildPackages.gcc pkg-config flex bison meson ninja perl zstd

@@ -14,11 +14,51 @@ let
 
   # qemu_test is nixpkgs' headless build for the VM-test driver: the real binary directly (the
   # `qemu-system-x86_64` of qemu_kvm is a Nix C wrapper execing a hardcoded /nix path, which a
-  # relocated/masked-/nix run cannot reach), no GTK/SDL/X11 (60 libs vs 169), module-free, and
-  # already cached (every nixosTest boots it). Being the qemu our tests run, it also closes the
-  # test-vs-prod gap. A tighter product build (our own --disable-* override: smaller artifact +
-  # CVE surface) is the follow-on once relocatability is proven.
-  baseQemu = pkgs.qemu_test;
+  # relocated/masked-/nix run cannot reach), no GTK/SDL/X11 (60 libs vs 169) and module-free. One
+  # patch apart it is the qemu every nixosTest boots, so what those prove holds for it. A tighter
+  # product build (our own --disable-* override: smaller artifact + CVE surface) is the follow-on
+  # once relocatability is proven.
+  baseQemu = pkgs.qemu_test.overrideAttrs (o: {
+    patches = (o.patches or [ ]) ++ [ ./qemu-patches/slirp-no-host-loopback.patch ];
+  });
+
+  # A guest that asks addresses of qemu's user network for a line and prints what it got, for the
+  # test's loopback rows. A kernel and one script, because the qemu under it is what is tested.
+  probeKernel = pkgs.linuxPackages.kernel;
+  probeModules = pkgs.makeModulesClosure {
+    kernel = probeKernel.modules or probeKernel;
+    firmware = pkgs.linux-firmware;
+    rootModules = [ "virtio_pci" "virtio_net" ];
+  };
+  probeShell = pkgs.pkgsStatic.busybox; # no libraries to bring along
+  probeInit = pkgs.writeScript "init" ''
+    #!${probeShell}/bin/sh
+    export PATH=${probeShell}/bin
+    mkdir -p /proc /dev /lib
+    mount -t proc none /proc
+    ln -s ${probeModules}/lib/modules /lib/modules
+    modprobe virtio_pci; modprobe virtio_net; sleep 1
+    ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip route add default via 10.0.2.2
+    sleep 4 # the IPv6 address slirp's router advertisement gives
+    for to in "10.0.2.2 7101" "fec0::2 7102" "10.77.5.129 7103"; do
+      echo "PROBE $to: $(echo | nc -w 5 $to 2>&1 | head -n 1)"
+    done
+    # And as root in the guest can: 127.0.0.1 itself, sent out of the card.
+    echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet
+    ${pkgs.iproute2}/bin/ip route flush table local 127.0.0.0/8
+    ${pkgs.iproute2}/bin/ip route add 127.0.0.1/32 via 10.0.2.2 dev eth0 src 10.0.2.15
+    echo "PROBE forced $(${pkgs.iproute2}/bin/ip route get 127.0.0.1 | head -n 1): $(echo | nc -w 5 127.0.0.1 7101 2>&1 | head -n 1)"
+    echo "PROBE done"
+    poweroff -f
+  '';
+  probeInitrd = pkgs.makeInitrdNG {
+    contents = [
+      { source = probeInit; target = "/init"; }
+      { source = probeShell; }
+      { source = "${pkgs.iproute2}/bin/ip"; }
+      { source = probeModules; }
+    ];
+  };
 
   # The install location on the target host. The ELF interpreter is an absolute path (the kernel
   # does not expand $ORIGIN in PT_INTERP), so it must be the real one; we always install to
@@ -108,7 +148,8 @@ let
     skipTypeCheck = true;
 
     nodes.machine = { ... }: {
-      environment.systemPackages = [ pkgs.util-linux ];
+      environment.systemPackages = [ pkgs.util-linux pkgs.socat ];
+      virtualisation.memorySize = 2048; # a guest of its own
     };
 
     testScript = ''
@@ -161,6 +202,34 @@ let
           + "sh -c 'mount -t tmpfs none /nix && exec /opt/briard/qemu/bin/smartctl --version'"
       )
       assert "smartctl" in out, "bundled smartctl did not run with /nix hidden"
+
+      # The guest runs apps other people wrote, so it must not reach what the host keeps on its own
+      # loopback. slirp hands it there by default, over both families, which the stock qemu shows
+      # here: without that row a guest with no network would pass. An address the host holds is
+      # another matter, wherever it holds it, and is reached.
+      machine.succeed("ip addr add 10.77.5.129/32 dev lo")
+      for unit, listen in [
+          ("four", "TCP4-LISTEN:7101,bind=127.0.0.1"),
+          ("six", "TCP6-LISTEN:7102,bind=[::1]"),
+          ("own", "TCP4-LISTEN:7103,bind=10.77.5.129"),
+      ]:
+          machine.succeed(f"systemd-run --unit=listen-{unit} socat {listen},fork,reuseaddr SYSTEM:'echo REACHED'")
+
+      def probe(qemu):
+          out = machine.succeed(
+              f"timeout 300 {qemu}/bin/qemu-system-x86_64 -L {qemu}/share/qemu -accel kvm -accel tcg "
+              + "-m 512 -nodefaults -display none -serial stdio -no-reboot "
+              + "-kernel ${probeKernel}/bzImage -initrd ${probeInitrd}/initrd -append 'console=ttyS0 panic=1' "
+              + "-netdev user,id=n -device virtio-net-pci,romfile=,netdev=n </dev/null"
+          )
+          rows = [l.split("PROBE ")[1].strip() for l in out.splitlines() if "PROBE " in l]
+          print(qemu, rows)
+          assert rows[-1:] == ["done"], "the probe guest did not finish:\n" + out
+          assert "via 10.0.2.2 dev eth0" in rows[-2], "127.0.0.1 did not leave the probe guest"
+          return ["REACHED" in r for r in rows[:-1]]
+
+      assert probe("${pkgs.qemu_test}") == [True, True, True, False], "the control: stock qemu reaches the host's loopback"
+      assert probe("/opt/briard/qemu") == [False, False, True, False], "the bundled qemu lets a guest at the host's loopback"
     '';
   };
 in

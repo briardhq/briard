@@ -1,0 +1,26 @@
+net/slirp: never hand the guest's traffic to the host's loopback
+
+libslirp turns what the guest sends to the gateway's address (10.0.2.2),
+to the limited broadcast address and to anything in its IPv6 prefix
+(fec0::/64) into connections to the host's own 127.0.0.1 and ::1. A
+guest can so reach every program of the host that listens for the host
+alone, with nothing in between: its owner bound it to loopback to keep
+others out, and the host's firewall does not see loopback traffic.
+
+That is a convenience where the guest is trusted. This guest runs apps
+that other people wrote. libslirp has a switch that refuses such
+connections (SlirpConfig.disable_host_loopback, in every version of its
+configuration), which QEMU neither sets nor offers an option for. Set it.
+
+DNS through the gateway's address and 10.0.2.3 is answered as before,
+and so is any address that is really the host's: only the translation to
+loopback is refused. A packet the guest addresses to 127.0.0.1 or ::1
+itself is translated by nobody, so this does not stop it; libslirp 4.9.6
+and later drop it on arrival.
+
+--- a/net/slirp.c
++++ b/net/slirp.c
+@@ -648,2 +648,3 @@
+     cfg.restricted = restricted;
++    cfg.disable_host_loopback = true;
+     cfg.in_enabled = ipv4;
