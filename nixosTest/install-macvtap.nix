@@ -622,7 +622,7 @@ pkgs.testers.runNixOSTest {
             time.sleep(5)
     assert page_after, "the host's outcome never reached the page (the dashboard still says installing, or forgot the ask)"
     # The reason, the CLI, and the choice still there to press again.
-    assert "sudo briard app install home-assistant" in page_after and 'name="app" value="home-assistant" checked' in page_after, page_after
+    assert "<code>briard app install home-assistant</code>" in page_after and 'name="app" value="home-assistant" checked' in page_after, page_after
     assert "no admin port" not in page_after, "the dashboard found no port -- qemu did not expose it to the guest"
     print("the admin port carried the button's directive to the host and the host's refusal back")
 
