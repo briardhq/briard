@@ -63,6 +63,11 @@ func ndisCard(dev string) (guid string, shared, ok bool) {
 	return a.guid, a.ifType == windows.IF_TYPE_IEEE80211 || !isHardware(a.index), true
 }
 
+func hasIP(guid string) bool {
+	a, ok := byGUID(adapters(), guid)
+	return ok && a.ipBound
+}
+
 // swallowed reads whether IP is bound to dev: a bridge or a virtual switch takes it off its members.
 func swallowed(dev string) bool {
 	a, ok := byName(adapters(), dev)

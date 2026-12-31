@@ -178,11 +178,8 @@ func (q *frames) put(i int, f []byte, code uint32) []byte {
 	return b[headSize:][:copy(b[headSize:], f)]
 }
 
-func (d *driver) send(code uint32, q *frames, n int) error {
-	if n == 0 {
-		return nil
-	}
-	le.PutUint64(q.req, d.id.Load())
+func (d *driver) send(id uint64, code uint32, q *frames, n int) error {
+	le.PutUint64(q.req, id)
 	le.PutUint32(q.req[8:], uint32(n))
 	return d.ioctl(code, q.req[:16+8*n], nil)
 }
@@ -245,13 +242,16 @@ func (d *driver) table(rs []rule) error {
 	return nil
 }
 
-// ours says whether the card is still in the mode this program set, and the driver still has a table
-// of its size. Another program over the same driver takes both, and leaves neither when it ends.
-func (d *driver) ours(rules int) bool {
+// taken says what of the card's mode and the driver's table is not as this program set it, "" for
+// nothing. Another program over the same driver takes both, and leaves neither when it ends.
+func (d *driver) taken(rules int) string {
 	mode, size := make([]byte, 12), make([]byte, 4)
 	le.PutUint64(mode, d.id.Load())
 	if d.ioctl(getMode, mode, mode) != nil || d.ioctl(tableSize, size, size) != nil {
-		return true // no answer is no reason to start over
+		return "" // no answer is no reason to start over
 	}
-	return le.Uint32(mode[8:]) == listenBoth && int(le.Uint32(size)) == rules
+	if m, n := le.Uint32(mode[8:]), int(le.Uint32(size)); m != listenBoth || n != rules {
+		return fmt.Sprintf("mode %#x, %d rules of %d", m, n, rules)
+	}
+	return ""
 }

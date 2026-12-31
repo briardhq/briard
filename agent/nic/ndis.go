@@ -76,6 +76,10 @@ func Ndis() bool { return ndisHost() }
 // PC's MAC there (NdisSpec.SharedMAC). ok is false when this machine has no such device.
 func NdisCard(dev string) (guid string, shared, ok bool) { return ndisCard(dev) }
 
+// HasIP reports whether IP is bound to the adapter with this GUID. A bridge or a virtual switch takes
+// it off its members. An adapter that is not there, or not readable, has none.
+func HasIP(guid string) bool { return hasIP(guid) }
+
 // Swallowed reports whether dev is there and up, but no longer the one this PC is on the network
 // with: somebody made it a member of a bridge or gave it to a virtual switch, which holds the
 // address in its place. Asked under briard-ndis only.

@@ -27,7 +27,8 @@ type relay struct {
 	prefix string // Briard's directory
 
 	dev  atomic.Pointer[driver]
-	said string // the last thing look said, so that it says a thing once
+	pcOn atomic.Uint64 // the driver's handle for the card, once this PC was seen to be on it (look)
+	said string        // the last thing look said, so that it says a thing once
 
 	mu    sync.Mutex // the shape, and what the driver was told of it
 	shape *shape
@@ -226,8 +227,12 @@ func (r *relay) look() error {
 		r.instruct()
 	}
 	fresh := id != d.id.Load()
-	taken := !fresh && !d.ours(r.rules)
-	if fresh || taken {
+	var taken string
+	if !fresh {
+		taken = d.taken(r.rules)
+	}
+	if fresh || taken != "" {
+		r.pcOn.Store(0) // the driver gives a new card an old one's handle at times
 		if err := d.attach(id); err != nil {
 			r.say("listening on the card: " + err.Error())
 			return nil
@@ -236,10 +241,20 @@ func (r *relay) look() error {
 		if fresh {
 			log.Printf("listening on the card (%#x)", id)
 		} else if r.taken++; r.taken == 1 { // two programs at it would go on all day
-			log.Print("another program took the driver; taking it back, now and whenever it does")
+			log.Printf("another program took the driver (%s); taking it back, now and whenever it does", taken)
 		}
 		r.instruct()
 		r.deaf = false
+	}
+	// A frame for this PC goes up only from a card the PC itself is on. From a member of a bridge it
+	// would go through the bridge and then the driver's instance over it, which frees every frame the
+	// driver made, whichever instance sent it up: the bridge waits for that frame for ever, and hangs
+	// Windows' networking when it is removed. A card that joins a bridge loses its IP first and gets a
+	// new handle after, so a handle that was good stays good, and a new one is not until it is asked.
+	if nic.HasIP(r.spec.Card) {
+		r.pcOn.Store(id)
+	} else {
+		r.pcOn.Store(0)
 	}
 	if r.deaf {
 		return nil
@@ -422,7 +437,13 @@ func (r *relay) send(code uint32, q *frames, n int, count *atomic.Int64) {
 	if n == 0 {
 		return
 	}
-	if d := r.dev.Load(); d == nil || d.id.Load() == 0 || d.send(code, q, n) != nil {
+	d := r.dev.Load()
+	if d == nil {
+		r.n.failed.Add(int64(n))
+		return
+	}
+	id := d.id.Load()
+	if id == 0 || code == sendToPC && id != r.pcOn.Load() || d.send(id, code, q, n) != nil {
 		r.n.failed.Add(int64(n))
 		return
 	}
