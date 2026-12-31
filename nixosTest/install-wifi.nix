@@ -72,6 +72,8 @@ pkgs.testers.runNixOSTest {
       virtualisation.memorySize = 6144; # clears the report card's 4 GB floor + the nested guest
       virtualisation.cores = 4;
       virtualisation.diskSize = 12288;
+      # NixOS closes every port by default, which a stock host does not.
+      networking.firewall.allowedTCPPorts = [ 7791 ];
       virtualisation.qemu.options = [ "-cpu" "host" ]; # vmx -> nested KVM in L1
       virtualisation.vlans = [ ]; # no wired LAN at all: the station is the only way out
       # Two radios on one simulated medium: wlan0 is the host's station, wlan1 the household's
@@ -334,6 +336,7 @@ pkgs.testers.runNixOSTest {
 
     # --- An app reaches a program on this machine at its LAN address, which a station keeps from its guest ---
     drawn = host.succeed("sed -n 's/^SYSTEM_SUBNET=//p' /var/lib/briard/subnets").strip()
+    assert_vm_reaches_store(f"{drawn}.129")
     assert_vm_reaches_household(f"{drawn}.129", host_ip, apart=True)
 
     # --- An agent restart under its Wi-Fi guest keeps the parent it stands on ---

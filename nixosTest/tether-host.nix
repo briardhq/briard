@@ -1,5 +1,6 @@
-# Test-script helpers for the install rigs: tether as the agent installs it on the host. The binary
-# is the release's own, pinned in outputs.nix. Spliced in after multicast-receive.nix, whose
+# Test-script helpers for the install rigs: tether as the agent installs it on the host, and what the
+# VM reaches of its host, the same on every substrate. The tether binary is the release's own, pinned
+# in outputs.nix. Spliced in after multicast-receive.nix, whose
 # guest_shell it uses.
 { pkgs }:
 ''
@@ -48,6 +49,17 @@
         said = guest_shell(f"exec 3<>/dev/tcp/{address}/6638; echo zigbee >&3; read -t 5 x <&3; echo GOT=$x=; exec 3>&-", wait=8)
         assert "GOT=zigbee=" in said, f"the VM did not reach the stick at {address}:6638:\n{said}"
         print(f"the VM reached the stand-in for a stick at {address}:6638, on {interface} alone")
+
+    # The backup store on the host, at its address on the system subnet, answers who has its password,
+    # which the agent keeps: its 404 (the folder holds no repository yet), and a 401 to the same
+    # question without it.
+    def assert_vm_reaches_store(address):
+        key = host.succeed("cat /var/lib/briard/backup-store-key").strip()
+        auth = base64.b64encode(f"briard:{key}".encode()).decode()
+        for header, want in ((f"Authorization: Basic {auth}", "404"), ("X-None: 0", "401")):
+            said = guest_shell(f"exec 3<>/dev/tcp/{address}/7791; printf \"HEAD /config HTTP/1.0\\n{header}\\n\\n\" >&3; read -t 5 x <&3; echo GOT=$x=; exec 3>&-", wait=8)
+            assert f"GOT=HTTP/1.0 {want}" in said, f"the host's backup store did not answer the VM {want}:\n{said}"
+        print("the VM reaches the host's backup store, with its password alone")
 
     # A program of the household's that listens on every address. An app reaches it at the host's
     # address on the LAN, `lan`, and the program sees the VM's own LAN address, as it would

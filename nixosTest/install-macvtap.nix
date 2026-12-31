@@ -1453,14 +1453,7 @@ pkgs.testers.runNixOSTest {
     assert_tether("${tether}", "briard-priv0", f"{drawn}.129")
     assert_vm_reaches_stick("briard-priv0", f"{drawn}.129")
     assert_vm_reaches_household(f"{drawn}.129", "192.168.1.1", apart=True)
-    # The backup store on the host answers who has its password, which the agent keeps: its 404 (the
-    # folder holds no repository yet), and a 401 to the same question without it.
-    key = host.succeed("cat /var/lib/briard/backup-store-key").strip()
-    auth = base64.b64encode(f"briard:{key}".encode()).decode()
-    for header, want in ((f"Authorization: Basic {auth}", "404"), ("X-None: 0", "401")):
-        said = guest_shell(f"exec 3<>/dev/tcp/{drawn}.129/7791; printf \"HEAD /config HTTP/1.0\\n{header}\\n\\n\" >&3; read -t 5 x <&3; echo GOT=$x=; exec 3>&-", wait=8)
-        assert f"GOT=HTTP/1.0 {want}" in said, f"the host's backup store did not answer the VM {want}:\n{said}"
-    print("the VM reaches the host's backup store, with its password alone")
+    assert_vm_reaches_store(f"{drawn}.129")
     tether_pid = assert_tether("${tether}", "briard-priv0", f"{drawn}.129", theirs=STICK)
     host.succeed(f"mkdir -p /root/bundle2 && zstd -dc < /srv/briard/{V}/linux-amd64/qemu-bundle.tar.zst | tar -xf - -C /root/bundle2")
     host.succeed("echo b86b > /root/bundle2/PROVENANCE.b86b")
