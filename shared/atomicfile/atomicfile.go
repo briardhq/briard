@@ -16,6 +16,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 )
 
 // Write puts data at path atomically and durably, creating the parent directory with dirPerm if it
@@ -46,11 +48,22 @@ func Write(path string, data []byte, perm, dirPerm os.FileMode) error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return err
 	}
 	return SyncDir(filepath.Dir(path))
+}
+
+// rename puts tmp at path. Windows refuses while any program has the old file open, if only to read
+// it for a moment, so there a refusal is tried again for up to a second. Anywhere else it is final.
+func rename(tmp, path string) error {
+	err := os.Rename(tmp, path)
+	for try := 1; try < 100 && err != nil && runtime.GOOS == "windows"; try++ {
+		time.Sleep(10 * time.Millisecond)
+		err = os.Rename(tmp, path)
+	}
+	return err
 }
 
 // SyncDir flushes a directory so a rename(2) into it is durable. How a directory is opened for that
