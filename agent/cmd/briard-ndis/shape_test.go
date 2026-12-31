@@ -237,6 +237,55 @@ func TestNeighbourDiscoveryCarriesTheSharedMAC(t *testing.T) {
 	}
 }
 
+func TestTheGuestIsAnnouncedWhereItIs(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		s := testShape(t, shared)
+		s.learn(serviceLink, ip6(all, svcMAC, 6, svcIP6, otherIP6, tcpBody(0)))
+		wears := func(m mac) mac {
+			if shared {
+				return pcMAC
+			}
+			return m
+		}
+		got := map[netip.Addr]bool{}
+		for _, f := range s.announcement() {
+			if f[0]&1 == 0 {
+				t.Errorf("shared %v: announced to one neighbour alone: % x", shared, f)
+			}
+			var a netip.Addr
+			var says mac
+			switch be.Uint16(f[12:]) {
+			case etherARP:
+				a, says = addr4(f[28:]), mac(f[22:28])
+				if addr4(f[38:]) != a {
+					t.Errorf("shared %v: an ARP announcement asks for its own address, this one % x", shared, f)
+				}
+			case etherIPv6:
+				a, says = addr6(f[22:38]), mac(f[80:86])
+				if f[54] != 136 || addr6(f[62:78]) != a {
+					t.Errorf("shared %v: not an advertisement of %v: % x", shared, a, f)
+				}
+				sound(t, f)
+			}
+			want := wears(svcMAC)
+			if a == sysIP {
+				want = wears(sysMAC)
+			}
+			if says != want || macAt(f, 6) != want {
+				t.Errorf("shared %v: %v announced at %v from %v, want %v", shared, a, says, macAt(f, 6), want)
+			}
+			got[a] = true
+		}
+		if len(got) != 3 || !got[sysIP] || !got[svcIP] || !got[svcIP6] {
+			t.Errorf("shared %v: announced %v", shared, got)
+		}
+		s.own = map[netip.Addr]bool{svcIP: true, svcIP6: true}
+		if fs := s.announcement(); len(fs) != 1 {
+			t.Errorf("shared %v: %d announced with two of the three this PC's own", shared, len(fs))
+		}
+	}
+}
+
 func TestLearntAddressesAreBoundedAndTheIdleOneGoes(t *testing.T) {
 	s := testShape(t, true)
 	from := func(i int) []byte {

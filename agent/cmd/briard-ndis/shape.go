@@ -195,6 +195,39 @@ func (s *shape) dress(f []byte) {
 	}
 }
 
+// announcement is what tells the network where each of the guest's addresses is: an ARP announcement,
+// or for IPv6 an unsolicited neighbour advertisement, dressed as anything else of the guest's.
+func (s *shape) announcement() (fs [][]byte) {
+	for a, i := range s.told {
+		if s.own[a] {
+			continue
+		}
+		f := append([]byte{255, 255, 255, 255, 255, 255}, s.macs[i][:]...)
+		f = append(f, 0x08, 0x06, 0, 1, 0x08, 0, 6, 4, 0, 1)
+		f = append(append(f, s.macs[i][:]...), a.AsSlice()...)
+		f = append(append(f, 0, 0, 0, 0, 0, 0), a.AsSlice()...)
+		fs = append(fs, f)
+	}
+	for a, l := range s.learned {
+		if s.own[a] {
+			continue
+		}
+		everyone := netip.MustParseAddr("ff02::1")
+		f := append([]byte{0x33, 0x33, 0, 0, 0, 1}, s.macs[l.link][:]...)
+		f = append(f, 0x86, 0xdd, 0x60, 0, 0, 0, 0, 32, 58, 255)
+		f = append(append(f, a.AsSlice()...), everyone.AsSlice()...)
+		f = append(f, 136, 0, 0, 0, 0x20, 0, 0, 0) // to replace what a neighbour has
+		f = append(append(f, a.AsSlice()...), 2, 1)
+		f = append(f, s.macs[l.link][:]...)
+		complete(f)
+		fs = append(fs, f)
+	}
+	for _, f := range fs {
+		s.dress(f)
+	}
+	return fs
+}
+
 // toGuest says which of the guest's cards get a frame the PC's card received (sent false) or this PC
 // sent (sent true), and makes the frame what the guest should see.
 func (s *shape) toGuest(f []byte, sent bool) (links uint) {

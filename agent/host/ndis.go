@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 
 	"briard.io/agent/nic"
 	"briard.io/agent/platform"
@@ -21,10 +20,6 @@ import (
 
 // ndisPath is where one of the files briard-ndis and the agent share is.
 func ndisPath(name string) string { return filepath.Join(prefixDir, name) }
-
-// ndisTakesUp is how long after a write briard-ndis is on the card it names: it reads the file every
-// 2 s.
-const ndisTakesUp = 3 * time.Second
 
 // ndisSpec is what briard-ndis is to do now, given what it was last told: that Retry is somebody's act,
 // and stays. false while the card is not there, when it is left with what it has.
@@ -98,20 +93,9 @@ func (cfg Config) renewNdis(ctx context.Context, logf func(string, ...any)) {
 	}
 }
 
-// followNdis is a move under briard-ndis: it is told of the other card, the lease goes on from there,
-// and the guest, which felt nothing, is made to say where it is, since on a radio its addresses have
-// just changed MAC.
-func (cfg Config) followNdis(ctx context.Context, logf func(string, ...any)) {
+// followNdis is a move under briard-ndis: it is told of the other card, from which it announces the
+// guest, and the lease goes on from there. The guest feels nothing.
+func (cfg Config) followNdis(logf func(string, ...any)) {
 	cfg.tellNdis(logf)
 	cfg.lease.moveTo(*cfg.net)
-	select {
-	case <-ctx.Done():
-		return
-	case <-time.After(ndisTakesUp):
-	}
-	actx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := platform.Adopt(cfg.guestSpec()).AnnounceSelf(actx); err != nil {
-		logf("network: could not have the guest announce itself on %s: %v", cfg.net.Parent, err)
-	}
 }

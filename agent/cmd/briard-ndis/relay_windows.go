@@ -26,9 +26,10 @@ import (
 type relay struct {
 	prefix string // Briard's directory
 
-	dev  atomic.Pointer[driver]
-	pcOn atomic.Uint64 // the driver's handle for the card, once this PC was seen to be on it (look)
-	said string        // the last thing look said, so that it says a thing once
+	dev    atomic.Pointer[driver]
+	pcOn   atomic.Uint64 // the driver's handle for the card, once this PC was seen to be on it (look)
+	said   string        // the last thing look said, so that it says a thing once
+	unsaid int           // at how many more looks the guest is announced
 
 	mu    sync.Mutex // the shape, and what the driver was told of it
 	shape *shape
@@ -64,6 +65,9 @@ type counts struct {
 const (
 	lookEvery  = 2 * time.Second // the card, the driver, the agent's file and Windows' crash dumps
 	countEvery = time.Hour
+	// announceLooks is at how many looks in a row the guest is announced: a radio has its MAC before
+	// it is on the network.
+	announceLooks = 5
 )
 
 func newRelay(prefix string) *relay {
@@ -160,6 +164,10 @@ func (r *relay) run() error {
 		}
 		if err := r.look(); err != nil {
 			return err
+		}
+		if r.unsaid > 0 {
+			r.unsaid--
+			r.announce()
 		}
 	}
 }
@@ -267,6 +275,7 @@ func (r *relay) look() error {
 		return nil
 	}
 	if m != r.shape.pc {
+		r.unsaid = announceLooks
 		log.Printf("the card's MAC is %s", net.HardwareAddr(m[:]))
 		r.shape.pc = m
 		r.instruct()
@@ -284,6 +293,7 @@ func (r *relay) look() error {
 		}
 		r.said = ""
 		if fresh {
+			r.unsaid = announceLooks
 			log.Printf("listening on the card (%#x)", id)
 		} else if r.taken++; r.taken == 1 { // two programs at it would go on all day
 			log.Printf("another program took the driver (%s); taking it back, now and whenever it does", taken)
@@ -315,6 +325,20 @@ func (r *relay) look() error {
 		log.Printf("packet filter was %#x, now %#x", was, was|want)
 	}
 	return nil
+}
+
+// announce has the network learn where the guest is now. On another card, or behind another MAC of the
+// PC's, the guest is as it was and says nothing, and its neighbours would go on sending to where it was
+// until what they know expires.
+func (r *relay) announce() {
+	q, n := newFrames(), 0
+	r.mu.Lock()
+	for _, f := range r.shape.announcement() {
+		q.put(n, f, sendToCard)
+		n++
+	}
+	r.mu.Unlock()
+	r.send(sendToCard, q, n, &r.n.toWire)
 }
 
 // instruct gives the driver the rules for the guest as it is known now. The caller holds mu.

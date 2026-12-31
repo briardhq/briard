@@ -399,7 +399,7 @@ func (cfg Config) reparent(ctx context.Context, mgr upgrader, n notify.Notifier,
 	}
 	if cfg.net.Ndis {
 		// Nothing the guest holds is of the old device, so there is nothing to restart.
-		cfg.followNdis(mv, logf)
+		cfg.followNdis(logf)
 		cfg.recordNetwork(ctx, logf)
 		alertReparent(ctx, n, logf, from, dev, rel, false)
 		return nil
