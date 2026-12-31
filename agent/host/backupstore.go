@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"briard.io/agent/guestagent"
 	"briard.io/agent/platform"
 	"briard.io/shared/atomicfile"
 )
@@ -39,7 +40,7 @@ import (
 // server does.
 
 // backupStorePort is the store's port on the host's private-link address.
-const backupStorePort = "7791"
+const backupStorePort = guestagent.BackupStorePort
 
 // backupStore serves one repository directory to one client address.
 type backupStore struct {

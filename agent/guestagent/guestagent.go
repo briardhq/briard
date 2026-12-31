@@ -861,8 +861,9 @@ type netConfigureRequest struct {
 	// it and PrivHostIP is the host's own address on the system subnet, reached over that NIC by
 	// a /32 -- which must beat the on-link /24 the system address itself installs, because under
 	// macvtap that on-link path leads out of eth1 to a host the substrate isolates us from. Both
-	// empty = no private link (the bridge substrate, where the host shares our L2 and is simply
-	// on-link) and nothing is routed. Named by the host, never inferred here: the guest bakes no
+	// empty = no private link and nothing is routed. The bridge substrate, where the host shares
+	// our L2 and is simply on-link, names the address alone: what the guest may open there is
+	// limited the same on both (hostRules). Named by the host, never inferred here: the guest bakes no
 	// positional knowledge of which NIC is which.
 	PrivDev     string `json:"priv_dev,omitempty"`
 	PrivCIDR    string `json:"priv_cidr,omitempty"`
@@ -1936,6 +1937,12 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 					return nil, err
 				}
 			}
+			// What the guest may open at its own host, before there is a way there.
+			if req.PrivHostIP != "" {
+				if err := run("nft", hostRules(req.PrivHostIP)); err != nil {
+					return nil, err
+				}
+			}
 			// The route back to our own host over the private link, plus a permanent neighbour
 			// entry for the host's end of it; both halves are load-bearing. The route is a /32 so
 			// it beats the on-link /24 the system address above installs: under macvtap that
@@ -2353,6 +2360,37 @@ const (
 	// name at bring-up. Paired with reverse-proxy/mdns.go's const of the same path.
 	mdnsOtherPath = "/run/briard/mdns.other"
 )
+
+// BackupStorePort is where the host serves the backup's store to this guest, on the host's address
+// on the system subnet.
+const BackupStorePort = "7791"
+
+// tetherPort is where the host's tether serves a radio stick to Home Assistant, on that same address.
+const tetherPort = "6638"
+
+// hostRules is the guest's table for the host's address on the system subnet: the two ports the host
+// serves to this guest are open and nothing else there is. The address is the host's own, so any
+// program of the household's that listens on every address answers at it, and where no firewall of the
+// host's stands in between, an app would reach what the household's own LAN cannot.
+//
+// Both hooks, because an app on the guest's own network sends through output and one on a private
+// network through forward. It holds for apps, which cannot change it, and not for root in the guest.
+//
+// What the host opened is answered: a connection by its packets not being a first one, which needs no
+// memory of it and so survives this table arriving mid-connection, and the rest by conntrack. An mDNS
+// answer is let through by its port, since conntrack does not tie it to a question asked of a group.
+//
+// The table is replaced in one transaction, so a second call leaves no moment without it.
+func hostRules(host string) string {
+	to := "ip daddr " + host + " "
+	rules := to + "tcp flags & (syn | ack) == syn tcp dport != { " + BackupStorePort + ", " + tetherPort + " } reject with tcp reset\n" +
+		to + "udp sport != 5353 ct state new reject\n" +
+		to + "meta l4proto != { tcp, udp } ct state new reject\n"
+	table := "table ip briard-host"
+	return table + "\ndelete " + table + "\n" + table + " {\n" +
+		"chain output { type filter hook output priority filter; policy accept;\n" + rules + "}\n" +
+		"chain forward { type filter hook forward priority filter; policy accept;\n" + rules + "}\n}\n"
+}
 
 // podSubnetPath records the pool this guest allocates private app networks from, written by
 // net.configure and read by converge. /run, like every other node-scoped fact the host hands down:

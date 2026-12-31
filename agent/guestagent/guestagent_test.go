@@ -412,6 +412,26 @@ func TestConfigureNetReachesTheHostFromTheNodeIP(t *testing.T) {
 	}
 }
 
+// The host's address is limited on every substrate, a link of its own or not, and before the route to
+// it exists: the bridge, where the host is on-link and nothing is routed, names the address alone.
+func TestConfigureNetLimitsWhatTheGuestOpensAtTheHost(t *testing.T) {
+	for _, dev := range []string{"", "eth3"} {
+		f := &fakeExec{addrs: map[string][]string{"eth1": {"10.0.0.1/24"}}}
+		g := dial(t, f)
+		if err := g.ConfigureNet(context.Background(), NetConfig{Dev: "eth1", CIDR: "10.0.0.1/24", PrivDev: dev, PrivHostIP: "10.0.0.129"}); err != nil {
+			t.Fatal(err)
+		}
+		rules := slices.IndexFunc(f.runs, func(r []string) bool { return r[0] == "nft" })
+		route := slices.IndexFunc(f.runs, func(r []string) bool { return len(r) > 1 && r[1] == "route" })
+		if rules < 0 || (route >= 0) != (dev != "") || (route >= 0 && route < rules) {
+			t.Fatalf("dev %q: the limit is run %d and the route run %d of %v", dev, rules, route, f.runs)
+		}
+		if n := strings.Count(f.runs[rules][1], "ip daddr 10.0.0.129 tcp flags & (syn | ack) == syn tcp dport != { 7791, 6638 } reject"); n != 2 {
+			t.Errorf("dev %q: the two ports are named in %d hooks, want output and forward:\n%s", dev, n, f.runs[rules][1])
+		}
+	}
+}
+
 // Renumbering: the NIC holds an old address (the node's island subnet) and ConfigureNet is called
 // with the new one (the adopter's: identity is flock-scoped). `ip addr replace` alone would leave
 // both, so the stale one must be deleted, and the new one must be on the NIC before it goes.

@@ -1452,6 +1452,7 @@ pkgs.testers.runNixOSTest {
     drawn = host.succeed("sed -n 's/^SYSTEM_SUBNET=//p' /var/lib/briard/subnets").strip()
     assert_tether("${tether}", "briard-priv0", f"{drawn}.129")
     assert_vm_reaches_stick("briard-priv0", f"{drawn}.129")
+    assert_vm_is_kept_from(f"{drawn}.129")
     # The backup store on the host answers the guest: its 404 (the folder holds no repository yet), not
     # the 403 a caller gets that is not the node IP. The private link has an address of its own too.
     said = guest_shell(f"exec 3<>/dev/tcp/{drawn}.129/7791; printf \"HEAD /config HTTP/1.0\\n\\n\" >&3; read -t 5 x <&3; echo GOT=$x=; exec 3>&-", wait=8)

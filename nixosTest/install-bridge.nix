@@ -217,6 +217,7 @@ pkgs.testers.runNixOSTest {
     # tether serves on the bridge, where the LAN arrives too, so it lets in the system subnet alone.
     assert_tether("${tether}", "br0", host_ip, [f"{system_subnet}.0/24"])
     assert_vm_reaches_stick("br0", host_ip)
+    assert_vm_is_kept_from(host_ip)
     said = client.succeed("timeout 10 ${pkgs.bash}/bin/bash -c 'exec 3<>/dev/tcp/192.168.1.1/6638; echo zigbee >&3; read -t 5 x <&3; echo GOT=$x='")
     assert "GOT==" in said, f"a machine on the LAN reached the stick, which is the VM's alone: {said}"
     host.succeed("systemctl stop stick")
