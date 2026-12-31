@@ -94,6 +94,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${import ./multicast-receive.nix { inherit pkgs; }}
+    ${import ./tether-host.nix { inherit pkgs; }}
     host.wait_for_unit("multi-user.target")
     host.succeed("ls -l /dev/kvm")  # nested KVM present in L1 (the report card gates on it)
 
@@ -330,6 +331,10 @@ pkgs.testers.runNixOSTest {
     host.fail("journalctl -u briard-agent -o cat | grep -q 'vip lease: restarting the guest'")
     host.wait_until_succeeds(f"ip netns exec lan curl -fsS --max-time 5 http://{vip}/healthz", timeout=60)
     print("the router forgot the lease; the host asked afresh with the VIP silent and renewed it in place")
+
+    # --- An app reaches a program on this machine at its LAN address, which a station keeps from its guest ---
+    drawn = host.succeed("sed -n 's/^SYSTEM_SUBNET=//p' /var/lib/briard/subnets").strip()
+    assert_vm_reaches_household(f"{drawn}.129", host_ip, apart=True)
 
     # --- An agent restart under its Wi-Fi guest keeps the parent it stands on ---
     # A wire with a lower metric than the station's appears beside it (a veth here: a macvtap

@@ -558,6 +558,8 @@ type guestReader interface {
 	filesTicker
 	// ...and the guest's outbox, taken at its ring (outbox.go).
 	outboxTaker
+	// ...and the guest's way to this machine, which follows both ends' addresses (hostlan.go).
+	hostRouter
 	SystemPath(ctx context.Context) (string, error)
 	Resources(ctx context.Context, apps map[string]string, dataDir string, soak bool) (telemetry.NodeResources, error)
 }
@@ -1450,6 +1452,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 	// macvtap hides from the machine running the guest and from nobody else. Lives for
 	// the observe loop because it remembers what it installed; see viproute.go.
 	vr := newVIPRouter(cfg.WitnessTap, cfg.VIPDev, cfg.guestNodeIP(), cfg.hostNodeIP())
+	hl := newHostLAN()
 	// How long the guest's L2 parent has been gone. Lives for the observe loop for
 	// the same reason vr and the recovery counter do: "how long has this been true" is not a
 	// question a single tick can answer.
@@ -1588,6 +1591,7 @@ func (cfg Config) observe(ctx context.Context, r guestReader, up upgrader, alert
 		cfg.lease.tick(ctx, cfg.acts, up, n, logf)
 		cfg.beat.Beat()
 		vr.reconcile(ctx, vip, logf)
+		hl.tick(ctx, cfg, vip, r, logf)        // and the guest's way to this machine, its mirror (hostlan.go)
 		cfg.moved.tick(ctx, cfg, vip, n, logf) // a changed address, said once
 		cfg.beat.Beat()
 		cs.tick(ctx, r, vip, logf) // the household's name -- claim poll, address, certificate, the page's view

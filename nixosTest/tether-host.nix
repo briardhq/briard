@@ -49,13 +49,17 @@
         assert "GOT=zigbee=" in said, f"the VM did not reach the stick at {address}:6638:\n{said}"
         print(f"the VM reached the stand-in for a stick at {address}:6638, on {interface} alone")
 
-    # A program of the household's that listens on every address answers at the host's address on the
-    # system subnet too, and no app is to reach it there: neither from the guest's own network nor
-    # from a private one, for which a namespace behind a NAT stands in. The same two with the
-    # guest's table out are the control.
-    def assert_vm_is_kept_from(address):
+    # A program of the household's that listens on every address. An app reaches it at the host's
+    # address on the LAN, `lan`, and the program sees the VM's own LAN address, as it would
+    # another machine's. It answers at the host's address on the system subnet too, and no app is to
+    # reach it there. Both from the guest's own network and from a private one, for which a namespace
+    # behind a NAT stands in. For the second, the same two with the guest's table out are the control;
+    # for the first it is `apart`, the two with the guest's route out, where the substrate keeps the
+    # guest from its host.
+    def assert_vm_reaches_household(address, lan, apart):
+        vip = host.succeed("cat /var/lib/briard/address-seen").strip()
         nft = "/etc/briard/tools/bin/nft"
-        host.succeed("systemd-run --quiet --collect --unit=household ${pkgs.socat}/bin/socat TCP4-LISTEN:7999,fork,reuseaddr SYSTEM:'echo OPEN'")
+        host.succeed("systemd-run --quiet --collect --expand-environment=no --unit=household ${pkgs.socat}/bin/socat TCP4-LISTEN:7999,fork,reuseaddr SYSTEM:'echo OPEN $SOCAT_PEERADDR'")
         host.wait_until_succeeds("ss -Hltn 'sport = :7999' | grep -q .", timeout=30)
         # Whatever firewall the host has is not what is asked about.
         host.succeed("iptables -I INPUT -p tcp --dport 7999 -j ACCEPT")
@@ -67,16 +71,23 @@
             "ip -n pod addr add 10.99.9.2/24 dev eth0; ip -n pod link set eth0 up; ip -n pod route add default via 10.99.9.1; "
             f"echo 1 > /proc/sys/net/ipv4/ip_forward; {nft} 'table ip rig-pod {{ chain p {{ type nat hook postrouting priority srcnat; ip saddr 10.99.9.0/24 masquerade; }}; }}'"
         )
-        ask = f"timeout 5 bash -c 'read -t 4 x < /dev/tcp/{address}/7999; echo GOT=$x=' 2>&1 | grep -a GOT"
-        def seen():
+        def seen(at, peer=""):
+            ask = f"timeout 5 bash -c 'read -t 4 x < /dev/tcp/{at}/7999; echo GOT=$x=' 2>&1 | grep -a GOT"
             said = in_guest(f"echo OWN $({ask}); echo POD $(ip netns exec pod {ask})", wait=14)
-            return ["OWN GOT=OPEN=" in said, "POD GOT=OPEN=" in said], said
-        kept, said = seen()
+            return [f"{who} GOT=OPEN {peer}" in said for who in ("OWN", "POD")], said
+        reached, lan_said = seen(lan, vip + "=")
+        assert reached == [True, True], f"an app does not reach the household's program at {lan} as {vip}:\n{lan_said}"
+        if apart:
+            in_guest("ip route show proto 98 > /run/host.route; ip route del $(cat /run/host.route)")
+            cut, cut_said = seen(lan)
+            in_guest("ip route add $(cat /run/host.route) proto 98")
+            assert cut == [False, False], f"the control: without its route the VM reaches the host at {lan} all the same:\n{cut_said}"
+        kept, said = seen(address)
         in_guest(f"{nft} list table ip briard-host > /run/host.nft && {nft} delete table ip briard-host")
-        control, control_said = seen()
+        control, control_said = seen(address)
         in_guest(f"{nft} -f /run/host.nft; {nft} delete table ip rig-pod; ip netns del pod")
         assert control == [True, True], f"the control: without the guest's table both reach the household's program:\n{control_said}"
         assert kept == [False, False], f"the VM reached a program of the household's at {address}:\n{said}"
         host.succeed("systemctl stop household && iptables -D INPUT -p tcp --dport 7999 -j ACCEPT")
-        print(f"the VM opens nothing at {address} but what is served to it")
+        print(f"the VM reaches the household's program at {lan}, as {vip}, and nothing at {address} but what is served to it")
 ''

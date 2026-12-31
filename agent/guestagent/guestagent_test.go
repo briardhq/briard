@@ -2573,10 +2573,36 @@ func TestGlobalIPv4KeepsOnlyTheMachinesAddresses(t *testing.T) {
 // install's image pull, three of them go unanswered within the liveness window and the host takes
 // the channel for dead, failing the install.
 func TestTheTicksAddressReadsAnswerBesideActs(t *testing.T) {
-	for _, v := range []string{verbNetVIP, verbNetIPv6} {
+	for _, v := range []string{verbNetVIP, verbNetIPv6, verbNetHost} {
 		if !besideActs[v] {
 			t.Errorf("%s waits for the act in flight", v)
 		}
+	}
+}
+
+// The guest's way to its host's LAN address: the private link, from the address the guest serves at,
+// for an app on a private network too; and the address the host had before is let go of.
+func TestRouteHost(t *testing.T) {
+	f := &fakeExec{runFn: func(_ string, args []string) ([]byte, error) {
+		if slices.Contains(args, "show") {
+			return []byte("192.168.1.4 via 10.0.0.129 src 192.168.1.50 \n192.168.1.5 via 10.0.0.129 src 192.168.1.50 \n"), nil
+		}
+		return nil, nil
+	}}
+	g := dial(t, f)
+	if err := g.RouteHost(context.Background(), HostRoute{Host: "192.168.1.5", Dev: "eth3", Via: "10.0.0.129", From: "192.168.1.50"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.runs) != 4 || f.runs[0][0] != "nft" || !strings.Contains(f.runs[0][1], "oifname \"eth3\" ip daddr 192.168.1.5 snat to 192.168.1.50\n") {
+		t.Fatalf("runs = %v", f.runs)
+	}
+	want := [][]string{
+		{"ip", "route", "replace", "192.168.1.5/32", "via", "10.0.0.129", "dev", "eth3", "src", "192.168.1.50", "proto", "98"},
+		{"ip", "-4", "route", "show", "dev", "eth3", "proto", "98"},
+		{"ip", "route", "del", "192.168.1.4", "dev", "eth3", "proto", "98"},
+	}
+	if !reflect.DeepEqual(f.runs[1:], want) {
+		t.Errorf("runs = %v,\nwant %v", f.runs[1:], want)
 	}
 }
 

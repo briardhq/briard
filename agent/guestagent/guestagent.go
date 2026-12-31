@@ -235,6 +235,9 @@ const verbNetVIPForget = "net.vip.forget"
 // guest's, as the VIP is for IPv4. Matter reaches the guest over them.
 const verbNetIPv6 = "net.ipv6"
 
+// verbNetHost routes the host's address on the LAN over the private link (HostRoute).
+const verbNetHost = "net.host"
+
 // ifInet6 lists every IPv6 address of the guest with its flags (net.ParseIP has none).
 const ifInet6 = "/proc/net/if_inet6"
 
@@ -587,7 +590,7 @@ const dataMountRoot = "/var/lib/briard"
 // dispatch switch; a verb absent here is invisible to a capability-checking host even if
 // the switch handles it. (A drift guard test asserts a representative subset is present.)
 var guestCapabilities = []string{
-	verbSetHostname, verbSetTimezone, verbSetDriveAccount, verbNodeStorage, verbAdjust, verbReactor, verbChainStart, verbStatus, verbNetConfigure, verbNetVIP, verbNetVIPForget, verbNetIPv6,
+	verbSetHostname, verbSetTimezone, verbSetDriveAccount, verbNodeStorage, verbAdjust, verbReactor, verbChainStart, verbStatus, verbNetConfigure, verbNetVIP, verbNetVIPForget, verbNetIPv6, verbNetHost,
 	verbNetMDNSName, verbNetMDNSPublished, verbNetMDNSOther,
 	verbAppStart, verbAppStop, verbAppActive, verbAppHealth, verbAppHealthOf,
 	verbFilesTick, verbOutboxTake,
@@ -612,7 +615,8 @@ var guestCapabilities = []string{
 //   - pushes of the host's own file (the alert copy, the pull marker, the dashboard's code, a
 //     renewed cert): each is written whole and renamed into place, nothing reads it mid-flight,
 //     and each must land during an act, because an install is exactly when the household looks.
-//     The one HTTP push (the integration nudge) is a single POST.
+//     The one HTTP push (the integration nudge) is a single POST, and the one route (the host's
+//     address on the LAN) is one no act touches.
 //
 // Everything that touches the chain, the store, the volume layout or the ring is an act, one at a
 // time in arrival order. The groups inside that set touch disjoint state, but nothing issues them
@@ -621,7 +625,7 @@ var besideActs = map[string]bool{
 	// reads
 	guestfirmware.VerbHello: true, verbStatus: true, verbAppActive: true,
 	verbAppHealth: true, verbAppHealthOf: true, verbAppInstalled: true,
-	verbAppList: true, verbDataMembers: true, verbNetVIP: true, verbNetIPv6: true, verbNetMDNSPublished: true,
+	verbAppList: true, verbDataMembers: true, verbNetVIP: true, verbNetIPv6: true, verbNetHost: true, verbNetMDNSPublished: true,
 	verbNetMDNSOther: true, verbResources: true, verbStorageFree: true, verbVolumeFree: true, verbCertRead: true,
 	verbReactorActive: true, verbOSSystem: true, verbOSState: true,
 	verbHassReadiness: true, verbMosquittoProbe: true, verbHassDBCheck: true,
@@ -913,6 +917,46 @@ type NetConfig struct {
 	VIPParent   string // the NIC to build VIPDev on as a macvlan child; "" = the host already built it
 	VIPMAC      string // the flock MAC: the VIP's DHCP identity, and the MAC a VIPParent child carries
 	VIPRouter   string // the router on the VIP's LAN, for replies to other subnets; "" = none routed
+}
+
+// HostRoute is the way to the host's address on the household's LAN, where the kernel keeps the guest's
+// own LAN interface from its host: over the private link, sent from the address the guest serves at,
+// as it would be were the two on the LAN together.
+type HostRoute struct {
+	Host string `json:"host"` // the host's address on the LAN
+	Dev  string `json:"dev"`  // the private link
+	Via  string `json:"via"`  // the host's address on it
+	From string `json:"from"` // the VIP, which this guest holds
+}
+
+// hostRouteProto marks the route as this one, so that an address the host has given up is found and
+// taken out: another machine of the household's may have it next.
+const hostRouteProto = "98"
+
+// routeHost brings the guest to r. An app on a private network is given the same source address as
+// one on the guest's own by a rule ahead of the network's own masquerade, which would take the
+// private link's.
+func routeHost(ctx context.Context, x Executor, run func(string, ...string) error, r HostRoute) error {
+	table := "table ip briard-host-lan"
+	if err := run("nft", table+"\ndelete "+table+"\n"+table+" { chain postrouting { type nat hook postrouting priority srcnat - 10;\n"+
+		"oifname \""+r.Dev+"\" ip daddr "+r.Host+" snat to "+r.From+"\n}\n}\n"); err != nil {
+		return err
+	}
+	if err := run("ip", "route", "replace", r.Host+"/32", "via", r.Via, "dev", r.Dev, "src", r.From, "proto", hostRouteProto); err != nil {
+		return err
+	}
+	out, err := x.Run(ctx, "ip", "-4", "route", "show", "dev", r.Dev, "proto", hostRouteProto)
+	if err != nil {
+		return fmt.Errorf("read the routes on %s: %w", r.Dev, err)
+	}
+	for l := range strings.Lines(string(out)) {
+		if f := strings.Fields(l); len(f) > 0 && f[0] != r.Host {
+			if err := run("ip", "route", "del", f[0], "dev", r.Dev, "proto", hostRouteProto); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // netVIPRequest names the device to read the live VIP from (net.vip). Empty Dev = this node has
@@ -2115,6 +2159,12 @@ func dispatch(x Executor) guestfirmware.DispatchFunc {
 				return nil, err
 			}
 			return ipv6Addrs(string(b), req.Dev), nil
+		case verbNetHost:
+			var req HostRoute
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			return nil, routeHost(ctx, x, run, req)
 		case verbNetMDNSName:
 			var req mdnsNameRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
@@ -3200,6 +3250,11 @@ func (g *Client) VIP(ctx context.Context, dev string) (string, error) {
 		return "", err
 	}
 	return cidr, nil
+}
+
+// RouteHost gives the guest its way to the host's address on the LAN.
+func (g *Client) RouteHost(ctx context.Context, r HostRoute) error {
+	return g.c.Call(ctx, verbNetHost, r, nil)
 }
 
 // IPv6 reports dev's IPv6 addresses, bare; none is an empty list, not an error.

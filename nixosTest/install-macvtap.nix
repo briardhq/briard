@@ -1452,7 +1452,7 @@ pkgs.testers.runNixOSTest {
     drawn = host.succeed("sed -n 's/^SYSTEM_SUBNET=//p' /var/lib/briard/subnets").strip()
     assert_tether("${tether}", "briard-priv0", f"{drawn}.129")
     assert_vm_reaches_stick("briard-priv0", f"{drawn}.129")
-    assert_vm_is_kept_from(f"{drawn}.129")
+    assert_vm_reaches_household(f"{drawn}.129", "192.168.1.1", apart=True)
     # The backup store on the host answers who has its password, which the agent keeps: its 404 (the
     # folder holds no repository yet), and a 401 to the same question without it.
     key = host.succeed("cat /var/lib/briard/backup-store-key").strip()
