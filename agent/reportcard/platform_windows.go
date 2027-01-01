@@ -10,7 +10,7 @@ func platformChecks(f HostFacts) []Check {
 		cs = append(cs, Check{"admin", Pass, "running as an administrator", ""})
 	} else {
 		cs = append(cs, Check{"admin", Refuse, "not running as an administrator",
-			"run the installer as an administrator: it registers a service and builds a network bridge"})
+			"run the installer as an administrator: it registers a service and adds a network driver"})
 	}
 	// The hypervisor, asked of the hypervisor rather than the feature list: the feature reads
 	// "Enabled" from the moment it is turned on, but the hypervisor only runs after a restart. So

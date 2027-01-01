@@ -431,19 +431,27 @@ func (cfg Config) removeTapDriver(ctx context.Context, logf func(string, ...any)
 		left = fmt.Errorf("removing %s: %w (the folder is left; delete it by hand)", dir, err)
 	}
 	// What that uninstaller leaves: the driver package in Windows' driver store, its .sys, and the
-	// driver's service entry. The package is found by its provider, which its INF names and no
-	// locale changes -- pnputil's own listing is translated.
-	out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-		"Get-WindowsDriver -Online | Where-Object { $_.ProviderName -eq '"+tapProvider+"' } | ForEach-Object { $_.Driver }").Output()
-	if err != nil {
-		return errors.Join(left, fmt.Errorf("finding the TAP driver package: %w", err))
-	}
-	for _, inf := range strings.Fields(string(out)) {
-		if err := run(ctx, "pnputil", "/delete-driver", inf, "/uninstall"); err != nil {
-			return errors.Join(left, fmt.Errorf("removing the TAP driver package %s: %w", inf, err))
-		}
+	// driver's service entry.
+	if err := deletePackages(ctx, "$_.ProviderName -eq '"+tapProvider+"'"); err != nil {
+		return errors.Join(left, err)
 	}
 	_ = run(ctx, "sc.exe", "delete", tapService) // best-effort: absent once the package took it
 	logf("removed the TAP driver briard installed")
 	return errors.Join(left, os.Remove(marker))
+}
+
+// deletePackages removes the packages a PowerShell condition picks from Windows' driver store. Asked
+// of Get-WindowsDriver, whose fields no locale changes: pnputil's own listing is translated.
+func deletePackages(ctx context.Context, where string) error {
+	out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		"Get-WindowsDriver -Online | Where-Object { "+where+" } | ForEach-Object { $_.Driver }").Output()
+	if err != nil {
+		return fmt.Errorf("finding the driver's package: %w", err)
+	}
+	for _, inf := range strings.Fields(string(out)) {
+		if err := run(ctx, "pnputil", "/delete-driver", inf, "/uninstall"); err != nil {
+			return fmt.Errorf("removing the driver's package %s: %w", inf, err)
+		}
+	}
+	return nil
 }
