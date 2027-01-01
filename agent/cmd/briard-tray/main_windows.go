@@ -446,7 +446,8 @@ func (t *tray) openOr(say func(string)) {
 		t.driverOn()
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// Past the agent's own wait for the guest, so what it says about a failure is what is shown.
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	payload, _ := json.Marshal(map[string]string{"name": displayName(), "username": os.Getenv("USERNAME"), "language": language()})
 	o, err := host.Submit(ctx, t.sock, api.Directive{Kind: api.DirectiveDashboard, Payload: string(payload)})
