@@ -206,10 +206,15 @@ func (cfg Config) removeDriver(ctx context.Context, logf func(string, ...any)) e
 		if there, err := nic.NdisDriverInstalled(); err != nil || there {
 			return fmt.Errorf("the WinpkFilter driver was removed, and Windows still has it (%v): restart Windows before installing Briard again", err)
 		}
-		// Its installer leaves the package in Windows' driver store. By the INF's name, never by its maker,
+		// Its installer leaves the package in Windows' driver store. Found by the INF's name, never by its maker,
 		// who may have made another driver on this PC.
 		if err := deletePackages(ctx, `(Split-Path $_.OriginalFileName -Leaf) -eq 'ndisrd_lwf.inf'`); err != nil {
 			return err
+		}
+		// And its file. Nothing uses it with the driver gone, so one that will not go fails no uninstall.
+		file := filepath.Join(os.Getenv("SystemRoot"), "System32", "drivers", "ndisrd.sys")
+		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			logf("left the driver's file behind: %v", err)
 		}
 		logf("removed the WinpkFilter driver briard installed")
 	}
