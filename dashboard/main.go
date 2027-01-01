@@ -88,7 +88,7 @@ const htmxPath = "/htmx-2.0.11.min.js"
 var images embed.FS
 
 var page = template.Must(template.New("").Funcs(template.FuncMap{
-	"shell": shellOf, "theme": theme, "drawer": drawer, "dialog": dialog, "copy": copyJS, "copyField": copyField, "htmx": func() string { return htmxPath },
+	"shell": shellOf, "theme": theme, "drawer": drawer, "dialog": dialog, "copy": copyJS, "copyField": copyField, "linked": linked, "htmx": func() string { return htmxPath },
 }).ParseFS(pageFS, "templates/*.html"))
 
 // shellView is what the shell renders around a page: the section the sidebar marks current

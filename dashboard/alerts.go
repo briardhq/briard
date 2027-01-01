@@ -16,10 +16,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"html/template"
 	"log"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"briard.io/shared/api"
@@ -54,6 +57,24 @@ type alertRow struct {
 	Title    string
 	Body     string
 	Report   string // its failure record on the host, "" for none (report.go)
+}
+
+// webAddress is an https address in an alert's words, which may stand in quotes, as in an error's.
+// The punctuation after it is the sentence's.
+var webAddress = regexp.MustCompile(`https://[^\s"'<>]*[^\s"'<>.,;:!?)]`)
+
+// linked is an alert's words with each web address in them a link that opens beside the page.
+func linked(s string) template.HTML {
+	var b strings.Builder
+	end := 0
+	for _, at := range webAddress.FindAllStringIndex(s, -1) {
+		addr := template.HTMLEscapeString(s[at[0]:at[1]])
+		b.WriteString(template.HTMLEscapeString(s[end:at[0]]))
+		b.WriteString(`<a href="` + addr + `" target="_blank" rel="noopener">` + addr + `</a>`)
+		end = at[1]
+	}
+	b.WriteString(template.HTMLEscapeString(s[end:]))
+	return template.HTML(b.String())
 }
 
 // readAlerts is the host's copy, or nil when it never pushed one or it cannot be read.

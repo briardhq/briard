@@ -157,3 +157,30 @@ func TestAlertsAttentionAndDismiss(t *testing.T) {
 		t.Errorf("the dismissed alert still asks for attention")
 	}
 }
+
+// A web address in an alert's words is a link, without the punctuation around it; everything else
+// is text, whatever it holds.
+func TestAlertsLinkWebAddresses(t *testing.T) {
+	link := func(a string) string { return `<a href="` + a + `" target="_blank" rel="noopener">` + a + `</a>` }
+	for in, want := range map[string]string{
+		"nothing here & there":                           "nothing here &amp; there",
+		"How to turn it on: https://example.org/a-page":  "How to turn it on: " + link("https://example.org/a-page"),
+		"See https://example.org/a/, or https://b.org.":  "See " + link("https://example.org/a/") + ", or " + link("https://b.org") + ".",
+		`Get "https://example.org/x?a=1&b=2": timed out`: "Get &#34;" + link("https://example.org/x?a=1&amp;b=2") + "&#34;: timed out",
+		`<b>https://example.org/"onclick=x</b>`:          "&lt;b&gt;" + link("https://example.org/") + "&#34;onclick=x&lt;/b&gt;",
+		"javascript:alert(1) https://":                   "javascript:alert(1) https://",
+	} {
+		if got := string(linked(in)); got != want {
+			t.Errorf("%q:\n got %s\nwant %s", in, got, want)
+		}
+	}
+
+	r := alertsRig(t)
+	c := r.trust()
+	r.contact(t, time.Now())
+	r.hostPushes(t, []notify.Record{{Alert: notify.Alert{Key: "virtualization", Kind: notify.Open, Severity: notify.Warning,
+		Title: "Briard is running slowly", Body: "How to turn it on: https://example.org/a-page"}, At: time.Now()}})
+	if body := r.page(c); strings.Count(body, link("https://example.org/a-page")) != 3 {
+		t.Errorf("the address is not a link on the home page, on Activity and in its history: %s", body)
+	}
+}
