@@ -79,7 +79,7 @@ var stages = []struct {
 	{"Connecting Briard to your network (the connection drops for a moment) ...",
 		[]string{"installing the winpkfilter", "the winpkfilter", "registering the briard-ndis", "updating the briard-ndis",
 			"building the network bridge", "the bridge is built"}},
-	{"Trying Briard's virtual machine ...", []string{"trying the virtual machine", "the virtual machine runs", "note: this computer's"}},
+	{"Trying Briard's virtual machine ...", []string{"trying the virtual machine", "the virtual machine runs"}},
 	{"Finishing ...", []string{"removing the staging", "flushing the installed files", "installed"}},
 }
 

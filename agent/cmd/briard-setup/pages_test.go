@@ -59,7 +59,6 @@ var realInstall = []struct{ line, stage string }{
 	{"briard: registering the briard-ndis service", network},
 	{"briard: trying the virtual machine", "Trying Briard's virtual machine ..."},
 	{"2027/01/01 10:00:00 install: qemu smoke test: QEMU emulator version 11.1.0", ""},
-	{"briard: note: this computer's virtualization (VT-x / AMD-V) is off in its firmware settings", "Trying Briard's virtual machine ..."},
 	{"briard: removing the staging directory", "Finishing ..."},
 	{"briard: flushing the installed files to disk", "Finishing ..."},
 	{"briard: installed; Windows must restart before briard can start", "Finishing ..."},
