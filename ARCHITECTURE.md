@@ -64,9 +64,9 @@ and optionally a claimed `<name>.briard.casa` with a real certificate) with no r
 relay. On Linux they are children of that NIC (macvtap on a wired NIC, ipvtap on a wireless
 one): we never create a bridge, never move the host's address, and never run a second DHCP
 server; if the machine already has a bridge — libvirt, Proxmox, Incus — the guest joins it
-instead. Windows has no such child device, so its install bridges the NIC with a TAP adapter
-for the guest, once, and the bridge carries the guest after the one restart the install asks
-for. Which shape a node gets is *derived from the machine*, never configured. A Wi-Fi machine is a
+instead. Windows has no such child device, so a Windows service of ours carries the guest's
+frames in and out of the NIC through a signed packet-filter driver, and Windows' own network is
+left as it is. Which shape a node gets is *derived from the machine*, never configured. A Wi-Fi machine is a
 **single-anchor** node: fully serving, and unable to take a second machine until it is wired,
 because a wireless station carries one MAC and the guest borrows it. If the NIC the guest
 hangs off disappears, the agent re-parents the guest onto the machine's new uplink. A macvtap
@@ -451,7 +451,7 @@ A release passes one more gate before it is published, and the published one pas
 every night: its own installer, fetched from the live channel onto a stock Ubuntu and a stock
 Windows, then the README's steps, asserted from another machine. That gate runs on our
 hardware and is not in this repository. It is also where the Windows mechanisms are proven
-(the bridge, sleep and resume, re-adopting the guest), since a Windows host has no
+(the network, sleep and resume, re-adopting the guest), since a Windows host has no
 `nixosTest`. The unit tests run on both systems at every push.
 
 ## Terms
@@ -473,8 +473,8 @@ The words the code and its comments use, briefly:
 - **Node IP, system subnet, private link** — a node's own address, the home's range it comes
   from, and the host-to-guest tap (see [The shape](#the-shape)).
 - **Substrate** — how the guest's NICs attach to your LAN: macvtap on a wired NIC, ipvtap on a
-  wireless one, or a bridge: the one a Linux machine already has, or the one the Windows
-  install builds. Derived, never configured.
+  wireless one, a bridge where a Linux machine already has one, or the packet-filter driver on
+  Windows. Derived, never configured.
 - **Bring-up** — the host starting a guest and pushing it everything that makes it this node:
   binaries, name, addresses, storage spec, peers.
 - **Node-scoped / flock-scoped** — a fact the host holds and pushes, or one that lives on the
