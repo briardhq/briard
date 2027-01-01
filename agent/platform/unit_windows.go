@@ -523,3 +523,18 @@ func stoppedStatus(st svc.Status) bool {
 	clean := st.Win32ExitCode == 0 || st.Win32ExitCode == uint32(windows.ERROR_SERVICE_NEVER_STARTED)
 	return st.State == svc.Stopped && clean && st.ServiceSpecificExitCode == 0
 }
+
+// ServicePID is the process a service runs in, 0 when it is not running. No such service is
+// ERROR_SERVICE_DOES_NOT_EXIST, wrapped.
+func ServicePID(name string) (uint32, error) {
+	s, err := openService(name, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return 0, err
+	}
+	defer s.Close()
+	st, err := s.Query()
+	if err != nil {
+		return 0, fmt.Errorf("ask %s its state: %w", name, err)
+	}
+	return st.ProcessId, nil
+}

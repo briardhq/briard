@@ -126,3 +126,16 @@ func convergedNdis(s Spec) bool {
 	st, err := sv.Query()
 	return err == nil && st.State != svc.Stopped
 }
+
+// RemoveNdisAddrs takes this node's own addresses off Windows' loopback, where convergeNdis put them.
+func RemoveNdisAddrs(ctx context.Context, ips ...string) error {
+	lo := loopback()
+	for _, ip := range ips {
+		if cidr := ip + "/32"; ip != "" && hasAddr(lo, cidr) {
+			if err := delAddr(ctx, Addr{CIDR: cidr, Dev: lo}); err != nil {
+				return fmt.Errorf("taking %s off %s: %w", ip, lo, err)
+			}
+		}
+	}
+	return nil
+}

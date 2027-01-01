@@ -4,5 +4,6 @@ package reportcard
 var platformRefusals = []refusal{
 	{"not an administrator", func(f *HostFacts) { f.Elevated = false }, "admin", "administrator"},
 	{"no hypervisor platform", func(f *HostFacts) { f.Hypervisor = false }, "hypervisor", "Windows Hypervisor Platform"},
-	{"no TAP driver", func(f *HostFacts) { f.TAP = false }, "tap", "installer"},
+	{"a bridge and no TAP driver", func(f *HostFacts) { f.Bridged, f.TAP = true, false }, "tap", "uninstall"},
+	{"the driver in use", func(f *HostFacts) { f.DriverTaken = true }, "driver", "uninstall that program"},
 }

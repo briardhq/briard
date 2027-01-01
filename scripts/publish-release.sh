@@ -21,6 +21,7 @@
 #                                       briard-{agent,update}.service, briard-update.timer
 #     <version>/windows-amd64/          manifest.json(+.sig), briard-agent.exe, briard-tray.exe, briard-tether.exe, install.ps1, briard-update.ps1, keyring.pem,
 #                                       qemu-bundle-windows.tar.zst, guest-bundle.tar.zst, tap-windows.exe,
+#                                       briard-ndis.exe, winpkfilter.msi, WinpkFilter-EULA.txt,
 #                                       briard-setup.exe
 #     latest/{linux,windows}-amd64/     manifest.json(+.sig), briard-agent / briard-agent.exe
 #     stable/{linux,windows}-amd64/     likewise
@@ -652,8 +653,12 @@ stage)
 	install -m0755 "$(out_of .#artifacts.agent-windows)/bin/windows_amd64/briard-agent.exe" "$W/briard-agent.exe"
 	install -m0755 "$(out_of .#artifacts.tray-windows)/bin/windows_amd64/briard-tray.exe" "$W/briard-tray.exe"
 	cp "$H/guest-bundle.tar.zst" "$W/guest-bundle.tar.zst"
-	# The TAP driver, OpenVPN's signed bytes pinned in the flake: the installer fetches it from this
-	# arm and checks the same hash, so a Windows install touches one origin.
+	# The guest's way to the network: briard-ndis, and the driver it works over, NT Kernel's signed
+	# package pinned in the flake, with the license that has to travel with it.
+	install -m0755 "$(out_of .#artifacts.ndis-windows)/bin/windows_amd64/briard-ndis.exe" "$W/briard-ndis.exe"
+	install -m0644 "$(out_of .#artifacts.winpkfilter)" "$W/winpkfilter.msi"
+	install -m0644 third-party/WinpkFilter-EULA.txt "$W/WinpkFilter-EULA.txt"
+	# The TAP driver, OpenVPN's signed bytes pinned in the flake, for a node on the network bridge.
 	install -m0644 "$(out_of .#artifacts.tap-windows)" "$W/tap-windows.exe"
 	# tether's Windows binary, pinned in the flake too, and signed by its own release: the signing
 	# pass below leaves it as it is and refuses it unsigned.
@@ -673,7 +678,7 @@ stage)
 	nix run nixpkgs#zip -- -q -j -X "$K/payload.zip" "$K/keyring.pem" || die "zipping the release key failed"
 	cat "$(out_of .#artifacts.setup-windows)/bin/windows_amd64/briard-setup.exe" "$K/payload.zip" > "$W/briard-setup.exe"
 	rm -rf "$K"
-	authenticode "$W/briard-agent.exe" "$W/briard-tray.exe" "$W/briard-tether.exe" "$W/tap-windows.exe" "$W/briard-setup.exe" "${QPE[@]}"
+	authenticode "$W/briard-agent.exe" "$W/briard-tray.exe" "$W/briard-ndis.exe" "$W/briard-tether.exe" "$W/tap-windows.exe" "$W/briard-setup.exe" "${QPE[@]}"
 	dtar "$W/qemu-bundle-windows.tar" -C "$Q" .
 	rm -rf "$Q"
 	zst "$W/qemu-bundle-windows.tar" "$W/qemu-bundle-windows.tar.zst"
@@ -1261,7 +1266,7 @@ setup)
 	tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 	verify_manifest_at "$CHANNEL/briard/$(sub "$V" "$WINDOWS_ARM")" briard "$WINDOWS_ARM" "$V"
 	A="$tmp/arm"; mkdir -p "$A/qemu"
-	for f in briard-agent.exe briard-tray.exe briard-tether.exe tap-windows.exe install.ps1 briard-update.ps1 manifest.json manifest.json.sig; do
+	for f in briard-agent.exe briard-tray.exe briard-ndis.exe winpkfilter.msi WinpkFilter-EULA.txt briard-tether.exe install.ps1 briard-update.ps1 manifest.json manifest.json.sig; do
 		install -m0644 "$tmp/$f" "$A/$f"
 	done
 	nix run nixpkgs#zstd -- -d -q "$tmp/qemu-bundle-windows.tar.zst" -o "$tmp/qemu.tar" || die "expanding the qemu bundle failed"

@@ -15,7 +15,9 @@ import (
 	"briard.io/shared/notify"
 )
 
-// The restart an install owes, counted, never probed.
+// The restart an install owes, counted, never probed. Two kinds of install owe one: a build of the
+// bridge, and an install whose guest cannot run yet because Windows' hypervisor starts only with
+// Windows (tryVM). The second is recorded as the first is, with no card's settings beside it.
 //
 // A Windows bridge carries its TAP member only once the bridge object has been through a boot
 // (nic.BuildBridge), and which driver gate closes is not readable. A probe (the guest, an ARP
@@ -88,6 +90,17 @@ func keepBuiltBridge(path string, off nic.Offload, built time.Time, up time.Dura
 	return writeBridgeRecord(path, rec)
 }
 
+// noRestartOwed is the install's other answer: it tried, and the node runs as Windows stands. A record
+// that was there, a bridge's before it among them, asks for nothing from now on.
+func noRestartOwed(path string) error {
+	rec, ok, err := readBridgeRecord(path)
+	if err != nil || !ok || rec.Restarted {
+		return err
+	}
+	rec.Restarted = true
+	return writeBridgeRecord(path, rec)
+}
+
 // restartOwed answers the gate from the record: owed when the bridge was built and no cold boot has
 // been seen since; seen when this read found one, which the caller saves. A record already marked,
 // or one no build wrote, asks nothing.
@@ -140,7 +153,7 @@ func (cfg Config) restartGate(ctx context.Context, coldBoot func(time.Time, time
 			Title: "Briard: restart Windows to finish the install", Body: restartFix + "."})
 		return true
 	case seen:
-		logf("install: Windows has restarted since the install; the bridge carries the guest")
+		logf("install: Windows has restarted since the install")
 		rec.Restarted = true
 		if err := writeBridgeRecord(path, rec); err != nil {
 			logf("install: could not save that the restart was seen (%v); it is asked again at the next start", err)

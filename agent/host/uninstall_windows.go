@@ -31,6 +31,8 @@ import (
 //     nobody has logged on since the install;
 //   - the bridge, with its member's checksum offload put back from the record, the TAP adapter by
 //     instance, the bridge's spanning-tree value, and the backup store's firewall rule;
+//   - briard-ndis, its service and the node's two addresses on Windows' loopback, and WinpkFilter's
+//     driver when the install brought it (removeDriver);
 //   - the tree under %ProgramData%\briard, its bin on the system PATH, and its entry in Installed
 //     apps;
 //   - the names in the hosts file (hostsfile.go);
@@ -66,12 +68,15 @@ func (cfg Config) removeServices(ctx context.Context, logf func(string, ...any))
 	if err := platform.RemoveUnit(platform.GuestUnit); err != nil {
 		return err
 	}
+	if err := stopNdis(ctx, logf); err != nil {
+		return err
+	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("the service manager: %w", err)
 	}
 	defer m.Disconnect()
-	for _, name := range []string{WardenName, ServiceName} {
+	for _, name := range []string{WardenName, ServiceName, nic.NdisName} {
 		if s, err := m.OpenService(name); err == nil {
 			err = s.Delete()
 			s.Close()
@@ -168,6 +173,12 @@ func (cfg Config) removeNetwork(ctx context.Context, logf func(string, ...any)) 
 		errs = append(errs, err)
 	}
 	if err := cfg.removeTapDriver(ctx, logf); err != nil {
+		errs = append(errs, err)
+	}
+	if err := cfg.removeDriver(ctx, logf); err != nil {
+		errs = append(errs, err)
+	}
+	if err := nic.RemoveNdisAddrs(ctx, cfg.hostNodeIP(), cfg.guestNodeIP()); err != nil {
 		errs = append(errs, err)
 	}
 	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\MsBridge`, registry.SET_VALUE); err == nil {

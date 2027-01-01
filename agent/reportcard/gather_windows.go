@@ -26,6 +26,8 @@ func Gather(ctx context.Context) HostFacts {
 		HypervisorPending: !present && featureEnabled(ctx, "HypervisorPlatform"),
 		Elevated:          windows.GetCurrentProcessToken().IsElevated(),
 		TAP:               nic.TapInstalled(),
+		Bridged:           nic.IsBridge(nic.BridgeName),
+		DriverTaken:       !nic.Ndis() && nic.NdisDriverTaken(sel.Dev), // on a node, briard-ndis is the one using it
 		NICSpeedBps:       nic.Speed(sel.Dev),
 		CPUAES:            cpu.X86.HasAES,
 		MemTotalMB:        MemTotalMB(),

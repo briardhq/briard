@@ -38,9 +38,9 @@ const (
 // layDownOS is the Windows tail of the layout, most of it what a systemd unit file or the Linux
 // installer does there: config.env, the tree's ACL, the agent's and the warden's services and
 // their recovery, the update task, the tray and its Start menu entry, the one firewall hole,
-// `briard` on PATH, the Installed apps entry -- and the bridge, which only an install may build
-// (nic/bridge_windows.go says why), and which carries the guest only after the restart the
-// installer then asks for.
+// `briard` on PATH, the Installed apps entry -- and last the guest's way to the network
+// (ndisinstall_windows.go). A node that stands on briard's bridge stays on it: only an install may
+// build that (nic/bridge_windows.go says why), and it carries the guest only after a restart.
 func (r installRoots) layDownOS(ctx context.Context, hostSrc string, say func(string, ...any)) error {
 	agentDir := filepath.Join(r.prefix, "agent")
 	exe := filepath.Join(agentDir, agentExe)
@@ -80,9 +80,9 @@ func (r installRoots) layDownOS(ctx context.Context, hostSrc string, say func(st
 			return err
 		}
 	}
-	// The service before the bridge, knowingly: a failed bridge build leaves an auto-start service
+	// The service before the network, knowingly: a failed bridge or driver leaves an auto-start service
 	// behind, so the agent runs degraded at the next boot and says so -- a better leftover than the
-	// other order's bridge nobody runs on -- and every step here is idempotent, so the re-run the
+	// other order's driver nobody uses -- and every step here is idempotent, so the re-run the
 	// failure asks for finds its own work done.
 	if err := registerService(ServiceName, exe, "run", agentConfig, preshutdownBudget, installUser(), say); err != nil {
 		return err
@@ -139,19 +139,26 @@ func (r installRoots) layDownOS(ctx context.Context, hostSrc string, say func(st
 	if err := startMenuEntry(tray); err != nil {
 		return fmt.Errorf("adding Briard to the Start menu: %w", err)
 	}
-	// The one inbound hole: the guest dials the host's backup store. Scoped to this program and
-	// port rather than to a network profile, so the household's network category stays theirs.
-	say("allowing the VM to reach the backup store (TCP %s, %s only)", backupStorePort, agentExe)
-	_ = run(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name=Briard backup store")
-	if err := run(ctx, "netsh", "advfirewall", "firewall", "add", "rule", "name=Briard backup store", "dir=in",
-		"action=allow", "program="+exe, "protocol=TCP", "localport="+backupStorePort, "profile=any"); err != nil {
-		return err
+	// The one inbound hole, on the bridge: the guest dials the host's backup store. Scoped to this
+	// program and port rather than to a network profile, so the household's network category stays
+	// theirs. Without the bridge the guest comes over Windows' loopback, which no rule stands in.
+	bridged := nic.IsBridge(nic.BridgeName)
+	_ = run(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+firewallRule)
+	if bridged {
+		say("allowing the VM to reach the backup store (TCP %s, %s only)", backupStorePort, agentExe)
+		if err := run(ctx, "netsh", "advfirewall", "firewall", "add", "rule", "name="+firewallRule, "dir=in",
+			"action=allow", "program="+exe, "protocol=TCP", "localport="+backupStorePort, "profile=any"); err != nil {
+			return err
+		}
 	}
 	if err := r.onPath(exe, say); err != nil {
 		say("note: could not put briard on PATH (%v); run %s directly", err, exe)
 	}
 	if err := registerUninstall(exe, r.prefix); err != nil {
 		return fmt.Errorf("listing briard in Installed apps: %w", err)
+	}
+	if !bridged {
+		return r.connectGuest(ctx, hostSrc, say)
 	}
 	return r.buildBridge(ctx, say)
 }
@@ -580,7 +587,10 @@ func (r installRoots) osRoots() installRoots { return r }
 // killed. The restart the installer ends in starts it all again.
 func stopRunning(ctx context.Context, say func(string, ...any)) error {
 	endTrays()
-	return stopNode(ctx, ConfigFromEnv().QMPSock, say)
+	if err := stopNode(ctx, ConfigFromEnv().QMPSock, say); err != nil {
+		return err
+	}
+	return stopNdis(ctx, say)
 }
 
 // runKey is where an account's programs to start at its logon are named, under its own hive;

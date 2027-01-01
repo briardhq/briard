@@ -2,22 +2,20 @@
 #
 #   irm https://get.briard.io/install.ps1 | iex
 #
-# Brings a Windows Home desktop to green: a guest VM on our bundled qemu holding the VIP, its
-# network bridged onto the machine's own NIC, a data volume the guest lays out, and Briard
-# answering at the VIP on the LAN. No cloud, no name, one restart.
+# Brings a Windows Home desktop to green: a guest VM on our bundled qemu holding the VIP, on the
+# network through the machine's own NIC, a data volume the guest lays out, and Briard answering at the
+# VIP on the LAN. No cloud, no name, and a restart only where Windows' hypervisor is not running yet.
 #
 # Outside the versioning system, like its twin install.sh: fetched from the channel root and run
 # once, so no later release can reach anything it does. It does only what must happen before an
-# agent can run here: be an administrator, get an agent onto the box, put in place the two things
-# the agent cannot (a kernel driver someone else signs, a Windows feature), call the agent, and
-# ask for the restart.
+# agent can run here: be an administrator, get an agent onto the box, turn on the Windows feature the
+# VM runs on, call the agent, and start Briard or ask for the restart.
 #
 # Everything else is the agent's -- `briard-agent install` (agent/host/install.go,
 # install_windows.go): the machine report card, the signed fetch, the %ProgramData%\briard
-# layout, config.env, the tree's ACL, the service and its recovery, the firewall hole, `briard` on
-# PATH, the network bridge, and the notification-area icon, which at the installing account's
-# next logon opens the dashboard once the node serves. Adding something back here means showing it
-# must happen before an agent can run.
+# layout, config.env, the tree's ACL, the service and its recovery, `briard` on PATH, the network driver
+# and the program that uses it, and the notification-area icon, which opens the dashboard once the
+# node serves. Adding something back here means showing it must happen before an agent can run.
 #
 # BRIARD_ARTIFACTS=<dir> installs from a local, already-verified staging dir (the rig, and the
 # Store's exe, which carries the windows-amd64 arm); unset, the signed network fetch over the
@@ -57,15 +55,6 @@ $Keyring = if ($env:BRIARD_UPDATE_KEYRING) { $env:BRIARD_UPDATE_KEYRING } else {
 # in the source tree that the release pipeline fills.
 $RELEASE_KEYRING_PEM = '__BRIARD_RELEASE_KEYRING_PEM__'
 
-# The TAP driver: tap-windows6, OpenVPN's signed build. A kernel driver is signed by whoever
-# Microsoft attests -- OpenVPN Inc., not us -- so these are their bytes, pinned by hash (the same
-# pin the release pipeline fetches them by) and served from the release's windows-amd64 arm beside
-# the agent, so an install touches one origin and refuses anything else. 9.24.7 is the newest
-# standalone installer (later builds ship only as merge modules for someone else's MSI), and it
-# creates the one adapter the agent's bridge wants.
-$TapSha256 = '1c44e77ab148ddfb174de8041100efc38c4f23500183faff88f9badac5782e3c'
-$TapDescription = 'TAP-Windows Adapter V9' # how the driver describes its adapters, whatever they are named
-
 function Say($m) { Write-Host "briard: $m" }
 function Die($m) { Unlock; throw "briard: ERROR: $m" }
 # The install lock (step 0), given back the moment this run stops: the one-liner's window stays
@@ -84,7 +73,6 @@ function IsAdmin {
 	([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
 		[Security.Principal.WindowsBuiltInRole]::Administrator)
 }
-function TapInstalled { @(Get-NetAdapter | Where-Object InterfaceDescription -like "$TapDescription*").Count -gt 0 }
 
 # ---- 0. an administrator ------------------------------------------------------------
 # Not elevated: relaunch elevated, in a window that stays, and let that run be the install. The
@@ -92,13 +80,12 @@ function TapInstalled { @(Get-NetAdapter | Where-Object InterfaceDescription -li
 # saved copy re-runs the copy.
 if (-not (IsAdmin)) {
 	$cmd = if ($PSCommandPath) { "& '$PSCommandPath'" + $(if ($NoRestart) { ' -NoRestart' }) } else { "irm $Channel/install.ps1 | iex" }
-	Say 'asking for administrator rights (the install registers a service and builds a network bridge)'
+	Say 'asking for administrator rights (the install registers a service and adds a network driver)'
 	Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $cmd
 	return
 }
-# One install at a time, machine-wide. Two at once both find no TAP adapter and both run its
-# installer, which adds an adapter every run -- two, seconds apart, and every later install refuses
-# the ambiguity. A second install stops here, before touching anything; from the exe with Windows
+# One install at a time, machine-wide: two would lay the same files over each other and run the
+# driver's installer twice. A second install stops here, before touching anything; from the exe with Windows
 # installers' code for "another installation is in progress", which the Store maps to its own
 # message. A lock left by a run that died is taken over.
 $script:InstallLock = New-Object System.Threading.Mutex($false, 'Global\briard-install')
@@ -113,6 +100,14 @@ if (-not $held) {
 	$m = 'another Briard install is already running on this computer: let it finish, and run this again only if it fails'
 	if ($NoRestart) { Say $m; exit 1618 }
 	Die $m
+}
+
+# What the person is installing, in the words of the setup window (briard-setup), which asked already.
+if (-not $NoRestart) {
+	Say 'Briard is open source, under the Apache 2.0 license: https://github.com/briardhq/briard/blob/main/LICENSE'
+	Say 'It uses WinpkFilter, a network driver by NT Kernel. By installing, you accept its license:'
+	Say '  https://github.com/briardhq/briard/blob/main/third-party/WinpkFilter-EULA.txt'
+	Say 'Your network connection will drop for a few seconds during the install.'
 }
 
 # ---- 1. the agent that installs ----------------------------------------------------
@@ -158,62 +153,21 @@ if ($env:BRIARD_ARTIFACTS) {
 	$Agent = $Boot
 }
 
-# ---- 2. what the agent cannot put in place for itself -----------------------------------
-# Both are in place before the agent's report card runs, which refuses a machine without them and
-# names this script as what installs them.
-if (TapInstalled) {
-	Say 'the TAP driver is installed'
-} else {
-	# From the staging dir on the offline path, else from the release the bootstrap came from.
-	if ($env:BRIARD_ARTIFACTS) {
-		$exe = "$env:BRIARD_ARTIFACTS\tap-windows.exe"
-		if (-not (Test-Path $exe)) { Die "staging dir $env:BRIARD_ARTIFACTS has no tap-windows.exe" }
-	} else {
-		# Resolved against the manifest's own version, as every artifact is: a pointer (`stable`)
-		# serves a manifest and the bootstrap agent, nothing else. The manifest is read unverified
-		# because it only names the path -- the bytes are held to the pinned hash below.
-		$m = "$Channel/briard/$Release/windows-amd64/manifest.json"
-		try { $version = (Invoke-RestMethod -UseBasicParsing -Uri $m).version }
-		catch { Die "could not read the release manifest at $m ($_)" }
-		if (-not $version) { Die "the release manifest at $m names no version" }
-		$exe = "$Prefix\tap-windows.exe"
-		$url = "$Channel/briard/$version/windows-amd64/tap-windows.exe"
-		Say "fetching the TAP network driver (tap-windows6, OpenVPN's signed build) ..."
-		try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe }
-		catch { Die "could not fetch the TAP driver from $url ($_)" }
-	}
-	$got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
-	if ($got -ne $TapSha256) {
-		if (-not $env:BRIARD_ARTIFACTS) { Remove-Item $exe }
-		Die "the TAP driver at $exe does not match the pinned hash (got $got); nothing installed"
-	}
-	Say 'installing the TAP network driver ...'
-	# /S is the NSIS silent install; it creates the one TAP adapter. Windows trusts the driver's
-	# own signature at load, which is what Secure Boot evaluates -- nothing of ours is involved.
-	$p = Start-Process $exe -ArgumentList '/S' -PassThru -Wait
-	if (-not $env:BRIARD_ARTIFACTS) { Remove-Item $exe }
-	if ($p.ExitCode -ne 0) { Die "the TAP driver installer exited $($p.ExitCode); nothing installed" }
-	if (-not (TapInstalled)) { Die 'the TAP driver installed but no TAP adapter appeared; nothing installed' }
-	# Recorded here and only here: the uninstall removes the driver package on this record
-	# alone, so one already on the machine (another program's) is never taken. Under state\,
-	# which an uninstall keeps and a reinstall finds.
-	New-Item -ItemType Directory -Force "$Prefix\state" | Out-Null
-	Set-Content -Path "$Prefix\state\tap-installed" -Value (Get-Date -Format o) -Encoding ascii
-}
-# The Windows Hypervisor Platform, which qemu accelerates the guest with (WHPX): turned on here,
-# running only after the restart the bridge needs anyway. The report card reads the hypervisor
-# itself, so it knows "on, pending" from "running".
+# ---- 2. the Windows feature the VM runs on ----------------------------------------------
+# The Windows Hypervisor Platform, which qemu accelerates the guest with (WHPX). Turned on before the
+# agent's report card, which refuses a machine without it. Whether it works before a restart is the
+# agent's to try (`install`): it does where Windows runs its hypervisor already.
 if ((Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform).State -eq 'Enabled') {
 	Say 'the Windows Hypervisor Platform is on'
 } else {
-	Say 'turning on the Windows Hypervisor Platform (starts at the restart) ...'
+	Say 'turning on the Windows Hypervisor Platform ...'
 	Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart | Out-Null
 }
 
 # ---- 3. the install itself: the agent's ---------------------------------------------
 # The report card first (a refusal with the fix named, before a byte of the release is fetched),
-# then the verified set, config.env, the service, the bridge, saying what it does as it goes and
-# why when it stops. 3010: the install is done and the bridge it built still owes the restart.
+# then the verified set, config.env, the service, the network driver, saying what it does as it goes
+# and why when it stops. 3010: the install is done and the VM runs only after a restart.
 #
 # The bootstrap goes either way: on a refusal it is the one thing we put down, and "nothing was
 # installed" must be true while it sits there; on success the verified agent has replaced it.
@@ -221,34 +175,37 @@ $rc = Run $Agent install
 if ($Boot) { Remove-Item $Boot -ErrorAction SilentlyContinue }
 if ($rc -ne 0 -and $rc -ne 3010) { Die 'the install did not finish (the agent said why above)' }
 
-# ---- 4. the hand-over, after the restart ----------------------------------------------
-# The service starts by itself at boot, with no window. The hand-over is the agent's, laid down
-# above: at the installing account's next logon a task starts the notification-area icon once
-# with --logon, which shows a window while Briard starts and opens the dashboard in that person's
-# browser once the node serves.
+# ---- 4. the hand-over -----------------------------------------------------------------
+# The agent's service starts by itself at every boot, with no window. The hand-over is a task the
+# agent laid down (host.OpenTask): at the installing account's next logon it starts the
+# notification-area icon once with --logon, which shows a window while Briard starts and opens the
+# dashboard in that person's browser once the node serves. With no restart there is no logon to wait
+# for, and the task is run at once; it runs as that person, never as the administrator this is.
 $exe = "$Prefix\agent\briard-agent.exe"
 
 Unlock # installed: what follows is the ending, and a retry no longer races anything
 
-# ---- 5. the one restart ----------------------------------------------------------------
-# The exe's ending: say it, and leave the restart to whoever ran us (the Store shows its own
-# message for 3010). Owing none (a reinstall over a node restarted since its bridge was built),
-# the node starts now, as the restart would have started it.
-if ($NoRestart) {
-	if ($rc -eq 3010) {
-		Say 'installed. Restart Windows to finish (Restart, not Shut down): Briard starts by itself afterwards.'
-		Say 'when you log on again, Briard opens in your browser once it is ready.'
-		exit 3010
-	}
+# ---- 5. started, or the one restart ------------------------------------------------------
+if ($rc -eq 0) {
 	$rc = Run $exe start
 	if ($rc -ne 0) { Die 'installed, but briard did not start (the agent said why above)' }
-	Say 'installed, and briard is starting.'
-	exit 0
+	# Absent for an install by no person (SYSTEM), and with the icon running from it already.
+	$ErrorActionPreference = 'Continue'
+	schtasks.exe /run /tn briard-open 2>&1 | Out-Null
+	Say 'installed, and briard is starting. It opens in your browser once it is ready.'
+	if ($NoRestart) { exit 0 }
+	return
 }
-# The bridge carries the guest only once Windows has started with it, and the hypervisor runs
-# only after a restart: one restart, asked for, never a shutdown (Fast Startup resume is not a
-# start). Briard then finishes on its own; the link appears when the installing account logs on.
-Say 'installed. Windows must restart once for the network bridge and the hypervisor.'
+# Windows starts its hypervisor only with Windows: one restart, never a shutdown (a Fast Startup
+# resume is not a start). Briard then finishes on its own, and opens when the installing account logs
+# on. The exe's ending says it and leaves the restart to whoever ran us (the Store shows its own
+# message for 3010).
+if ($NoRestart) {
+	Say 'installed. Restart Windows to finish (Restart, not Shut down): Briard starts by itself afterwards.'
+	Say 'when you log on again, Briard opens in your browser once it is ready.'
+	exit 3010
+}
+Say 'installed. Windows must restart once before briard can run.'
 Say 'after the restart, log on: Briard finishes starting and opens in your browser.'
 if ([Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost') {
 	Read-Host 'press Enter to restart now (Ctrl-C to restart later yourself)' | Out-Null

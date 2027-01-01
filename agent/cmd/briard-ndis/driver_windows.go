@@ -1,15 +1,15 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net"
-	"strings"
 	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"briard.io/agent/nic"
 )
 
 // driver is WinpkFilter's device, spoken to directly: the layouts and codes of its MIT-licensed
@@ -25,24 +25,20 @@ type driver struct {
 }
 
 const (
-	maxAdapters = 32
-	listSize    = 4 + maxAdapters*(256+8+4+6+2)
-	headSize    = 52 // before each frame: its flags at 16, its size at 20
-	maxFrame    = 1514
-	slotSize    = headSize + maxFrame
-	batch       = 256
+	headSize = 52 // before each frame: its flags at 16, its size at 20
+	maxFrame = 1514
+	slotSize = headSize + maxFrame
+	batch    = 256
 
-	listAdapters = 1
-	setMode      = 5
-	setEvent     = 7
-	setOID       = 8
-	getOID       = 9
-	getMode      = 13
-	setFilters   = 14
-	tableSize    = 16
-	sendToCard   = 20
-	sendToPC     = 21
-	readFrames   = 22
+	setMode    = 5
+	setEvent   = 7
+	setOID     = 8
+	getOID     = 9
+	setFilters = 14
+	tableSize  = 16
+	sendToCard = 20
+	sendToPC   = 21
+	readFrames = 22
 
 	listenBoth   = 0x4 | 0x8 // a copy of what the PC sends and receives; its own traffic never waits
 	packetFilter = 0x0001010E
@@ -76,24 +72,18 @@ func (d *driver) ioctl(i uint32, in, out []byte) error {
 	if len(out) > 0 {
 		o = &out[0]
 	}
-	return windows.DeviceIoControl(d.h, 0x8300<<16|(0x830+i)<<2, &in[0], uint32(len(in)), o, uint32(len(out)), &got, nil)
+	return windows.DeviceIoControl(d.h, nic.NdisCall(i), &in[0], uint32(len(in)), o, uint32(len(out)), &got, nil)
 }
 
 // card finds the driver's handle for a card, named by its {GUID}, and the MAC it has now; 0 when it
 // has none. A radio can be given another MAC for each network it joins.
 func (d *driver) card(name string) (uint64, mac, error) {
-	list := make([]byte, listSize)
-	if err := d.ioctl(listAdapters, list, list); err != nil {
+	list := make([]byte, nic.NdisListSize)
+	if err := d.ioctl(nic.NdisListCards, list, list); err != nil {
 		return 0, mac{}, fmt.Errorf("list the cards: %w", err)
 	}
-	for i := 0; i < int(le.Uint32(list)) && i < maxAdapters; i++ {
-		id, _, _ := bytes.Cut(list[4+256*i:][:256], []byte{0})
-		m := mac(list[4+maxAdapters*(256+8+4)+6*i:][:6])
-		if strings.HasSuffix(strings.ToUpper(string(id)), strings.ToUpper(name)) {
-			return le.Uint64(list[4+maxAdapters*256+8*i:]), m, nil
-		}
-	}
-	return 0, mac{}, nil
+	id, m := nic.NdisCardIn(list, name)
+	return id, m, nil
 }
 
 // attach starts listening on a card, and stops on the one before it.
@@ -247,7 +237,7 @@ func (d *driver) table(rs []rule) error {
 func (d *driver) taken(rules int) string {
 	mode, size := make([]byte, 12), make([]byte, 4)
 	le.PutUint64(mode, d.id.Load())
-	if d.ioctl(getMode, mode, mode) != nil || d.ioctl(tableSize, size, size) != nil {
+	if d.ioctl(nic.NdisGetMode, mode, mode) != nil || d.ioctl(tableSize, size, size) != nil {
 		return "" // no answer is no reason to start over
 	}
 	if m, n := le.Uint32(mode[8:]), int(le.Uint32(size)); m != listenBoth || n != rules {

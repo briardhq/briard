@@ -48,13 +48,22 @@ Two artifacts, from two different places, and the difference matters:
 QEMU's upstream source, for either: <https://www.qemu.org/download/> ·
 <https://gitlab.com/qemu-project/qemu>.
 
+## WinpkFilter (Windows Packet Filter) — its own license
+
+**`windows/winpkfilter.msi` is not our build**: it is NT Kernel's signed package of the network driver
+Briard's virtual machine uses on Windows (3.6.2.1), byte for byte, redistributed with its author's
+permission. It is not open source, and it comes under its own license,
+[`third-party/WinpkFilter-EULA.txt`](third-party/WinpkFilter-EULA.txt), which every install keeps a copy of.
+The exact file and its SHA-256 are pinned in [`nixosTest/outputs.nix`](nixosTest/outputs.nix)
+(`artifacts.winpkfilter`). Its library, whose definitions our own code follows, is MIT:
+<https://github.com/wiresock/ndisapi>.
+
 ## tap-windows6 — GPL-2.0
 
 **`windows/tap-windows.exe` is not our build** — it is OpenVPN Inc.'s signed installer for the
 tap-windows6 driver (9.24.7, the newest standalone build), byte for byte, served from our channel
-so a Windows install fetches everything from one origin. The exact file and its SHA-256 are pinned
-in [`nixosTest/outputs.nix`](nixosTest/outputs.nix) (`artifacts.tap-windows`), and the Windows
-installer (`scripts/install.ps1`) checks the same hash before running it. A kernel driver is signed
+for nodes whose network still runs over the bridge an earlier install built. The exact file and its SHA-256 are pinned
+in [`nixosTest/outputs.nix`](nixosTest/outputs.nix) (`artifacts.tap-windows`). A kernel driver is signed
 by whoever Microsoft attests, which is OpenVPN, so the bytes are never rebuilt or re-signed here.
 Source: <https://github.com/OpenVPN/tap-windows6> · releases at
 <https://build.openvpn.net/downloads/releases/>.

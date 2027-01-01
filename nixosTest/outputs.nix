@@ -712,8 +712,7 @@ in
     agent-windows = pkgs.callPackage ../agent/package.nix { version = agentVersion; goos = "windows"; winres = "agent/cmd/briard-agent/briard-agent.rc"; };
     # The notification-area icon beside it, a GUI program: no console window opens at logon.
     tray-windows = pkgs.callPackage ../agent/package.nix { subPackage = "agent/cmd/briard-tray"; version = agentVersion; goos = "windows"; gui = true; winres = "agent/cmd/briard-tray/briard-tray.rc"; };
-    # The guest's network on Windows over WinpkFilter's driver, a Windows service beside the agent. In no
-    # release yet: nothing installs it.
+    # The guest's network on Windows over WinpkFilter's driver, a Windows service beside the agent.
     ndis-windows = pkgs.callPackage ../agent/package.nix { subPackage = "agent/cmd/briard-ndis"; version = agentVersion; goos = "windows"; winres = "agent/cmd/briard-ndis/briard-ndis.rc"; };
     # The Store's installer stub, a GUI program too: `publish-release.sh setup` appends a published
     # windows arm to it.
@@ -723,15 +722,20 @@ in
     # libraries (qemu-bundle-windows.nix says how). Its proof is a boot on a Windows machine, not
     # CI -- a Linux runner cannot run it.
     qemu-bundle-windows = qemuBundleWindows.bundle;
-    # The TAP driver the Windows guest's network rides: OpenVPN's signed tap-windows6 installer,
-    # pinned by hash and served from our channel (the Windows installer fetches it from the
-    # release's windows-amd64 arm, so an install touches one origin and a driver bump is a
-    # release). A kernel driver is signed by whoever Microsoft attests, so these bytes are never
-    # rebuilt here; the installer checks the same hash before running it. 9.24.7 is the newest
-    # standalone installer; later builds ship only as merge modules for someone else's MSI.
+    # The TAP driver of a Windows node on briard's network bridge: OpenVPN's signed tap-windows6
+    # installer, pinned by hash and served from our channel. New installs have no use for it. A kernel
+    # driver is signed by whoever Microsoft attests, so these bytes are never rebuilt here. 9.24.7 is
+    # the newest standalone installer; later builds ship only as merge modules for someone else's MSI.
     tap-windows = pkgs.fetchurl {
       url = "https://build.openvpn.net/downloads/releases/tap-windows-9.24.7-I601-Win10.exe";
       hash = "sha256-HETnerFI3fsXTegEEQDvw4xPI1ABg/r/iPm62sV4Ljw=";
+    };
+    # WinpkFilter's driver, which briard-ndis works over: NT Kernel's signed package, pinned by hash and
+    # served from our channel, byte for byte, as its license asks (third-party/WinpkFilter-EULA.txt, which a
+    # release carries beside it). The agent runs its installer.
+    winpkfilter = pkgs.fetchurl {
+      url = "https://github.com/wiresock/ndisapi/releases/download/v3.6.2/Windows.Packet.Filter.3.6.2.1.x64.msi";
+      hash = "sha256-nDiMC38Yn3+phyC64srs99ZPMJEIOLgLQ47PiVa4UCw=";
     };
     inherit tether;
     tether-windows = tetherRelease "briard-tether-windows-amd64.exe" "sha256-KA4fuJ3N8W0uA5Mg5rKl3mG6VXXCjUWtXDhBsNhVuls=";

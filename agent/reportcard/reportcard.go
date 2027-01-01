@@ -96,6 +96,8 @@ type HostFacts struct {
 	HypervisorPending bool   // the Hypervisor Platform feature is enabled but not running: a restart away
 	Elevated          bool   // this process holds an administrator's full token
 	TAP               bool   // a tap-windows6 adapter exists
+	Bridged           bool   // briard's network bridge stands, from an install that built one
+	DriverTaken       bool   // another program is using WinpkFilter's driver on the selected NIC
 	NICSpeedBps       uint64 // the selected NIC's link speed
 }
 

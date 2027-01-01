@@ -40,6 +40,29 @@ func TestRestartGate(t *testing.T) {
 		return cfg.restartGate(context.Background(), b.read, n, func(string, ...any) {}), n
 	}
 
+	// An install that tried the guest and saw it run asks for nothing, whatever a record there says.
+	t.Run("the guest runs already", func(t *testing.T) {
+		cfg, path := setup(t)
+		if err := noRestartOwed(path); err != nil {
+			t.Fatal(err)
+		}
+		if b := (&bootRead{}); func() bool { refused, _ := gate(cfg, b); return refused }() || b.asked != 0 {
+			t.Error("no record: a restart is asked for")
+		}
+		if err := keepBuiltBridge(path, off, built, up, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := noRestartOwed(path); err != nil {
+			t.Fatal(err)
+		}
+		if b := (&bootRead{}); func() bool { refused, _ := gate(cfg, b); return refused }() || b.asked != 0 {
+			t.Error("an earlier install's record: a restart is asked for")
+		}
+		if rec, _, _ := readBridgeRecord(path); rec.Offload != off {
+			t.Errorf("the card's own settings are gone from the record: %+v", rec)
+		}
+	})
+
 	// A first install asks at every start until a cold boot, then marks the record and asks nothing.
 	t.Run("first install", func(t *testing.T) {
 		cfg, path := setup(t)
