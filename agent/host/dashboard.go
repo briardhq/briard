@@ -43,7 +43,7 @@ func (cfg Config) applyDashboard(ctx context.Context, g handoffWriter, d api.Dir
 	}
 	h.Code = code
 	h.Issued = time.Now()
-	// A guest starting an app it has just installed can take over ten seconds to answer.
+	// A guest starting an app it has just installed can take longer than 5 s to answer.
 	hctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := g.DashboardHandoff(hctx, h); err != nil {
