@@ -150,7 +150,7 @@ func runInternal(args []string) {
 	if *reportCard {
 		ctx, cancel := context.WithTimeout(context.Background(), cardTimeout)
 		defer cancel()
-		if !reportcard.Run(ctx, os.Stdout) {
+		if !reportcard.Run(ctx, os.Stdout).Admit() {
 			os.Exit(1)
 		}
 		return

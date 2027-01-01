@@ -231,10 +231,10 @@ func runInstall(args []string) int {
 	say("checking host readiness ...")
 	os.Setenv("VIP_ADDR", os.Getenv("BRIARD_VIP_ADDR"))
 	cardCtx, cancel := context.WithTimeout(ctx, cardTimeout)
-	ok := reportcard.Run(cardCtx, stdout)
+	card := reportcard.Run(cardCtx, stdout)
 	cancel()
-	if !ok {
-		return fail(errors.New("host is not ready (see the fix above); nothing was installed"))
+	if !card.Admit() {
+		return fail(errors.New("nothing was installed: " + card.Refusal()))
 	}
 	if err := host.Install(ctx, say, log.Printf); err != nil {
 		return fail(err)

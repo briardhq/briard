@@ -165,6 +165,17 @@ func (r Report) Admit() bool {
 	return true
 }
 
+// Refusal is why the host was refused, in one line: the first refused check and its fix. Briard Setup
+// shows it with the card itself out of sight. "" when the host is admitted.
+func (r Report) Refusal() string {
+	for _, c := range r.Checks {
+		if c.Status == Refuse {
+			return strings.Join(strings.Fields(c.Detail+"; "+c.Fix), " ")
+		}
+	}
+	return ""
+}
+
 // nicDetail is the one-line statement of what was selected, the "what was picked, and why" half
 // of the message; Fix carries the remedy. It says why on the selected path because "eth1 holds
 // this machine's default route" is the sentence that lets a user disagree with us.
@@ -392,17 +403,16 @@ func Print(w io.Writer, r Report) {
 	}
 }
 
-// Run gathers the real host's facts, assesses them, prints the card to w, and returns whether the
-// host is admitted: the one call `briard-agent install` / `briard-agent --report-card` makes. It
-// takes no substrate, since being told one would let the card judge a substrate the machine will
-// not end up on: the substrate answers "is the selected device a bridge", and from the selection
+// Run gathers the real host's facts, assesses them, prints the card to w, and returns
+// it: the one call `briard-agent install` / `briard-agent --report-card` makes. It takes no
+// substrate, since being told one would let the card judge a substrate the machine will not end up on: the substrate answers "is the selected device a bridge", and from the selection
 // the card derives the same answer the agent will.
-func Run(ctx context.Context, w io.Writer) bool {
+func Run(ctx context.Context, w io.Writer) Report {
 	f := Gather(ctx)
 	r := Assess(f)
 	r.Checks = append(r.Checks, platformAdvisories(f)...)
 	Print(w, r)
-	return r.Admit()
+	return r
 }
 
 // gbOf renders MB as the GB a person reads on the card: one decimal, dropped when whole.

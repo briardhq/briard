@@ -97,6 +97,9 @@ func TestAssessRefusalsCarryFixes(t *testing.T) {
 			if r.Admit() {
 				t.Errorf("%s: host must NOT be admitted", tc.name)
 			}
+			if why := r.Refusal(); !strings.Contains(why, tc.fixHint) || strings.Contains(why, "\n") {
+				t.Errorf("%s: refusal = %q, want one line with the fix", tc.name, why)
+			}
 		})
 	}
 }
