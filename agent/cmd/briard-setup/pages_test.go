@@ -32,9 +32,7 @@ func TestSaidIsTheLineAsASentence(t *testing.T) {
 var realInstall = []struct{ line, stage string }{
 	{"briard: unpacking the install ...", "Getting ready ..."},
 	{"briard: bootstrapping the installer agent from https://get.briard.io (briard/stable) ...", "Getting ready ..."},
-	{"briard: fetching the TAP network driver (tap-windows6, OpenVPN's signed build) ...", "Adding Briard's network adapter ..."},
-	{"briard: installing the TAP network driver ...", "Adding Briard's network adapter ..."},
-	{"briard: turning on the Windows Hypervisor Platform (starts at the restart) ...", "Turning on a Windows feature Briard needs ..."},
+	{"briard: turning on the Windows Hypervisor Platform ...", "Turning on a Windows feature Briard needs ..."},
 	{"WARNING: Restart is suppressed because NoRestart is specified.", ""},
 	{"briard: checking host readiness ...", "Checking this computer can run Briard ..."},
 	{"[PASS  ] admin     running as an administrator", ""},
@@ -56,15 +54,24 @@ var realInstall = []struct{ line, stage string }{
 	{"briard: installing the agent's update script and its task", "Installing Briard ..."},
 	{"briard: installing the notification-area icon", "Installing Briard ..."},
 	{"briard: adding Briard to the Start menu", "Installing Briard ..."},
-	{"briard: allowing the VM to reach the backup store (TCP 7791, briard-agent.exe only)", "Installing Briard ..."},
 	{`briard: adding C:\ProgramData\briard\bin to the system PATH`, "Installing Briard ..."},
-	{"briard: building the network bridge over Ethernet (the network drops for a moment)", network},
-	{"briard: the bridge is built; Windows must restart before briard can use it", network},
+	{"briard: installing the WinpkFilter network driver (the network drops for a moment)", network},
+	{"briard: registering the briard-ndis service", network},
+	{"briard: trying the virtual machine", "Trying Briard's virtual machine ..."},
+	{"2027/01/01 10:00:00 install: qemu smoke test: QEMU emulator version 11.1.0", ""},
+	{"briard: note: this computer's virtualization (VT-x / AMD-V) is off in its firmware settings", "Trying Briard's virtual machine ..."},
 	{"briard: removing the staging directory", "Finishing ..."},
 	{"briard: flushing the installed files to disk", "Finishing ..."},
 	{"briard: installed; Windows must restart before briard can start", "Finishing ..."},
-	{"briard: installed. Windows must restart once for the network bridge and the hypervisor.", "Finishing ..."},
-	{"briard: after the restart, log on: Briard finishes starting and opens your Briard page in your browser.", ""},
+	{"briard: installed. Restart Windows to finish (Restart, not Shut down): Briard starts by itself afterwards.", "Finishing ..."},
+	{"briard: when you log on again, Briard opens in your browser once it is ready.", ""},
+}
+
+// What a reinstall over a node on briard's bridge says of its network.
+var overABridge = []struct{ line, stage string }{
+	{"briard: allowing the VM to reach the backup store (TCP 7791, briard-agent.exe only)", "Installing Briard ..."},
+	{"briard: building the network bridge over Ethernet (the network drops for a moment)", network},
+	{"briard: the bridge is built; Windows must restart before briard can use it", network},
 }
 
 const (
@@ -89,10 +96,26 @@ func TestStepIsTheStageInPlainWords(t *testing.T) {
 			}
 		}
 	}
+	for _, c := range overABridge {
+		if got := step(c.line); got != c.stage {
+			t.Errorf("step(%q) = %q, want %q", c.line, got, c.stage)
+		}
+	}
 	for _, l := range []string{"briard: ", "", "2026/11/09 04:39:22 something new", "briard: a line added later"} {
 		if got := step(l); got != "" {
 			t.Errorf("step(%q) = %q; a line that names no stage changes nothing", l, got)
 		}
+	}
+}
+
+func TestTheFirstPageNamesBothLicenses(t *testing.T) {
+	for _, want := range []string{"open source", "<a href=\"license\">", "WinpkFilter", "you accept <a href=\"driver\">", "drop"} {
+		if !strings.Contains(welcome.content, want) {
+			t.Errorf("the first page lacks %q: %s", want, welcome.content)
+		}
+	}
+	if !welcome.first || !welcome.links || welcome.running {
+		t.Errorf("welcome = %+v", welcome)
 	}
 }
 

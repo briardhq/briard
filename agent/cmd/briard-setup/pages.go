@@ -8,8 +8,8 @@ import (
 	"unicode/utf8"
 )
 
-// The window's words, apart from the Windows calls that show them (window_windows.go): one page
-// while the install runs -- a moving bar under the step it is on, since nothing the install runs
+// The window's words, apart from the Windows calls that show them (window_windows.go): the page it
+// opens on, before anything is asked of Windows or done to it; one page while the install runs -- a moving bar under the step it is on, since nothing the install runs
 // reports how far along it is -- and the page it ends on, chosen by its exit code.
 
 // page is one state of the setup window.
@@ -18,6 +18,7 @@ type page struct {
 	content     string
 	details     string // behind "Show details"; none when empty
 	failed      bool   // the error icon rather than Briard's own
+	first       bool   // Install / Cancel, before anything runs
 	restart     bool   // Restart now / Later, rather than Close
 	report      bool   // Send and Copy beside Close: a failure with its report
 	links       bool   // content holds links (<a href>)
@@ -26,6 +27,17 @@ type page struct {
 
 // detailLines is how much of the install's output a failed page keeps behind "Show details".
 const detailLines = 15
+
+// welcome is what the person is about to install, and under which licenses: Briard's own, and the
+// driver's, whose terms are that installing it accepts them. Two sentences apart, since Briard is
+// open source and no "I accept" is asked for it.
+var welcome = page{
+	instruction: "Install Briard",
+	content: "Briard is open source, under the <a href=\"" + linkLicense + "\">Apache 2.0 license</a>.\n\n" +
+		"It uses WinpkFilter, a network driver by NT Kernel. By installing, you accept <a href=\"" + linkDriver + "\">its license</a>.\n\n" +
+		"Your network connection will drop for a few seconds during the install.",
+	first: true, links: true,
+}
 
 var installing = page{instruction: "Installing Briard", content: "Getting ready ...", running: true}
 
@@ -54,19 +66,20 @@ var stages = []struct {
 }{
 	{"Getting ready ...", []string{"unpacking the install", "fetching the current stable release",
 		"release ", "bootstrapping the installer agent"}},
-	{"Adding Briard's network adapter ...", []string{"fetching the tap network driver",
-		"installing the tap network driver", "the tap driver is installed"}},
 	{"Turning on a Windows feature Briard needs ...", []string{"turning on the windows hypervisor platform",
 		"the windows hypervisor platform is on"}},
 	{"Checking this computer can run Briard ...", []string{"checking host readiness"}},
 	{"Getting Briard's files (this can take a few minutes) ...", []string{"fetching + verifying",
 		"verified ", "briard/", "vm/"}},
 	{"Installing Briard ...", []string{"briard is stopping", "keeping the vm image", "no vm image",
-		"nightly backups", "restricting ", "letting users", "registering the", "updating the",
+		"nightly backups", "restricting ", "letting users", "registering the briard-agent", "registering the briard-warden",
+		"updating the briard-agent", "updating the briard-warden",
 		"laying the warden", "installing the agent's update script", "installing the notification-area icon",
-		"adding ", "allowing the vm", "note: "}},
+		"adding ", "allowing the vm", "note: could not"}},
 	{"Connecting Briard to your network (the connection drops for a moment) ...",
-		[]string{"building the network bridge", "the bridge is built"}},
+		[]string{"installing the winpkfilter", "the winpkfilter", "registering the briard-ndis", "updating the briard-ndis",
+			"building the network bridge", "the bridge is built"}},
+	{"Trying Briard's virtual machine ...", []string{"trying the virtual machine", "the virtual machine runs", "note: this computer's"}},
 	{"Finishing ...", []string{"removing the staging", "flushing the installed files", "installed"}},
 }
 
@@ -107,7 +120,7 @@ func ending(code int, tail []string, logPath string) page {
 			restart: true,
 		}
 	case 0:
-		return page{instruction: "Briard is installed", content: "Briard is starting. Open Briard from the Start menu."}
+		return page{instruction: "Briard is installed", content: "Briard is starting, and opens in your browser once it is ready."}
 	}
 	if len(tail) > detailLines {
 		tail = tail[len(tail)-detailLines:]
@@ -133,8 +146,16 @@ func stopped(code int, tail []string) string {
 
 // The links a page may hold, by what they open (window_windows.go).
 const (
-	linkReport = "report" // the report's file
-	linkHelp   = "help"   // helpLink
+	linkReport  = "report"  // the report's file
+	linkHelp    = "help"    // helpLink
+	linkLicense = "license" // Briard's
+	linkDriver  = "driver"  // the driver's
+)
+
+// The licenses, as the public repository shows them.
+const (
+	licenseURL = "https://github.com/briardhq/briard/blob/main/LICENSE"
+	driverURL  = "https://github.com/briardhq/briard/blob/main/third-party/WinpkFilter-EULA.txt"
 )
 
 // failure is the page of a failed install: why, and its report to send, copy or leave. note is what

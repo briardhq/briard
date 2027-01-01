@@ -73,6 +73,7 @@ const (
 	tdmSetProgressBarMarquee = wmUser + 107
 	tdmSetElementText        = wmUser + 108
 	tdmEnableButton          = wmUser + 111
+	tdmSetButtonShield       = wmUser + 115
 	tdeContent               = 0
 
 	tdErrorIcon = 0xFFFE // MAKEINTRESOURCE(-2)
@@ -83,6 +84,7 @@ const (
 	idLater     = 101
 	idSend      = 102
 	idCopy      = 103
+	idInstall   = 104
 
 	// The width the window keeps from page to page, in dialog units, so a step's text changes
 	// its height at most and never its width.
@@ -96,6 +98,7 @@ type dialog struct {
 	created chan struct{}
 	once    sync.Once
 	done    atomic.Bool // the install has ended: the window may close
+	first   bool        // the page before the install: nothing runs, and the window closes on either button
 	sending atomic.Bool // a report is on its way: the window stays for what becomes of it
 	inst    uintptr
 	keep    []any
@@ -112,21 +115,45 @@ var (
 	callback  uintptr
 )
 
-// installWindow runs the install in the window, writing its output to log as well, and returns its
-// exit code; on Restart now it restarts Windows, as install.ps1's own ending does.
-func installWindow(log io.Writer, logPath string) int {
+// openDialog makes the window and returns the button it was closed with.
+func (d *dialog) openDialog(p page) (pressed int32, err error) {
 	if err := procTaskDialogIndirect.Find(); err != nil {
-		tell("Briard Setup cannot open its window (" + err.Error() + "), so it installed nothing.\n\n" +
-			"This build of it lacks its manifest; the published one has it.")
-		return 1
+		return 0, fmt.Errorf("%w.\n\nThis build of it lacks its manifest; the published one has it", err)
 	}
 	runtime.LockOSThread() // the dialog's thread is the one that made it
-	d := &dialog{created: make(chan struct{})}
 	var h windows.Handle
 	windows.GetModuleHandleEx(0, nil, &h)
 	d.inst = uintptr(h)
-	theDialog, callback = d, syscall.NewCallback(notified)
+	if callback == 0 {
+		callback = syscall.NewCallback(notified)
+	}
+	theDialog = d
+	cfg := d.layout(p)
+	if hr, _, _ := procTaskDialogIndirect.Call(uintptr(unsafe.Pointer(&cfg[0])), uintptr(unsafe.Pointer(&pressed)), 0, 0); hr != 0 {
+		return 0, fmt.Errorf("error 0x%08X", hr)
+	}
+	return pressed, nil
+}
 
+// noWindow says that the window did not open, and that nothing was done without it.
+func noWindow(err error) int {
+	tell(fmt.Sprintf("Briard Setup could not open its window, so it installed nothing: %v.", err))
+	return 1
+}
+
+// askFirst shows the first page; true is Install. Nothing runs under it and nothing is asked of
+// Windows yet: the shield on the button says that Windows asks next.
+func askFirst() (bool, error) {
+	d := &dialog{created: make(chan struct{}), first: true}
+	d.done.Store(true)
+	pressed, err := d.openDialog(welcome)
+	return pressed == idInstall, err
+}
+
+// installWindow runs the install in the window, writing its output to log as well, and returns its
+// exit code; on Restart now it restarts Windows, as install.ps1's own ending does.
+func installWindow(log io.Writer, logPath string) int {
+	d := &dialog{created: make(chan struct{})}
 	code := 1
 	go func() {
 		<-d.created
@@ -140,11 +167,9 @@ func installWindow(log io.Writer, logPath string) int {
 		}
 		d.navigate(ending(code, lines.tail, logPath))
 	}()
-	cfg := d.layout(installing)
-	var pressed int32
-	if hr, _, _ := procTaskDialogIndirect.Call(uintptr(unsafe.Pointer(&cfg[0])), uintptr(unsafe.Pointer(&pressed)), 0, 0); hr != 0 {
-		tell(fmt.Sprintf("Briard Setup could not open its window (error 0x%08X), so it installed nothing.", hr))
-		return 1
+	pressed, err := d.openDialog(installing)
+	if err != nil {
+		return noWindow(err)
 	}
 	if code == 3010 && pressed == idRestart {
 		restart()
@@ -202,7 +227,7 @@ func (d *dialog) copyReport() {
 	d.navigate(failure(d.why, note, glance(d.report.Text)))
 }
 
-// open follows a link on a page. The help page goes through Explorer, which opens it as the person
+// open follows a link on a page. A page on the web goes through Explorer, which opens it as the person
 // and not as the administrator this program runs as.
 func (d *dialog) open(link string) {
 	root := os.Getenv("SystemRoot")
@@ -211,6 +236,10 @@ func (d *dialog) open(link string) {
 		_ = exec.Command(filepath.Join(root, `System32\notepad.exe`), d.reportPath).Start()
 	case linkHelp:
 		_ = exec.Command(filepath.Join(root, "explorer.exe"), helpLink).Start()
+	case linkLicense:
+		_ = exec.Command(filepath.Join(root, "explorer.exe"), licenseURL).Start()
+	case linkDriver:
+		_ = exec.Command(filepath.Join(root, "explorer.exe"), driverURL).Start()
 	}
 }
 
@@ -250,6 +279,10 @@ func notified(hwnd, msg, wparam, lparam, data uintptr) uintptr {
 	switch msg {
 	case tdnCreated:
 		d.hwnd = hwnd
+		if d.first {
+			sendMessage(hwnd, tdmSetButtonShield, idInstall, 1)
+			return 0
+		}
 		sendMessage(hwnd, tdmSetProgressBarMarquee, 1, 30)
 		sendMessage(hwnd, tdmEnableButton, idCancel, 0)
 		d.once.Do(func() { close(d.created) })
@@ -307,6 +340,8 @@ func (d *dialog) layout(p page) []byte {
 	switch {
 	case p.running:
 		flags, common = tdfShowMarqueeProgressBar, tdcbfCancelButton
+	case p.first:
+		common, own, first = tdcbfCancelButton, []button{{idInstall, "Install"}}, idInstall
 	case p.restart:
 		common, own = 0, []button{{idRestart, "Restart now"}, {idLater, "Later"}}
 	case p.report:

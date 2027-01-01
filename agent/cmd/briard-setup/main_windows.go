@@ -15,8 +15,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Two ways to run, one install. Double-clicked, it shows the install in a window
-// (window_windows.go) that ends, when the restart is owed, on Restart now / Later. With /S -- the
+// Two ways to run, one install. Double-clicked, it says in a window (window_windows.go) what it
+// installs, and at a press of Install asks Windows for an administrator's rights and shows the
+// install, which ends, when the restart is owed, on Restart now / Later. With /S -- the
 // Store's silent switch -- nothing opens but the UAC prompt and it never restarts Windows. Either
 // way it ends with the script's exit code: 3010 when the restart is owed (the Store shows its own
 // restart message for it), 0 when not, anything else a failure. The whole output also goes to
@@ -24,22 +25,40 @@ import (
 // code: its manifest asks for no elevation (asInvoker), so the /S run the Store starts is the run
 // that asks, as install.ps1 does.
 
-// exitCancelled is ERROR_CANCELLED: the UAC prompt was declined.
+// exitCancelled is ERROR_CANCELLED: the first page or the UAC prompt was declined.
 const exitCancelled = 1223
 
 func main() { os.Exit(run()) }
 
+// goOn is this program's word to its own elevated run: the first page was answered.
+const goOn = "/install"
+
 func run() int {
-	silent := false
+	silent, asked := false, false
 	for _, a := range os.Args[1:] {
+		if a == goOn {
+			asked = true
+			continue
+		}
 		if !strings.EqualFold(a, "/S") {
 			tell(fmt.Sprintf("Briard Setup does not know the argument %q. The only one is /S, a silent install.", a))
 			return 87 // ERROR_INVALID_PARAMETER
 		}
 		silent = true
 	}
+	args := "/S"
+	if !silent {
+		args = goOn
+		if !asked {
+			if yes, err := askFirst(); err != nil {
+				return noWindow(err)
+			} else if !yes {
+				return exitCancelled
+			}
+		}
+	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
-		return relaunchElevated(strings.Join(os.Args[1:], " "))
+		return relaunchElevated(args)
 	}
 	logPath := filepath.Join(os.TempDir(), "briard-setup.log")
 	lf, err := os.Create(logPath)
