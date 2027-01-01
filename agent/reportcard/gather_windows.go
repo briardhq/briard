@@ -19,7 +19,7 @@ import (
 // reads as absent, which lands on a Refuse or a Warn with its fix.
 func Gather(ctx context.Context) HostFacts {
 	sel := nic.Choose(ctx, os.Getenv("BRIARD_NIC"), "")
-	present := hypervisorPresent()
+	_, present := Hypervisor()
 	return HostFacts{
 		NIC:               sel,
 		Hypervisor:        present,
@@ -49,16 +49,16 @@ func installRoot() string { return `C:\ProgramData` }
 
 var procWHvGetCapability = windows.NewLazySystemDLL("WinHvPlatform.dll").NewProc("WHvGetCapability")
 
-// hypervisorPresent asks the Windows Hypervisor Platform whether a hypervisor is running
+// Hypervisor asks the Windows Hypervisor Platform whether a hypervisor is running
 // (WHvCapabilityCodeHypervisorPresent). The DLL is absent until the feature is installed, and the
 // answer is false until the machine restarts with it -- which is the question.
-func hypervisorPresent() bool {
+func Hypervisor() (installed, running bool) {
 	if procWHvGetCapability.Find() != nil {
-		return false
+		return false, false
 	}
 	var present, written uint32
 	hr, _, _ := procWHvGetCapability.Call(0, uintptr(unsafe.Pointer(&present)), unsafe.Sizeof(present), uintptr(unsafe.Pointer(&written)))
-	return hr == 0 && present != 0
+	return true, hr == 0 && present != 0
 }
 
 // featureEnabled reports whether an optional Windows feature is turned on -- including turned on

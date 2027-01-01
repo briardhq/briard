@@ -805,6 +805,8 @@ func Run(ctx context.Context, cfg Config, logf func(string, ...any)) (runErr err
 	var recovery guestRecovery
 	var mgr *osUpgrade
 	g, client, err := cfg.bringUp(ctx, cfg.guestSpec(), logf)
+	// Before the error is looked at: an emulated guest is the one most likely to overrun its budget.
+	tellEmulated(ctx, platform.Adopt(cfg.guestSpec()), n, logf)
 	if err != nil {
 		// Asked to stop before the guest was up. A cancellation is the shutdown this agent was told
 		// to perform, not a failure of it, the distinction drawn the same way as in the observe loop
@@ -1064,8 +1066,8 @@ func (cfg Config) baseGuestSpec() platform.QEMUSpec {
 // the fall back to emulation is silent. It exists for a question asked later: "why is this node
 // slow?". Emulation is a supported configuration, not a fault (a host with no virtualisation
 // extensions still gets a working briard, which is the point of the tcg fallback), so nothing
-// fails and nothing alerts, which is exactly what makes it invisible; with this line the answer
-// is in the journal from the first boot. The healthy case is logged too, deliberately, naming
+// fails; with this line the answer is in the journal from the first boot, and on Windows the
+// household is told (tellEmulated). The healthy case is logged too, deliberately, naming
 // the accelerator rather than saying "accelerated": a reader who cannot tell "accelerated" from
 // "the check never ran" is no better off than with silence, and on a host with more than one
 // hypervisor available, which one won is the interesting half.
@@ -1100,8 +1102,7 @@ func logAcceleration(ctx context.Context, g *platform.Guest, spec platform.QEMUS
 			"(check /dev/kvm permissions and that the kvm module is loaded). "+
 			"It runs correctly but roughly an order of magnitude slower, and disk/crypto-heavy work "+
 			"(sha256, TLS, checksums) suffers most. Requested accel=%q cpu=%q. "+
-			"This is a supported configuration, so nothing else will report it: start any performance "+
-			"question here.", spec.Accel, cpu)
+			"This is a supported configuration and nothing fails: start any performance question here.", spec.Accel, cpu)
 	}
 }
 

@@ -129,7 +129,8 @@ func msiexec(ctx context.Context, verb, pkg string) error {
 // tryVM asks whether this machine can run the guest before Windows restarts, by running a scratch
 // machine with Windows' hypervisor and nothing to fall back on. It can where the hypervisor runs
 // already, for Windows' own protection (memory integrity, on by default on most new machines); where it
-// does not, the restart that starts it is owed, and recorded (restart.go).
+// does not, the restart that starts it is owed, and recorded (restart.go). A PC that cannot run it after
+// that restart either is told so then (emulated.go).
 func (r installRoots) tryVM(ctx context.Context, say func(string, ...any)) error {
 	say("trying the virtual machine")
 	cfg := ConfigFromEnv()
@@ -143,18 +144,9 @@ func (r installRoots) tryVM(ctx context.Context, say func(string, ...any)) error
 		return ctx.Err()
 	}
 	log.Printf("install: the virtual machine does not run yet: %v", err)
-	if on, _, _ := procIsProcessorFeaturePresent.Call(pfVirtFirmwareEnabled); on == 0 {
-		say("note: this computer's virtualization (VT-x / AMD-V) is off in its firmware settings, and a restart alone does not turn it on")
-	}
 	up, _ := kernelUp()
 	return keepBuiltBridge(path, nic.Offload{}, time.Now(), up, false)
 }
-
-// pfVirtFirmwareEnabled asks Windows whether the firmware leaves virtualization on. It reads so only
-// while no hypervisor runs, which is the one case it is asked in.
-const pfVirtFirmwareEnabled = 21
-
-var procIsProcessorFeaturePresent = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessorFeaturePresent")
 
 // stopNdis stops briard-ndis and sees its process gone, which is what lets go of the driver. No such
 // service is nothing to do.
