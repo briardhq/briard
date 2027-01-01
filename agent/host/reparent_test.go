@@ -3,12 +3,14 @@ package host
 import (
 	"encoding/json"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"briard.io/agent/nic"
+	"briard.io/agent/subnet"
 )
 
 // loopback is this host's loopback interface: a real device every host has, whatever its OS calls
@@ -293,5 +295,44 @@ func TestNetworkRecordLearnsTheGatewayMAC(t *testing.T) {
 	cfg.completeNetworkRecord(t.Context(), discard)
 	if got := cfg.recordedNetwork(); got != rec {
 		t.Errorf("the tick rewrote a complete record: %+v", got)
+	}
+}
+
+// A collision is somebody else's prefix over ours, and the node's own addresses are never one,
+// whatever holds them: a tap, a bridge, or Windows' loopback, where no tap has a name to go by.
+func TestACollisionIsSomebodyElses(t *testing.T) {
+	mine := netip.MustParsePrefix("10.42.7.0/24")
+	observed := func(pairs ...string) subnet.Observed {
+		o := subnet.Observed{Where: map[netip.Prefix]string{}}
+		for i := 0; i < len(pairs); i += 2 {
+			p := netip.MustParsePrefix(pairs[i])
+			o.Prefixes = append(o.Prefixes, p)
+			o.Where[p] = pairs[i+1]
+		}
+		return o
+	}
+	linux := Config{SystemCIDR: "10.42.7.1/24", SystemHostCIDR: "10.42.7.129/32", SystemTap: "briard-drbd0", WitnessTap: "briard-priv0"}
+	tapless := Config{SystemCIDR: "10.42.7.1/24", SystemHostCIDR: "10.42.7.129/32"}
+	own := []string{"10.42.7.129/32", "the address on lo", "10.42.7.1/32", "routed via lo"}
+	for _, c := range []struct {
+		name  string
+		cfg   Config
+		obs   subnet.Observed
+		clash string
+	}{
+		{"its own, on a tap", linux, observed("10.42.7.129/32", "the address on briard-priv0", "10.42.7.0/24", "routed via briard-priv0"), ""},
+		{"its own, where no tap is named", tapless, observed(own...), ""},
+		{"another network elsewhere", tapless, observed(append(own, "10.9.0.0/16", "routed via eth0")...), ""},
+		{"the LAN over it", linux, observed("10.42.0.0/16", "the address on eth0"), "10.42.0.0/16"},
+		{"the LAN over it, where no tap is named", tapless, observed(append(own, "10.42.0.0/16", "the address on eth0")...), "10.42.0.0/16"},
+		{"another machine's address in it", tapless, observed(append(own, "10.42.7.9/32", "routed via wg0")...), "10.42.7.9/32"},
+	} {
+		got := ""
+		if p, _, ok := c.cfg.subnetClash(c.obs, mine); ok {
+			got = p.String()
+		}
+		if got != c.clash {
+			t.Errorf("%s: the clash is %q, want %q", c.name, got, c.clash)
+		}
 	}
 }

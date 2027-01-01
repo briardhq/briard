@@ -478,16 +478,7 @@ func (cfg Config) checkMovedLAN(ctx context.Context, n notify.Notifier, logf fun
 	}
 	mine = mine.Masked()
 	obs := subnet.Observe(ctx)
-	for _, p := range obs.Prefixes {
-		if p != mine && !p.Overlaps(mine) {
-			continue
-		}
-		// Our own address on the system subnet is in this set by construction -- it is on our own
-		// tap -- so a match is only evidence when it comes from somewhere else.
-		where := obs.Where[p]
-		if strings.Contains(where, cfg.WitnessTap) || strings.Contains(where, cfg.SystemTap) {
-			continue
-		}
+	if p, where, ok := cfg.subnetClash(obs, mine); ok {
 		fireAlert(ctx, n, logf, notify.Alert{
 			Key:      "subnet",
 			Kind:     notify.Open,
@@ -508,6 +499,29 @@ func (cfg Config) checkMovedLAN(ctx context.Context, n notify.Notifier, logf fun
 		Body:  fmt.Sprintf("nothing on the network this machine is on now overlaps %s.", cfg.SystemCIDR),
 	})
 }
+
+// subnetClash is the first observed prefix that overlaps the system subnet and is not this node's
+// own. Its own are in the set by construction: what its taps carry, and its two node addresses,
+// which a bridge and Windows' loopback hold under a name that is not a tap's.
+func (cfg Config) subnetClash(obs subnet.Observed, mine netip.Prefix) (clash netip.Prefix, where string, ok bool) {
+	for _, p := range obs.Prefixes {
+		if !p.Overlaps(mine) {
+			continue
+		}
+		where := obs.Where[p]
+		if onTap(where, cfg.WitnessTap) || onTap(where, cfg.SystemTap) {
+			continue
+		}
+		if a := p.Addr().String(); p.IsSingleIP() && (a == cfg.hostNodeIP() || a == cfg.guestNodeIP()) {
+			continue
+		}
+		return p, where, true
+	}
+	return netip.Prefix{}, "", false
+}
+
+// onTap reports whether an observation names tap; a substrate without that tap names it "".
+func onTap(where, tap string) bool { return tap != "" && strings.Contains(where, tap) }
 
 // alertReparent is sent on every re-parent, unconditionally and whatever the tier. ⚠️ It is
 // never a quiet self-heal: the household's apps just moved network segments, which
