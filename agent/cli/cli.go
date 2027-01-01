@@ -358,10 +358,10 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `
   help [command]               this message, or one command's options
 
-`+"`alerts`"+` reads this machine's alert record, `+"`logs`"+` its logs, `+"`version`"+` its records, and `+"`update`"+` starts a
-
-systemd unit; all four work even when the agent is down, and so do `+"`start`"+`, `+"`stop`"+` and the machine's own half of `+"`doctor`"+`. The rest talk to the running briard-agent over its admin
-socket (`+defaultSock+`, override with -sock or $ADMIN_SOCK). All of them need root.
+`+"`alerts`"+` reads this machine's alert record, `+"`logs`"+` its logs, `+"`version`"+` its records, and `+"`update`"+` starts
+briard's updater; all four work even when the agent is down, and so do `+"`start`"+`, `+"`stop`"+` and the
+machine's own half of `+"`doctor`"+`. The rest talk to the running briard-agent over its admin socket
+(`+defaultSock+`, override with -sock or $ADMIN_SOCK). On Linux all of them need root.
 
 This machine does not notify anyone on its own unless it was configured to: `+"`briard alerts`"+`
 is how you ask it what is wrong. Run it when something looks off, or on a schedule.
