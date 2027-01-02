@@ -25,15 +25,29 @@ func (f fakeConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	return len(b), nil
 }
 
-// The two frames: the decoy from the port-68 socket first -- the message with type 255, nothing
-// else changed -- then the message itself from the sender, both broadcast to 67.
+// Without a bridge: one frame, the message as it is, from port 68.
+func TestSendOneFrame(t *testing.T) {
+	msg := DHCPClient{Chaddr: flockMAC}.message(0xdeadbeef, dhcpDiscover, netip.Addr{}, netip.Addr{})
+	var log []string
+	var sent [][]byte
+	u := &udpConn{tx: fakeConn{name: "tx", log: &log, sent: &sent}, hold: fakeConn{name: "hold", log: &log, sent: &sent}}
+	if err := u.send(msg); err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != 1 || log[0] != "hold" || !bytes.Equal(sent[0], msg) {
+		t.Fatalf("sends = %v, want the message once, from hold", log)
+	}
+}
+
+// On a bridge, the two frames: the decoy from the port-68 socket first -- the message with type
+// 255, nothing else changed -- then the message itself from the sender, both broadcast to 67.
 func TestSendTwoFrames(t *testing.T) {
 	c := DHCPClient{Chaddr: flockMAC, Hostname: "briard-d30401"}
 	for _, kind := range []byte{dhcpDiscover, dhcpRequest} {
 		msg := c.message(0xdeadbeef, kind, netip.MustParseAddr("192.168.7.120"), netip.Addr{})
 		var log []string
 		var sent [][]byte
-		u := &udpConn{tx: fakeConn{name: "tx", log: &log, sent: &sent}, hold: fakeConn{name: "hold", log: &log, sent: &sent}}
+		u := &udpConn{bridge: true, tx: fakeConn{name: "tx", log: &log, sent: &sent}, hold: fakeConn{name: "hold", log: &log, sent: &sent}}
 		if err := u.send(msg); err != nil {
 			t.Fatal(err)
 		}
